@@ -84,6 +84,54 @@ func TestNewLogger(t *testing.T) {
 	}
 }
 
+func TestInfoFileDoesNotWriteToConsole(t *testing.T) {
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "drs.loglevel")
+	t.Setenv("GIT_CONFIG_VALUE_0", "info")
+	logPath := filepath.Join(t.TempDir(), "git-drs.log")
+	stderrPath := filepath.Join(t.TempDir(), "stderr")
+	stdoutPath := filepath.Join(t.TempDir(), "stdout")
+	stderr, err := os.Create(stderrPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := os.Create(stdoutPath)
+	if err != nil {
+		stderr.Close()
+		t.Fatal(err)
+	}
+	originalStderr, originalStdout := os.Stderr, os.Stdout
+	os.Stderr, os.Stdout = stderr, stdout
+	t.Cleanup(func() {
+		os.Stderr, os.Stdout = originalStderr, originalStdout
+		stderr.Close()
+		stdout.Close()
+	})
+	logger, err := NewLogger(logPath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = Close() })
+	InfoFile("Skipping unsupported access method", "url_scheme", "gs")
+	logger.Info("ordinary console message")
+	if err := Close(); err != nil {
+		t.Fatal(err)
+	}
+	InfoFile("after close")
+	contents, err := os.ReadFile(logPath)
+	if err != nil || !bytes.Contains(contents, []byte("Skipping unsupported access method")) || !bytes.Contains(contents, []byte("url_scheme=gs")) || bytes.Contains(contents, []byte("after close")) {
+		t.Fatalf("file-only entry missing or written after close: %s, %v", contents, err)
+	}
+	contents, err = os.ReadFile(stderrPath)
+	if err != nil || bytes.Contains(contents, []byte("Skipping unsupported access method")) || !bytes.Contains(contents, []byte("ordinary console message")) {
+		t.Fatalf("stderr routing changed: %s, %v", contents, err)
+	}
+	contents, err = os.ReadFile(stdoutPath)
+	if err != nil || len(contents) != 0 {
+		t.Fatalf("unexpected stdout: %s, %v", contents, err)
+	}
+}
+
 func TestLogger_MessageOutput(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{

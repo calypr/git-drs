@@ -301,6 +301,7 @@ func upsertServerBucket(ctx context.Context, endpoint, token string, payload buc
 	if err != nil {
 		return fmt.Errorf("failed to configure syfon client: %w", err)
 	}
+	drslog.DebugHTTPClient(client.HTTPClient())
 	if err := client.Buckets().Put(ctx, payload); err != nil {
 		return fmt.Errorf("bucket credential upsert request failed: %w", err)
 	}
@@ -321,6 +322,7 @@ func addServerBucketScope(ctx context.Context, endpoint, token, bucket string, p
 	if err != nil {
 		return fmt.Errorf("failed to configure syfon client: %w", err)
 	}
+	drslog.DebugHTTPClient(client.HTTPClient())
 
 	request := bucketapi.AddBucketScopeRequest{
 		Organization: payload.Organization,

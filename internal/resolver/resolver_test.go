@@ -6,12 +6,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/calypr/git-drs/internal/drslog"
 )
 
 func TestAnVILTrustedEndpointRequiresHTTPS(t *testing.T) {
@@ -52,9 +55,57 @@ func TestAnVILResolverContract(t *testing.T) {
 	}
 }
 
+func TestAnVILObjectAndAccessBillingProject(t *testing.T) {
+	for _, tc := range []struct{ name, value, want string }{
+		{"unset", "", ""},
+		{"empty", "", ""},
+		{"whitespace", " \t\n", ""},
+		{"trimmed", " requester-billing-project \n", "requester-billing-project"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GOOGLE_PROJECT", "initial-project")
+			requests := 0
+			client := &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				requests++
+				body := `{"id":"object-1"}`
+				if strings.HasSuffix(req.URL.Path, "/access/a1") {
+					body = `{"url":"https://storage.example/signed"}`
+				}
+				if got := req.Header.Get("x-user-project"); got != tc.want {
+					t.Errorf("%s x-user-project = %q, want %q", req.URL.Path, got, tc.want)
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: req}, nil
+			})}
+			r, err := NewAnVILWithClient("https://resolver.example", client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("GOOGLE_PROJECT", tc.value)
+			if tc.name == "unset" {
+				if err := os.Unsetenv("GOOGLE_PROJECT"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := r.GetObject(t.Context(), "drs://example.org/object-1"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.GetAccess(t.Context(), "drs://example.org/object-1", "a1"); err != nil {
+				t.Fatal(err)
+			}
+			if requests != 2 {
+				t.Errorf("requests = %d, want 2", requests)
+			}
+		})
+	}
+}
+
 func TestDownloadToCacheUsesAccessURLHeaders(t *testing.T) {
+	t.Setenv("GOOGLE_PROJECT", "requester-billing-project")
 	const body = "data"
 	download := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("x-user-project"); got != "" {
+			t.Errorf("billing header leaked to download: %q", got)
+		}
 		if got := r.Header.Values("X-Provider-Token"); len(got) != 2 || got[0] != "first" || got[1] != "second:part" {
 			t.Errorf("unexpected provider headers: %q", got)
 			http.Error(w, "missing headers", http.StatusUnauthorized)
@@ -157,6 +208,42 @@ func TestDownloadToCacheRejectsNonHTTPAccessURLFromHTTPSMethod(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "no supported HTTP(S) access method") {
 		t.Fatalf("expected unsupported access method error, got %v", err)
 	}
+	if !strings.Contains(err.Error(), `access_methods=[{type="https" access_id="" url_scheme="gs"}]`) {
+		t.Fatalf("expected advertised type and actual URL scheme, got %v", err)
+	}
+}
+
+func TestDownloadToCacheReportsAllMethodsAndAccessFailures(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/access/") {
+			http.Error(w, "private upstream error body", http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"object-1","size":4,"access_methods":[{"type":"gs","access_id":"gcp-region","access_url":{"url":"gs://private-bucket/object?token=secret","headers":["Authorization: Bearer secret"]}},{"type":"https","access_id":"https-access"}]}`))
+	}))
+	defer server.Close()
+	r, err := NewAnVILWithClient(server.URL, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = DownloadToCache(context.Background(), r, "drs://example.org/object-1", filepath.Join(t.TempDir(), "object"))
+	if err == nil {
+		t.Fatal("expected an error when all access methods fail")
+	}
+	for _, want := range []string{
+		`{type="gs" access_id="gcp-region" url_scheme="gs"}`,
+		`{type="https" access_id="https-access" url_scheme=""}`,
+		`access_id="https-access": AnVIL resolver returned HTTP 400`,
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error missing %q: %v", want, err)
+		}
+	}
+	for _, secret := range []string{"secret", "private-bucket", "private upstream"} {
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("error leaked %q: %v", secret, err)
+		}
+	}
 }
 
 func TestDownloadToCacheAcceptsHTTPAccessWithOmittedMethodType(t *testing.T) {
@@ -169,7 +256,7 @@ func TestDownloadToCacheAcceptsHTTPAccessWithOmittedMethodType(t *testing.T) {
 	r := &staticResolver{
 		object: &ResolvedObject{
 			Size:          int64(len(body)),
-			AccessMethods: []AccessMethod{{AccessURL: &ResolvedAccess{URL: "gs://anvil-bucket/object-1"}, AccessID: "access-1"}},
+			AccessMethods: []AccessMethod{{AccessID: "access-1"}},
 		},
 		access: &ResolvedAccess{URL: download.URL},
 	}
@@ -179,9 +266,65 @@ func TestDownloadToCacheAcceptsHTTPAccessWithOmittedMethodType(t *testing.T) {
 	}
 }
 
+func TestDownloadToCacheSkipsNativeCloudMethodsAndLogs(t *testing.T) {
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "drs.loglevel")
+	t.Setenv("GIT_CONFIG_VALUE_0", "info")
+	logPath := filepath.Join(t.TempDir(), "git-drs.log")
+	if _, err := drslog.NewLogger(logPath, false); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = drslog.Close() })
+	download := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("data"))
+	}))
+	defer download.Close()
+	for _, tc := range []struct{ name, methodType, rawURL, scheme string }{
+		{"gs URL", "gs", "gs://private-bucket/object?token=secret", "gs"},
+		{"s3 URL", "s3", "s3://private-bucket/object?token=secret", "s3"},
+		{"gs access ID", "GS", "", "gs"},
+		{"s3 access ID", " S3 ", "", "s3"},
+		{"actual scheme overrides type", "https", "S3://private-bucket/object", "s3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cloud := AccessMethod{Type: tc.methodType, AccessID: "cloud-access"}
+			if tc.rawURL != "" {
+				cloud.AccessURL = &ResolvedAccess{URL: tc.rawURL}
+			}
+			r := &staticResolver{object: &ResolvedObject{Size: 4, AccessMethods: []AccessMethod{
+				cloud,
+				{Type: "https", AccessURL: &ResolvedAccess{URL: download.URL}},
+			}}}
+			destination := filepath.Join(t.TempDir(), "object")
+			if err := DownloadToCache(context.Background(), r, "drs://example.org/object-1", destination); err != nil {
+				t.Fatal(err)
+			}
+			if r.accessCalls != 0 {
+				t.Fatal("native cloud access ID was resolved")
+			}
+			if got, err := os.ReadFile(destination); err != nil || string(got) != "data" {
+				t.Fatalf("HTTPS download changed: %q, %v", got, err)
+			}
+			contents, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{`msg="Skipping unsupported access method"`, "oid=drs://example.org/object-1", "url_scheme=" + tc.scheme, "access_id=cloud-access", "native cloud downloads are not supported"} {
+				if !strings.Contains(string(contents), want) {
+					t.Errorf("skip log missing %q", want)
+				}
+			}
+			if strings.Contains(string(contents), "secret") || strings.Contains(string(contents), "private-bucket") {
+				t.Fatal("skip log leaked an access URL")
+			}
+		})
+	}
+}
+
 type staticResolver struct {
-	object *ResolvedObject
-	access *ResolvedAccess
+	object      *ResolvedObject
+	access      *ResolvedAccess
+	accessCalls int
 }
 
 func (r *staticResolver) GetObject(context.Context, string) (*ResolvedObject, error) {
@@ -189,6 +332,7 @@ func (r *staticResolver) GetObject(context.Context, string) (*ResolvedObject, er
 }
 
 func (r *staticResolver) GetAccess(context.Context, string, string) (*ResolvedAccess, error) {
+	r.accessCalls++
 	if r.access != nil {
 		return r.access, nil
 	}

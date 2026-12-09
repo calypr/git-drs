@@ -29,6 +29,8 @@ resolve common problems.
   fallback and readiness diagnostics.
 - [Remove Files](remove-files.md) — remove tracked files and understand remote
   record and payload retention.
+- [Logging](logging.md) — find logs, set log levels, inspect HTTP requests,
+  and control credential redaction.
 - [Troubleshooting](troubleshooting.md) — diagnose setup, authentication,
   tracking, push, and hydration problems.
 

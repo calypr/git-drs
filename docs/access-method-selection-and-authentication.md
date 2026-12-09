@@ -16,8 +16,11 @@ define new DRS metadata, credential exchange, or bulk transfer grouping.
 git-drs supports three policies:
 
 - `auto`: prefer HTTPS, then Globus among implemented data-plane handlers.
-  S3 or GS access IDs remain usable when DRS resolves them to HTTPS. Server
-  array order is not preference.
+  Native `gs://` and `s3://` URLs and access-ID-only methods declared as `gs`
+  or `s3` are skipped without resolving their access IDs. Each skip is recorded
+  only in `git-drs.log` with the object ID, method type, scheme, access ID, and
+  reason. URLs and credentials are excluded. Already-resolved HTTP(S) URLs remain usable regardless of
+  their advertised method type. Server array order is not preference.
 - `prefer:<type>`: try the named type first, then fall back using the built-in
   order.
 - `require:<type>`: use only the named type and fail during planning if it is

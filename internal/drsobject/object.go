@@ -23,6 +23,21 @@ func NormalizeOid(raw string) string {
 	return hash.NormalizeChecksum(raw)
 }
 
+// UnsupportedAccessScheme identifies native cloud methods the client cannot
+// download. A resolved URL takes precedence over the advertised method type.
+func UnsupportedAccessScheme(methodType, rawURL string) string {
+	scheme := strings.ToLower(strings.TrimSpace(methodType))
+	if rawURL = strings.TrimSpace(rawURL); rawURL != "" {
+		if u, err := url.Parse(rawURL); err == nil {
+			scheme = strings.ToLower(u.Scheme)
+		}
+	}
+	if scheme == "gs" || scheme == "s3" {
+		return scheme
+	}
+	return ""
+}
+
 // PlaceholderChecksumValue keeps the synthetic OID out of Syfon's SHA-256
 // lookup path, which only searches checksums explicitly typed as sha256.
 func PlaceholderChecksumValue(oid string) string {

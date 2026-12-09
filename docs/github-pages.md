@@ -59,7 +59,9 @@ The generated site includes:
 /globus/
 /access-method-selection-and-authentication/
 /remove-files/
+/logging/
 /troubleshooting/
+/git-drs-anvil.pdf
 /anvil-terra-poc-presentation.html
 ```
 
@@ -78,7 +80,8 @@ rm -rf .pages-docs _site
 mkdir .pages-docs
 cp docs/{index,quickstart,getting-started,commands,pointer-files}.md .pages-docs/
 cp docs/{access-method-selection-and-authentication,adding-s3-files,globus,globus-add-url}.md .pages-docs/
-cp docs/{remove-files,troubleshooting}.md .pages-docs/
+cp docs/{remove-files,logging,troubleshooting}.md .pages-docs/
+cp docs/git-drs-anvil.pdf .pages-docs/
 cp docs/*.png .pages-docs/
 npx --yes @marp-team/marp-cli@4.2.3 \
   docs/anvil-terra-poc-presentation.md \

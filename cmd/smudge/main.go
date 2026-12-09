@@ -80,7 +80,7 @@ func runSmudge(cmd *cobra.Command, args []string) error {
 		var terraResolver resolver.Resolver
 		if drsCtx.RemoteType == config.TerraServerType {
 			if drsCtx.HubEndpoint != "" {
-				terraResolver, err = resolver.NewTerraHub(ctx, drsCtx.HubEndpoint)
+				terraResolver, err = resolver.NewTerraHub(ctx, drsCtx.HubEndpoint, drsCtx.Endpoint)
 			} else {
 				terraResolver, err = resolver.NewAnVIL(ctx, drsCtx.Endpoint)
 			}

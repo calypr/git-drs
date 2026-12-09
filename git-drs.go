@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/http"
 	"os"
 
 	"github.com/calypr/git-drs/cmd"
@@ -18,6 +19,7 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	http.DefaultTransport = drslog.DebugHTTPTransport(http.DefaultTransport)
 
 	// Keep credential helper out of the user-facing command tree/help output.
 	// Git invokes this path via `credential.helper=!git drs credential-helper`.

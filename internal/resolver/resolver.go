@@ -23,6 +23,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/calypr/git-drs/internal/drslog"
+	"github.com/calypr/git-drs/internal/drsobject"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 )
@@ -46,11 +48,20 @@ func DownloadToCache(ctx context.Context, r Resolver, drsURI, destination string
 		return err
 	}
 	var access *ResolvedAccess
+	var accessErrors []string
+	if hub, ok := r.(*TerraHubResolver); ok {
+		if err := hub.addDownloadMethods(ctx, drsURI, obj); err != nil {
+			accessErrors = append(accessErrors, err.Error())
+		}
+	}
 	for _, method := range obj.AccessMethods {
-		// AnVIL objects commonly advertise a Google Storage (gs://) method
-		// before their HTTPS method. Select by the resolved URL scheme rather
-		// than the optional method type: older and test resolvers may omit type,
-		// while the actual URL is authoritative for the net/http downloader.
+		rawURL := ""
+		if method.AccessURL != nil {
+			rawURL = method.AccessURL.URL
+		}
+		if skipUnsupportedAccessMethod(drsURI, method.Type, method.AccessID, rawURL) {
+			continue
+		}
 		if method.AccessURL != nil && strings.TrimSpace(method.AccessURL.URL) != "" {
 			if isHTTPAccessURL(method.AccessURL.URL) {
 				access = method.AccessURL
@@ -59,12 +70,11 @@ func DownloadToCache(ctx context.Context, r Resolver, drsURI, destination string
 		if access == nil && strings.TrimSpace(method.AccessID) != "" {
 			access, err = r.GetAccess(ctx, drsURI, method.AccessID)
 			if err != nil {
-				// Treat per-method access resolution failures as non-fatal and continue
-				// to the next access method so that fallback methods (e.g. HTTPS)
-				// can still be used when an earlier access-id fails (e.g. broken gs://).
+				accessErrors = append(accessErrors, fmt.Sprintf("access_id=%q: %v", method.AccessID, err))
+				// A failed access-ID lookup must not hide later usable methods.
 				access = nil
 			} else {
-				if !isHTTPAccessURL(access.URL) {
+				if skipUnsupportedAccessMethod(drsURI, method.Type, method.AccessID, access.URL) || !isHTTPAccessURL(access.URL) {
 					access = nil
 				}
 			}
@@ -74,7 +84,23 @@ func DownloadToCache(ctx context.Context, r Resolver, drsURI, destination string
 		}
 	}
 	if access == nil {
-		return fmt.Errorf("AnVIL DRS object has no supported HTTP(S) access method")
+		methods := make([]string, 0, len(obj.AccessMethods))
+		for _, method := range obj.AccessMethods {
+			scheme := ""
+			if method.AccessURL != nil {
+				if u, err := url.Parse(strings.TrimSpace(method.AccessURL.URL)); err == nil {
+					scheme = u.Scheme
+				} else {
+					scheme = "invalid"
+				}
+			}
+			methods = append(methods, fmt.Sprintf("{type=%q access_id=%q url_scheme=%q}", method.Type, method.AccessID, scheme))
+		}
+		context := ""
+		if _, hub := r.(*TerraHubResolver); hub {
+			context = fmt.Sprintf("; Terra DRS Hub returned no usable HTTP(S) accessUrl (GOOGLE_PROJECT=%q)", strings.TrimSpace(os.Getenv("GOOGLE_PROJECT")))
+		}
+		return fmt.Errorf("AnVIL DRS object has no supported HTTP(S) access method; access_methods=[%s]; access_errors=[%s]%s", strings.Join(methods, ", "), strings.Join(accessErrors, "; "), context)
 	}
 	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
 		return err
@@ -212,6 +238,16 @@ func isHTTPAccessURL(raw string) bool {
 	return err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https") && u.User == nil
 }
 
+func skipUnsupportedAccessMethod(oid, methodType, accessID, rawURL string) bool {
+	scheme := drsobject.UnsupportedAccessScheme(methodType, rawURL)
+	if scheme == "" {
+		return false
+	}
+	drslog.InfoFile("Skipping unsupported access method", "oid", oid, "method_type", methodType,
+		"url_scheme", scheme, "access_id", accessID, "reason", "native cloud downloads are not supported")
+	return true
+}
+
 type AccessMethod struct {
 	Type      string          `json:"type"`
 	AccessID  string          `json:"access_id,omitempty"`
@@ -248,6 +284,7 @@ type AnVILResolver struct {
 type TerraHubResolver struct {
 	endpoint *url.URL
 	client   *http.Client
+	fallback *AnVILResolver
 }
 
 func NewAnVIL(ctx context.Context, endpoint string) (*AnVILResolver, error) {
@@ -263,7 +300,7 @@ func NewAnVIL(ctx context.Context, endpoint string) (*AnVILResolver, error) {
 
 // NewTerraHub creates a resolver for Terra DRS Hub using Google ADC for its
 // bearer token. Hub then forwards that token to the selected DRS provider.
-func NewTerraHub(ctx context.Context, endpoint string) (*TerraHubResolver, error) {
+func NewTerraHub(ctx context.Context, endpoint, drsEndpoint string) (*TerraHubResolver, error) {
 	if _, err := trustedTerraHubEndpoint(endpoint); err != nil {
 		return nil, err
 	}
@@ -271,7 +308,16 @@ func NewTerraHub(ctx context.Context, endpoint string) (*TerraHubResolver, error
 	if err != nil {
 		return nil, fmt.Errorf("%w: run `gcloud auth application-default login`: %v", ErrCredentials, err)
 	}
-	return NewTerraHubWithClient(endpoint, &http.Client{Transport: &oauth2.Transport{Base: http.DefaultTransport, Source: creds.TokenSource}})
+	client := &http.Client{Transport: &oauth2.Transport{Base: http.DefaultTransport, Source: creds.TokenSource}}
+	hub, err := NewTerraHubWithClient(endpoint, client)
+	if err != nil {
+		return nil, err
+	}
+	hub.fallback, err = NewAnVILWithClient(drsEndpoint, client)
+	if err != nil {
+		return nil, err
+	}
+	return hub, nil
 }
 
 // NewTerraHubWithClient uses a caller-supplied client. Plain HTTP is accepted
@@ -412,6 +458,9 @@ func (r *AnVILResolver) getJSON(ctx context.Context, endpoint string, dst any) e
 	if err != nil {
 		return err
 	}
+	if userProject := strings.TrimSpace(os.Getenv("GOOGLE_PROJECT")); userProject != "" {
+		req.Header.Set("x-user-project", userProject)
+	}
 	resp, err := r.client.Do(req)
 	if err != nil {
 		return fmt.Errorf("AnVIL resolver unavailable: %w", err)
@@ -442,6 +491,7 @@ type terraHubRequest struct {
 type terraHubResponse struct {
 	Name      string            `json:"name"`
 	FileName  string            `json:"fileName"`
+	GSURI     string            `json:"gsUri"`
 	Size      int64             `json:"size"`
 	Hashes    map[string]string `json:"hashes"`
 	AccessURL *struct {
@@ -450,18 +500,18 @@ type terraHubResponse struct {
 	} `json:"accessUrl"`
 }
 
-// GetObject resolves an AnVIL DRS identifier through Terra DRS Hub. Hub's
-// resolve response includes the ephemeral access URL, so the caller can
-// download it without a second resolver request.
+// GetObject resolves metadata through Terra DRS Hub. Downloads can also inspect
+// the configured DRS endpoint when Hub returns no usable HTTP(S) URL.
 func (r *TerraHubResolver) GetObject(ctx context.Context, drsURI string) (*ResolvedObject, error) {
 	canonical, id, err := NormalizeDRSURI(drsURI)
 	if err != nil {
 		return nil, err
 	}
+	userProject := strings.TrimSpace(os.Getenv("GOOGLE_PROJECT"))
 	body, err := json.Marshal(terraHubRequest{
 		URL:         canonical,
-		Fields:      []string{"size", "fileName", "hashes", "accessUrl"},
-		UserProject: strings.TrimSpace(os.Getenv("GOOGLE_PROJECT")),
+		Fields:      []string{"size", "fileName", "hashes", "accessUrl", "gsUri"},
+		UserProject: userProject,
 	})
 	if err != nil {
 		return nil, err
@@ -474,6 +524,9 @@ func (r *TerraHubResolver) GetObject(ctx context.Context, drsURI string) (*Resol
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	if userProject != "" {
+		req.Header.Set("x-user-project", userProject)
+	}
 	resp, err := r.client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("Terra DRS Hub unavailable: %w", err)
@@ -518,9 +571,32 @@ func (r *TerraHubResolver) GetObject(ctx context.Context, drsURI string) (*Resol
 		}
 		obj.AccessMethods = []AccessMethod{{AccessURL: &ResolvedAccess{URL: metadata.AccessURL.URL, Headers: headers}}}
 	}
+	if strings.TrimSpace(metadata.GSURI) != "" {
+		obj.AccessMethods = append(obj.AccessMethods, AccessMethod{Type: "gs", AccessURL: &ResolvedAccess{URL: metadata.GSURI}})
+	}
 	return obj, nil
 }
 
-func (r *TerraHubResolver) GetAccess(context.Context, string, string) (*ResolvedAccess, error) {
+func (r *TerraHubResolver) addDownloadMethods(ctx context.Context, drsURI string, obj *ResolvedObject) error {
+	if r.fallback == nil {
+		return nil
+	}
+	for _, method := range obj.AccessMethods {
+		if method.AccessURL != nil && isHTTPAccessURL(method.AccessURL.URL) {
+			return nil
+		}
+	}
+	direct, err := r.fallback.GetObject(ctx, drsURI)
+	if err != nil {
+		return fmt.Errorf("fetch fallback DRS object: %w", err)
+	}
+	obj.AccessMethods = append(obj.AccessMethods, direct.AccessMethods...)
+	return nil
+}
+
+func (r *TerraHubResolver) GetAccess(ctx context.Context, drsURI, accessID string) (*ResolvedAccess, error) {
+	if r.fallback != nil {
+		return r.fallback.GetAccess(ctx, drsURI, accessID)
+	}
 	return nil, fmt.Errorf("Terra DRS Hub resolves access URLs with object metadata")
 }

@@ -96,7 +96,7 @@ func TestPullUsesBulkAccessBeforePerObjectAccess(t *testing.T) {
 	digest := sha256.Sum256(payload)
 	oid := hex.EncodeToString(digest[:])
 	accessID := "s3"
-	methods := []drsapi.AccessMethod{{Type: drsapi.AccessMethodTypeS3, AccessId: &accessID}}
+	methods := []drsapi.AccessMethod{{Type: drsapi.AccessMethodTypeHttps, AccessId: &accessID}}
 	controlled := []string{"/organization/org/project/proj"}
 	object := drsapi.DrsObject{
 		Id:               "object-1",
@@ -308,7 +308,7 @@ func newPullTestClient(t *testing.T, expected, downloaded []byte) (*Client, *int
 	oid := sha256OID(expected)
 	accessID := "s3"
 	controlled := []string{"/organization/org/project/proj"}
-	methods := []drsapi.AccessMethod{{Type: drsapi.AccessMethodTypeS3, AccessId: &accessID}}
+	methods := []drsapi.AccessMethod{{Type: drsapi.AccessMethodTypeHttps, AccessId: &accessID}}
 	object := drsapi.DrsObject{
 		Id:               "object-1",
 		Size:             int64(len(expected)),

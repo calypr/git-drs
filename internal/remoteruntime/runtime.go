@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/calypr/git-drs/internal/config"
+	"github.com/calypr/git-drs/internal/drslog"
 	"github.com/calypr/git-drs/internal/gitrepo"
 	syclient "github.com/calypr/syfon/client"
 	syconf "github.com/calypr/syfon/client/config"
@@ -277,6 +278,7 @@ func localClient(remoteName string, remote config.LocalRemote, logger *slog.Logg
 	if err != nil {
 		return nil, err
 	}
+	drslog.DebugHTTPClient(client.HTTPClient())
 
 	return &GitContext{
 		Client:        client,
@@ -305,6 +307,7 @@ func newGitContext(profileConfig syconf.Credential, remote config.Gen3Remote, lo
 	if err != nil {
 		return nil, err
 	}
+	drslog.DebugHTTPClient(client.HTTPClient())
 
 	scope, err := gitrepo.ResolveBucketScope(
 		remote.GetOrganization(),

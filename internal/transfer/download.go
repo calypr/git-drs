@@ -63,7 +63,7 @@ func ResolvedAccessURLForDRSURI(ctx context.Context, drsCtx *remoteruntime.GitCo
 	if strings.HasPrefix(drsURI, "//") {
 		drsURI = "drs:" + drsURI
 	}
-	obj, err := drsCtx.Client.DRS().GetObject(ctx, drsURI)
+	obj, err := lookup.GetObject(ctx, drsCtx.Client, drsURI)
 	if err != nil {
 		return ResolvedAccess{}, nil, err
 	}
@@ -218,7 +218,7 @@ func DownloadResolvedToPathWithAccess(ctx context.Context, drsCtx *remoteruntime
 		src.identity = "git-drs:" + src.identity
 	}
 	if src.accessID != "" && strings.TrimSpace(obj.Id) != "" {
-		src.drsClient = drsCtx.Client.DRS()
+		src.drsClient = drsCtx.Client.DRSAPI()
 		src.objectID = strings.TrimSpace(obj.Id)
 	}
 	if callback := sycommon.GetProgress(ctx); callback != nil {
@@ -349,12 +349,10 @@ type resolvedSource struct {
 	requestor interface {
 		Do(*http.Request) (*http.Response, error)
 	}
-	accessURLMu sync.RWMutex
-	accessURL   string
-	headers     *[]string
-	drsClient   interface {
-		GetAccessURL(context.Context, string, string) (drsapi.AccessURL, error)
-	}
+	accessURLMu  sync.RWMutex
+	accessURL    string
+	headers      *[]string
+	drsClient    *drsapi.ClientWithResponses
 	objectID     string
 	accessID     string
 	expectedSize int64
@@ -456,7 +454,7 @@ func (s *resolvedSource) refreshAccessURL(ctx context.Context, failedURL string)
 	if s.accessURL != failedURL {
 		return s.accessURL, cloneAccessHeaders(s.headers), nil
 	}
-	refreshed, err := s.drsClient.GetAccessURL(ctx, s.objectID, s.accessID)
+	refreshed, err := getAccessURL(ctx, s.drsClient, s.objectID, s.accessID)
 	if err != nil {
 		return "", nil, err
 	}

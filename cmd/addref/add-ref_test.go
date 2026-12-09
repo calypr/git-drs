@@ -43,6 +43,26 @@ func TestSafeDestinationRejectsSymlinkedParent(t *testing.T) {
 	}
 }
 
+func TestAnonymousSourceObjectBillingProject(t *testing.T) {
+	t.Setenv("GOOGLE_PROJECT", " requester-project ")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/ga4gh/drs/v1/objects/object-1" || r.Header.Get("x-user-project") != "requester-project" {
+			t.Errorf("unexpected object request: %s, billing project %q", r.URL.Path, r.Header.Get("x-user-project"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"object-1","size":4}`))
+	}))
+	defer server.Close()
+	getter, err := newAnonymousSourceDRSGetter(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj, err := getter.GetObject(t.Context(), "object-1")
+	if err != nil || obj.Id != "object-1" || obj.Size != 4 {
+		t.Fatalf("object = %+v, error = %v", obj, err)
+	}
+}
+
 func TestSafeDestinationRejectsSymlinkedFile(t *testing.T) {
 	repo := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "outside")

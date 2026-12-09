@@ -18,6 +18,7 @@ import (
 )
 
 var globalLogger *slog.Logger
+var globalFileLogger *slog.Logger
 var globalLogFile io.Closer
 var globalLoggerOnce sync.Once
 var globalLoggerMu sync.RWMutex
@@ -65,9 +66,20 @@ func NewLogger(filename string, logToStderr bool) (*slog.Logger, error) {
 		}
 	}
 
-	file, err := os.OpenFile(filename, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	_, httpDebug := os.LookupEnv("GIT_DRS_DEBUG")
+	mode := os.FileMode(0644)
+	if httpDebug {
+		mode = 0600
+	}
+	file, err := os.OpenFile(filename, os.O_CREATE|os.O_WRONLY|os.O_APPEND, mode)
 	if err != nil {
 		return nil, err
+	}
+	if httpDebug {
+		if err := file.Chmod(0600); err != nil {
+			file.Close()
+			return nil, fmt.Errorf("restrict HTTP debug log permissions: %w", err)
+		}
 	}
 	writers = append(writers, file)
 
@@ -80,13 +92,15 @@ func NewLogger(filename string, logToStderr bool) (*slog.Logger, error) {
 	handler := slog.NewTextHandler(multiWriter, &slog.HandlerOptions{
 		AddSource:   true,
 		Level:       resolveLogLevel(),
-		ReplaceAttr: replaceSourceAttr,
+		ReplaceAttr: replaceLogAttr,
 	})
 	core := slog.New(logs.NewProgressHandler(handler)).With("pid", os.Getpid())
 
 	globalLoggerMu.Lock()
 	globalLogFile = file
 	globalLogger = core
+	// File-only diagnostics must never be mirrored to the console.
+	globalFileLogger = slog.New(slog.NewTextHandler(file, &slog.HandlerOptions{ReplaceAttr: replaceLogAttr})).With("pid", os.Getpid())
 	globalLoggerMu.Unlock()
 
 	return globalLogger, nil
@@ -102,6 +116,16 @@ func GetLogger() *slog.Logger {
 	return globalLogger
 }
 
+// InfoFile writes an informational diagnostic only to the configured log file.
+func InfoFile(message string, args ...any) {
+	globalLoggerMu.RLock()
+	logger := globalFileLogger
+	globalLoggerMu.RUnlock()
+	if logger != nil {
+		logger.Info(message, args...)
+	}
+}
+
 // Close closes the active log file, if one was opened.
 func Close() error {
 	globalLoggerMu.Lock()
@@ -110,6 +134,7 @@ func Close() error {
 		err := globalLogFile.Close()
 
 		globalLogFile = nil
+		globalFileLogger = nil
 		return err
 	}
 	return nil

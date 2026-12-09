@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"os"
 	"path"
 	"strings"
 	"time"
@@ -13,6 +15,7 @@ import (
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/calypr/syfon/apigen/errorapi"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
+	syclient "github.com/calypr/syfon/client"
 	syaccess "github.com/calypr/syfon/client/access"
 	"github.com/calypr/syfon/client/apierror"
 	"github.com/calypr/syfon/client/hash"
@@ -21,6 +24,23 @@ import (
 // ErrBulkMissingSHA256Unsupported indicates that the connected Syfon server
 // predates the project-scoped missing-SHA256 endpoint.
 var ErrBulkMissingSHA256Unsupported = errors.New("bulk missing sha256 endpoint is not supported")
+
+// GetObject retrieves DRS metadata with the requester's billing project.
+func GetObject(ctx context.Context, client *syclient.Client, objectID string) (drsapi.DrsObject, error) {
+	resp, err := client.DRSAPI().GetObjectWithResponse(ctx, drsapi.ObjectId(objectID), nil, func(_ context.Context, req *http.Request) error {
+		if project := strings.TrimSpace(os.Getenv("GOOGLE_PROJECT")); project != "" {
+			req.Header.Set("x-user-project", project)
+		}
+		return nil
+	})
+	if err != nil {
+		return drsapi.DrsObject{}, err
+	}
+	if resp.JSON200 == nil {
+		return drsapi.DrsObject{}, apierror.FromResponse(resp.HTTPResponse, resp.Body)
+	}
+	return *resp.JSON200, nil
+}
 
 // MissingSHA256ForScope asks Syfon which checksums are not registered in the
 // requested project. It returns only missing values and does not hydrate DRS

@@ -66,7 +66,7 @@ func runFilter(cmd *cobra.Command, _ []string) error {
 			logger.Info("DRS server not configured or unreachable", "err", err)
 		} else if drsCtx.RemoteType == config.TerraServerType && !internalfilter.ShouldSkipSmudge() {
 			if drsCtx.HubEndpoint != "" {
-				terraResolver, err = resolver.NewTerraHub(ctx, drsCtx.HubEndpoint)
+				terraResolver, err = resolver.NewTerraHub(ctx, drsCtx.HubEndpoint, drsCtx.Endpoint)
 			} else {
 				terraResolver, err = resolver.NewAnVIL(ctx, drsCtx.Endpoint)
 			}

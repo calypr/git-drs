@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -21,6 +22,46 @@ import (
 type lookupRoundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f lookupRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestGetObjectBillingProject(t *testing.T) {
+	for _, tc := range []struct{ name, value, want string }{
+		{"unset", "", ""},
+		{"empty", "", ""},
+		{"whitespace", " \t\n", ""},
+		{"trimmed", " requester-billing-project \n", "requester-billing-project"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GOOGLE_PROJECT", "initial-project")
+			requests := 0
+			client, err := syclient.New("http://example.test", syclient.WithBearerToken("fixture-token"), syclient.WithHTTPClient(&http.Client{Transport: lookupRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests++
+				if req.Method != http.MethodGet || req.URL.Path != "/ga4gh/drs/v1/objects/object-1" {
+					t.Errorf("unexpected object request: %s %s", req.Method, req.URL.Path)
+				}
+				if got := req.Header.Get("x-user-project"); got != tc.want {
+					t.Errorf("x-user-project = %q, want %q", got, tc.want)
+				}
+				if got := req.Header.Get("Authorization"); got != "Bearer fixture-token" {
+					t.Errorf("Authorization = %q, want fixture bearer token", got)
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"id":"object-1","size":4}`)), Request: req}, nil
+			})}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("GOOGLE_PROJECT", tc.value)
+			if tc.name == "unset" {
+				if err := os.Unsetenv("GOOGLE_PROJECT"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			obj, err := GetObject(t.Context(), client, "object-1")
+			if err != nil || obj.Id != "object-1" || obj.Size != 4 || requests != 1 {
+				t.Fatalf("object = %+v, error = %v, requests = %d", obj, err, requests)
+			}
+		})
+	}
+}
 
 func TestObjectsByHashesForScopeUsesOneBulkRequestAndFiltersByScope(t *testing.T) {
 	t.Parallel()

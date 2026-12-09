@@ -46,8 +46,8 @@ var (
 	newAnVILResolver = func(ctx context.Context, endpoint string) (resolver.Resolver, error) {
 		return resolver.NewAnVIL(ctx, endpoint)
 	}
-	newHubResolver = func(ctx context.Context, endpoint string) (resolver.Resolver, error) {
-		return resolver.NewTerraHub(ctx, endpoint)
+	newHubResolver = func(ctx context.Context, endpoint, drsEndpoint string) (resolver.Resolver, error) {
+		return resolver.NewTerraHub(ctx, endpoint, drsEndpoint)
 	}
 	loadWorktreeInventory = lfs.GetTrackedLfsFilesAt
 	loadWorktreeFile      = lfs.GetTrackedLfsFileAt
@@ -162,7 +162,7 @@ var Cmd = &cobra.Command{
 		}
 		if drsCtx.IsReadOnly() {
 			if drsCtx.HubEndpoint != "" {
-				anvil, err = newHubResolver(ctx, drsCtx.HubEndpoint)
+				anvil, err = newHubResolver(ctx, drsCtx.HubEndpoint, drsCtx.Endpoint)
 			} else {
 				anvil, err = newAnVILResolver(ctx, drsCtx.Endpoint)
 			}
@@ -239,7 +239,7 @@ var Cmd = &cobra.Command{
 				for _, oid := range missingOIDs {
 					if lfs.IsDRSURI(oid) {
 						if anvil == nil {
-							obj, err := drsCtx.Client.DRS().GetObject(ctx, normalizeDRSPointerOID(oid))
+							obj, err := lookup.GetObject(ctx, drsCtx.Client, normalizeDRSPointerOID(oid))
 							if err != nil {
 								return fmt.Errorf("look up DRS record %s: %w", oid, err)
 							}

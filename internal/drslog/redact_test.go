@@ -15,6 +15,7 @@ func TestRedactText(t *testing.T) {
 		{`authorization:[Bearer ya29.secret] accept:[json]`, `authorization:[[REDACTED]] accept:[json]`},
 		{`{"access_token":"oauth-secret","expires_in":3600}`, `{"access_token":"[REDACTED]","expires_in":3600}`},
 		{`{"accessToken":"partial-secret`, `{"accessToken":"[REDACTED]"`},
+		{`{"access_key":"bucket-access","secret_key":"bucket-secret"}`, `{"access_key":"[REDACTED]","secret_key":"[REDACTED]"}`},
 		{`{"private_key":"first\nsecond\"third","name":"fixture"}`, `{"private_key":"[REDACTED]","name":"fixture"}`},
 		{`refresh_token=refresh-secret&client_secret=client-secret&userProject=billing`, `refresh_token=[REDACTED]&client_secret=[REDACTED]&userProject=billing`},
 		{`https://user:password@host/object?X-Goog-Signature=signature-secret&X-Goog-Credential=account%2Fscope&part=1`, `https://[REDACTED]@host/object?X-Goog-Signature=[REDACTED]&X-Goog-Credential=[REDACTED]&part=1`},

@@ -11,7 +11,7 @@ import (
 const redacted = "[REDACTED]"
 
 // Match credential field names in headers, OAuth bodies, and signed URLs.
-const credentialKey = `(?:authorization|proxy[-_]authorization|cookie|set[-_]cookie|(?:x[-_](?:goog[-_])?)?(?:api[-_]?key|auth[-_]token)|(?:x[-_])?(?:access|refresh|id|session|security)[-_]?token|token|password|passwd|(?:api|client)[-_]?secret|secret|private[-_]?key|(?:client[-_]?)?assertion|signature|x[-_](?:goog|amz)[-_](?:signature|credential|security[-_]token)|awsaccesskeyid|googleaccessid|(?:aws[-_])?secret[-_]access[-_]key)`
+const credentialKey = `(?:authorization|proxy[-_]authorization|cookie|set[-_]cookie|(?:x[-_](?:goog[-_])?)?(?:api[-_]?key|auth[-_]token)|(?:x[-_])?(?:access|refresh|id|session|security)[-_]?token|token|password|passwd|(?:api|client)[-_]?secret|secret|private[-_]?key|(?:client[-_]?)?assertion|signature|x[-_](?:goog|amz)[-_](?:signature|credential|security[-_]token)|awsaccesskeyid|googleaccessid|(?:aws[-_])?secret[-_]access[-_]key|access[-_]key|secret[-_]key)`
 
 var (
 	credentialField = regexp.MustCompile(`(?i)^` + credentialKey + `$`)

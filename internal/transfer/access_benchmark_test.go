@@ -20,8 +20,8 @@ func BenchmarkBulkResolvedAccessURLs(b *testing.B) {
 			results := make([]drsapi.BulkAccessURL, count)
 			for i := range objects {
 				id := fmt.Sprintf("object-%d", i)
-				accessID := "https-" + id
-				methods := []drsapi.AccessMethod{{Type: drsapi.AccessMethodTypeHttps, AccessId: &accessID}}
+				accessID := "s3-" + id
+				methods := []drsapi.AccessMethod{{Type: drsapi.AccessMethodTypeS3, AccessId: &accessID, AccessUrl: &drsapi.AccessURL{Url: "s3://bucket/" + id}}}
 				objects[i] = drsapi.DrsObject{Id: id, AccessMethods: &methods}
 				results[i] = drsapi.BulkAccessURL{DrsObjectId: &id, DrsAccessId: &accessID, Url: "https://bucket.s3.amazonaws.com/" + id + "?X-Amz-Signature=" + strings.Repeat("a", 256)}
 			}

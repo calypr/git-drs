@@ -153,7 +153,7 @@ func TestDownloadToCacheUsesInlineAccessURL(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = fmt.Fprintf(w, `{"id":"object-1","size":4,"access_methods":[{"type":"https","access_url":{"url":%q,"headers":["X-Inline-Token: inline-secret"]}}]}`, download.URL)
+		_, _ = fmt.Fprintf(w, `{"id":"object-1","size":4,"access_methods":[{"type":"s3","access_id":"requires-resolution","access_url":{"url":"s3://bucket/object"}},{"type":"https","access_url":{"url":%q,"headers":["X-Inline-Token: inline-secret"]}}]}`, download.URL)
 	}))
 	defer resolverServer.Close()
 
@@ -282,25 +282,23 @@ func TestDownloadToCacheSkipsNativeCloudMethodsAndLogs(t *testing.T) {
 	for _, tc := range []struct{ name, methodType, rawURL, scheme string }{
 		{"gs URL", "gs", "gs://private-bucket/object?token=secret", "gs"},
 		{"s3 URL", "s3", "s3://private-bucket/object?token=secret", "s3"},
-		{"gs access ID", "GS", "", "gs"},
-		{"s3 access ID", " S3 ", "", "s3"},
 		{"actual scheme overrides type", "https", "S3://private-bucket/object", "s3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cloud := AccessMethod{Type: tc.methodType, AccessID: "cloud-access"}
+			cloud := AccessMethod{Type: tc.methodType}
 			if tc.rawURL != "" {
 				cloud.AccessURL = &ResolvedAccess{URL: tc.rawURL}
 			}
 			r := &staticResolver{object: &ResolvedObject{Size: 4, AccessMethods: []AccessMethod{
 				cloud,
-				{Type: "https", AccessURL: &ResolvedAccess{URL: download.URL}},
-			}}}
+				{Type: "https", AccessID: "http-access"},
+			}}, access: &ResolvedAccess{URL: download.URL}}
 			destination := filepath.Join(t.TempDir(), "object")
 			if err := DownloadToCache(context.Background(), r, "drs://example.org/object-1", destination); err != nil {
 				t.Fatal(err)
 			}
-			if r.accessCalls != 0 {
-				t.Fatal("native cloud access ID was resolved")
+			if r.accessCalls != 1 {
+				t.Fatalf("HTTP fallback access calls = %d, want 1", r.accessCalls)
 			}
 			if got, err := os.ReadFile(destination); err != nil || string(got) != "data" {
 				t.Fatalf("HTTPS download changed: %q, %v", got, err)
@@ -309,7 +307,7 @@ func TestDownloadToCacheSkipsNativeCloudMethodsAndLogs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, want := range []string{`msg="Skipping unsupported access method"`, "oid=drs://example.org/object-1", "url_scheme=" + tc.scheme, "access_id=cloud-access", "native cloud downloads are not supported"} {
+			for _, want := range []string{`msg="Skipping unsupported access method"`, "oid=drs://example.org/object-1", "url_scheme=" + tc.scheme, "native cloud downloads are not supported"} {
 				if !strings.Contains(string(contents), want) {
 					t.Errorf("skip log missing %q", want)
 				}
@@ -325,6 +323,37 @@ type staticResolver struct {
 	object      *ResolvedObject
 	access      *ResolvedAccess
 	accessCalls int
+}
+
+func TestDownloadToCacheResolvesCloudAccessIDsToHTTP(t *testing.T) {
+	download := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("X-Grant") != "fixture" {
+			t.Error("resolved download header was lost")
+		}
+		_, _ = w.Write([]byte("data"))
+	}))
+	defer download.Close()
+	for _, scheme := range []string{"gs", "s3"} {
+		for _, inline := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/inline=%t", scheme, inline), func(t *testing.T) {
+				method := AccessMethod{Type: scheme, AccessID: "cloud-access"}
+				if inline {
+					method.AccessURL = &ResolvedAccess{URL: scheme + "://bucket/object"}
+				}
+				r := &staticResolver{
+					object: &ResolvedObject{Size: 4, AccessMethods: []AccessMethod{method}},
+					access: &ResolvedAccess{URL: download.URL, Headers: []string{"X-Grant: fixture"}},
+				}
+				destination := filepath.Join(t.TempDir(), "object")
+				if err := DownloadToCache(t.Context(), r, "drs://example.org/object-1", destination); err != nil {
+					t.Fatal(err)
+				}
+				if got, err := os.ReadFile(destination); err != nil || string(got) != "data" || r.accessCalls != 1 {
+					t.Fatalf("cloud download = %q, error=%v, access calls=%d", got, err, r.accessCalls)
+				}
+			})
+		}
+	}
 }
 
 func (r *staticResolver) GetObject(context.Context, string) (*ResolvedObject, error) {

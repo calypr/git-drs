@@ -211,8 +211,8 @@ func TestDownloadToCachePathDispatchesDRSOIDToURIResolver(t *testing.T) {
 }
 
 func TestBulkAccessURLsForObjects(t *testing.T) {
-	accessID := "https"
-	methods := []drsapi.AccessMethod{{Type: drsapi.AccessMethodTypeHttps, AccessId: &accessID}}
+	accessID := "s3"
+	methods := []drsapi.AccessMethod{{Type: drsapi.AccessMethodTypeS3, AccessId: &accessID}}
 	var gotMethod, gotPath string
 	httpClient := &http.Client{Transport: downloadRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		gotMethod = r.Method
@@ -242,7 +242,7 @@ func TestBulkAccessURLsForObjects(t *testing.T) {
 	if gotMethod != http.MethodGet {
 		t.Fatalf("expected GET, got %s", gotMethod)
 	}
-	if gotPath != "/ga4gh/drs/v1/objects/obj-1/access/https" {
+	if gotPath != "/ga4gh/drs/v1/objects/obj-1/access/s3" {
 		t.Fatalf("unexpected path: %s", gotPath)
 	}
 	if got["obj-1"].Url != "https://signed.example/obj-1" {
@@ -298,10 +298,10 @@ func TestDownloadGlobusResolvedRemovesPartialTransfer(t *testing.T) {
 func TestAccessURLForHashScopeFiltersByScope(t *testing.T) {
 	t.Parallel()
 
-	projectAccessID := "https-project"
-	orgAccessID := "https-org"
-	projectMethods := []drsapi.AccessMethod{{Type: drsapi.AccessMethodTypeHttps, AccessId: &projectAccessID}}
-	orgMethods := []drsapi.AccessMethod{{Type: drsapi.AccessMethodTypeHttps, AccessId: &orgAccessID}}
+	projectAccessID := "s3-project"
+	orgAccessID := "s3-org"
+	projectMethods := []drsapi.AccessMethod{{Type: drsapi.AccessMethodTypeS3, AccessId: &projectAccessID, AccessUrl: &drsapi.AccessURL{Url: "s3://bucket/object"}}}
+	orgMethods := []drsapi.AccessMethod{{Type: drsapi.AccessMethodTypeS3, AccessId: &orgAccessID}}
 	projectControlled := []string{"/organization/org1/project/proj1"}
 	orgControlled := []string{"/organization/org1"}
 	abcHashes := internalapi.HashInfo{"sha256": "abc"}
@@ -325,7 +325,7 @@ func TestAccessURLForHashScopeFiltersByScope(t *testing.T) {
 				Header:     http.Header{"Content-Type": []string{"application/json"}},
 				Request:    r,
 			}, nil
-		case r.Method == http.MethodGet && r.URL.Path == "/ga4gh/drs/v1/objects/obj-project/access/https-project":
+		case r.Method == http.MethodGet && r.URL.Path == "/ga4gh/drs/v1/objects/obj-project/access/s3-project":
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Body:       io.NopCloser(strings.NewReader(`{"url":"https://signed.example/project"}`)),

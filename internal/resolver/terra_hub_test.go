@@ -85,8 +85,8 @@ func TestTerraHubResolverBillingProject(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("GOOGLE_PROJECT", tc.value)
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if got := r.Header.Get("x-user-project"); got != tc.want {
-					t.Errorf("x-user-project = %q, want %q", got, tc.want)
+				if got := r.Header.Get("x-user-project"); got != "" {
+					t.Errorf("Hub resolve must not send x-user-project header, got %q", got)
 				}
 				var request map[string]json.RawMessage
 				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
@@ -207,7 +207,7 @@ func TestTerraHubDownloadFallsBackToConfiguredDRSMethods(t *testing.T) {
 	}{
 		{name: "gs URL", hubScheme: "gs"},
 		{name: "missing URL"},
-		{name: "resolve HTTPS access ID", hubScheme: "gs", accessID: true},
+		{name: "resolve gs access ID to HTTP", hubScheme: "gs", accessID: true},
 		{name: "Hub HTTPS needs no fallback", hubScheme: "https"},
 		{name: "preserve Hub checksum validation", hubScheme: "gs", badChecksum: true},
 	} {
@@ -241,8 +241,10 @@ func TestTerraHubDownloadFallsBackToConfiguredDRSMethods(t *testing.T) {
 						https,
 					}})
 				case "/ga4gh/drs/v1/objects/v2_fixture/access/gcp-access":
-					t.Error("unsupported gs method must not resolve its access ID")
-					http.Error(w, "unavailable signed URL", http.StatusBadRequest)
+					if !tc.accessID {
+						t.Error("inline HTTP option should not require access-ID resolution")
+					}
+					_ = json.NewEncoder(w).Encode(access)
 				case "/ga4gh/drs/v1/objects/v2_fixture/access/https-access":
 					_ = json.NewEncoder(w).Encode(access)
 				default:

@@ -144,7 +144,7 @@ func bulkAccessRequest(drsCtx *remoteruntime.GitContext, objects []drsapi.DrsObj
 			if method.Available != nil && !*method.Available {
 				continue
 			}
-			if skipUnsupportedAccessMethod(objectID, method) {
+			if (method.AccessId == nil || strings.TrimSpace(*method.AccessId) == "") && skipUnsupportedAccessMethod(objectID, method) {
 				continue
 			}
 			if methodType == "globus" {
@@ -168,9 +168,6 @@ func bulkAccessRequest(drsCtx *remoteruntime.GitContext, objects []drsapi.DrsObj
 					}
 					continue
 				}
-			}
-			if method.AccessUrl == nil && accessID != "" && !supportedAccessMethodType(methodType) {
-				continue
 			}
 			if method.AccessId == nil {
 				continue
@@ -201,15 +198,6 @@ func bulkAccessRequest(drsCtx *remoteruntime.GitContext, objects []drsapi.DrsObj
 	return plan, true
 }
 
-func supportedAccessMethodType(methodType string) bool {
-	switch methodType {
-	case "https", "globus":
-		return true
-	default:
-		return false
-	}
-}
-
 func skipUnsupportedAccessMethod(objectID string, method drsapi.AccessMethod) bool {
 	rawURL, accessID := "", ""
 	if method.AccessUrl != nil {
@@ -218,7 +206,7 @@ func skipUnsupportedAccessMethod(objectID string, method drsapi.AccessMethod) bo
 	if method.AccessId != nil {
 		accessID = *method.AccessId
 	}
-	scheme := drsobject.UnsupportedAccessScheme(string(method.Type), rawURL)
+	scheme := drsobject.UnsupportedAccessScheme(rawURL)
 	if scheme == "" {
 		return false
 	}
@@ -283,6 +271,11 @@ func orderedAccessMethods(obj drsapi.DrsObject, rawPolicy string) ([]drsapi.Acce
 				return leftPreferred
 			}
 		}
+		leftHTTP := methods[i].AccessUrl != nil && isHTTPURL(methods[i].AccessUrl.Url)
+		rightHTTP := methods[j].AccessUrl != nil && isHTTPURL(methods[j].AccessUrl.Url)
+		if leftHTTP != rightHTTP {
+			return leftHTTP
+		}
 		leftRank, rightRank := accessMethodRank(left), accessMethodRank(right)
 		if leftRank != rightRank {
 			return leftRank < rightRank
@@ -308,7 +301,7 @@ func planResolvedAccess(ctx context.Context, drsCtx *remoteruntime.GitContext, o
 			diagnostics = append(diagnostics, methodType+"=disabled (marked unavailable by server)")
 			continue
 		}
-		if skipUnsupportedAccessMethod(obj.Id, *method) {
+		if (method.AccessId == nil || strings.TrimSpace(*method.AccessId) == "") && skipUnsupportedAccessMethod(obj.Id, *method) {
 			diagnostics = append(diagnostics, methodType+"=disabled (native cloud downloads are not supported)")
 			continue
 		}
@@ -319,11 +312,6 @@ func planResolvedAccess(ctx context.Context, drsCtx *remoteruntime.GitContext, o
 				continue
 			}
 		}
-		if method.AccessUrl == nil && method.AccessId != nil && !supportedAccessMethodType(methodType) {
-			diagnostics = append(diagnostics, methodType+"=disabled (unsupported access method type)")
-			continue
-		}
-
 		resolved, err := accessURLForMethod(ctx, drsCtx, obj.Id, method)
 		if err != nil {
 			diagnostics = append(diagnostics, fmt.Sprintf("%s=broken (%v)", methodType, err))

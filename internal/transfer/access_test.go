@@ -82,7 +82,7 @@ func TestAccessRequestsBillingProject(t *testing.T) {
 	}
 }
 
-func TestNativeCloudMethodsAreSkippedInSingleAndBulkPlans(t *testing.T) {
+func TestNativeCloudURLsWithoutIDsAreSkippedInSingleAndBulkPlans(t *testing.T) {
 	for _, scheme := range []string{"gs", "s3"} {
 		for _, mode := range []string{"single", "bulk"} {
 			t.Run(scheme+"/"+mode, func(t *testing.T) {
@@ -93,10 +93,9 @@ func TestNativeCloudMethodsAreSkippedInSingleAndBulkPlans(t *testing.T) {
 				t.Cleanup(func() { _ = drslog.Close() })
 				var logs bytes.Buffer
 				logger := slog.New(slog.NewTextHandler(&logs, nil))
-				cloudID, cloudOnlyID, httpsID := "cloud-url", "cloud-id-only", "https-access"
+				httpsID := "https-access"
 				methods := []drsapi.AccessMethod{
-					{Type: drsapi.AccessMethodType(scheme), AccessId: &cloudID, AccessUrl: &drsapi.AccessURL{Url: scheme + "://private-bucket/object?token=secret"}},
-					{Type: drsapi.AccessMethodType(scheme), AccessId: &cloudOnlyID},
+					{Type: drsapi.AccessMethodType(scheme), AccessUrl: &drsapi.AccessURL{Url: scheme + "://private-bucket/object?token=secret"}},
 					{Type: drsapi.AccessMethodTypeHttps, AccessId: &httpsID},
 				}
 				requests := 0
@@ -144,7 +143,7 @@ func TestNativeCloudMethodsAreSkippedInSingleAndBulkPlans(t *testing.T) {
 					t.Fatal(err)
 				}
 				fileLogs := string(contents)
-				for _, want := range []string{`msg="Skipping unsupported access method"`, "oid=object-1", "url_scheme=" + scheme, "access_id=" + cloudID, "access_id=" + cloudOnlyID, "native cloud downloads are not supported"} {
+				for _, want := range []string{`msg="Skipping unsupported access method"`, "oid=object-1", "url_scheme=" + scheme, "native cloud downloads are not supported"} {
 					if !strings.Contains(fileLogs, want) {
 						t.Errorf("skip log missing %q: %s", want, fileLogs)
 					}
@@ -161,6 +160,87 @@ func TestNativeCloudMethodsAreSkippedInSingleAndBulkPlans(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestCloudAccessIDsResolveToHTTPInSingleAndBulkPlans(t *testing.T) {
+	for _, scheme := range []string{"gs", "s3"} {
+		for _, mode := range []string{"single", "bulk"} {
+			for _, inline := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/inline=%t", scheme, mode, inline), func(t *testing.T) {
+					accessID := "cloud-access"
+					method := drsapi.AccessMethod{Type: drsapi.AccessMethodType(scheme), AccessId: &accessID}
+					if inline {
+						method.AccessUrl = &drsapi.AccessURL{Url: scheme + "://bucket/object"}
+					}
+					methods := []drsapi.AccessMethod{method}
+					obj := drsapi.DrsObject{Id: "object-1", AccessMethods: &methods}
+					requests := 0
+					client, err := syclient.New("http://example.test", syclient.WithHTTPClient(&http.Client{Transport: downloadRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+						requests++
+						body := `{"url":"https://signed.example/object","headers":["X-Grant: fixture"]}`
+						if mode == "bulk" {
+							if req.Method != http.MethodPost || req.URL.Path != "/ga4gh/drs/v1/objects/access" {
+								t.Errorf("unexpected bulk request: %s %s", req.Method, req.URL.Path)
+							}
+							payload, err := io.ReadAll(req.Body)
+							if err != nil || !strings.Contains(string(payload), accessID) {
+								t.Errorf("cloud access ID omitted from bulk request: %s (%v)", payload, err)
+							}
+							body = `{"resolved_drs_object_access_urls":[{"drs_object_id":"object-1","drs_access_id":"cloud-access","url":"https://signed.example/object","headers":["X-Grant: fixture"]}]}`
+						} else if req.URL.Path != "/ga4gh/drs/v1/objects/object-1/access/"+accessID {
+							t.Errorf("unexpected access request: %s", req.URL.Path)
+						}
+						return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+					})}))
+					if err != nil {
+						t.Fatal(err)
+					}
+					drsCtx := &remoteruntime.GitContext{Client: client, AccessMethodPolicy: "require:" + scheme}
+					var got ResolvedAccess
+					if mode == "bulk" {
+						all, resolveErr := BulkResolvedAccessURLsForObjects(t.Context(), drsCtx, []drsapi.DrsObject{obj})
+						got, err = all[obj.Id], resolveErr
+					} else {
+						got, err = planResolvedAccess(t.Context(), drsCtx, obj)
+					}
+					if err != nil || got.AccessID != accessID || got.AccessURL.Url != "https://signed.example/object" || got.AccessURL.Headers == nil || strings.Join(*got.AccessURL.Headers, ",") != "X-Grant: fixture" || requests != 1 {
+						t.Fatalf("cloud access resolution = %+v, error=%v, requests=%d", got, err, requests)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestAccessPlansPreferInlineHTTPWithoutResolution(t *testing.T) {
+	for _, mode := range []string{"single", "bulk"} {
+		t.Run(mode, func(t *testing.T) {
+			accessID := "requires-resolution"
+			methods := []drsapi.AccessMethod{
+				{Type: drsapi.AccessMethodTypeHttps, AccessId: &accessID},
+				{Type: drsapi.AccessMethodTypeS3, AccessUrl: &drsapi.AccessURL{Url: "https://inline.example/object"}},
+			}
+			client, err := syclient.New("http://example.test", syclient.WithHTTPClient(&http.Client{Transport: downloadRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				t.Errorf("inline HTTP option required an unnecessary resolution: %s", req.URL.Path)
+				return nil, fmt.Errorf("unexpected request")
+			})}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			drsCtx := &remoteruntime.GitContext{Client: client}
+			obj := drsapi.DrsObject{Id: "object-1", AccessMethods: &methods}
+			var got ResolvedAccess
+			if mode == "bulk" {
+				all, resolveErr := BulkResolvedAccessURLsForObjects(t.Context(), drsCtx, []drsapi.DrsObject{obj})
+				got, err = all[obj.Id], resolveErr
+			} else {
+				got, err = planResolvedAccess(t.Context(), drsCtx, obj)
+			}
+			if err != nil || got.AccessURL.Url != "https://inline.example/object" {
+				t.Fatalf("inline access = %+v, error = %v", got, err)
+			}
+		})
 	}
 }
 

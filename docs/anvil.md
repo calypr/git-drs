@@ -45,9 +45,11 @@ API. The Terra `Endpoint` remains the TDR service URL used for service checks
 and download fallback. If Hub returns no usable HTTP(S) URL, downloads fetch
 `/ga4gh/drs/v1/objects/{id}` from this configured endpoint and examine all its
 access methods, including inline HTTP(S) URLs and URLs resolved by access ID.
-Native `gs://` and `s3://` methods are skipped before access-ID resolution and
-recorded only in `git-drs.log`, without console output. Access-ID-only methods
-declared as `gs` or `s3` are also skipped.
+Usable inline HTTP(S) URLs are preferred. Otherwise, access IDs are resolved
+regardless of the advertised method type: `gs` and `s3` methods can produce
+HTTP(S) URLs. Returned native `gs://` and `s3://` URLs remain unsupported and are
+skipped, as are native URLs with no access ID. These skips are recorded only in
+`git-drs.log`, without console output.
 Hub authorization failures are returned immediately. Metadata-only `add-ref`
 resolution does not perform this download fallback.
 

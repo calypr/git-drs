@@ -70,12 +70,18 @@ func DownloadToCache(ctx context.Context, r Resolver, drsURI, destination string
 			accessErrors = append(accessErrors, err.Error())
 		}
 	}
-	for _, method := range obj.AccessMethods {
+	methods := append([]AccessMethod(nil), obj.AccessMethods...)
+	sort.SliceStable(methods, func(i, j int) bool {
+		leftHTTP := methods[i].AccessURL != nil && isHTTPAccessURL(methods[i].AccessURL.URL)
+		rightHTTP := methods[j].AccessURL != nil && isHTTPAccessURL(methods[j].AccessURL.URL)
+		return leftHTTP && !rightHTTP
+	})
+	for _, method := range methods {
 		rawURL := ""
 		if method.AccessURL != nil {
 			rawURL = method.AccessURL.URL
 		}
-		if skipUnsupportedAccessMethod(drsURI, method.Type, method.AccessID, rawURL) {
+		if strings.TrimSpace(method.AccessID) == "" && skipUnsupportedAccessMethod(drsURI, method.Type, method.AccessID, rawURL) {
 			continue
 		}
 		if method.AccessURL != nil && strings.TrimSpace(method.AccessURL.URL) != "" {
@@ -252,7 +258,7 @@ func isHTTPAccessURL(raw string) bool {
 }
 
 func skipUnsupportedAccessMethod(oid, methodType, accessID, rawURL string) bool {
-	scheme := drsobject.UnsupportedAccessScheme(methodType, rawURL)
+	scheme := drsobject.UnsupportedAccessScheme(rawURL)
 	if scheme == "" {
 		return false
 	}
@@ -537,9 +543,6 @@ func (r *TerraHubResolver) GetObject(ctx context.Context, drsURI string) (*Resol
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	if userProject != "" {
-		req.Header.Set("x-user-project", userProject)
-	}
 	resp, err := r.client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("Terra DRS Hub unavailable: %w", err)

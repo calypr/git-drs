@@ -81,6 +81,39 @@ func TestNewRequiresTrustForAuthenticatedCommittedEndpoint(t *testing.T) {
 	}
 }
 
+func TestHubOverrideCannotBypassPrimaryEndpointTrust(t *testing.T) {
+	dir := setupTestRepo(t)
+	if err := os.MkdirAll(filepath.Join(dir, ".git-drs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range map[string]string{
+		"drs.remote.anvil.hub-endpoint": "https://hub.example.org",
+		"drs.trusted-endpoint":          "https://reviewed.example.org",
+	} {
+		if out, err := exec.Command("git", "config", "--local", key, value).CombinedOutput(); err != nil {
+			t.Fatalf("set %s: %v: %s", key, err, out)
+		}
+	}
+	for _, endpoint := range []string{"https://reviewed.example.org", "https://unreviewed.example.org"} {
+		policy := "version: 1\nremotes:\n  anvil:\n    endpoint: " + endpoint + "\n    provider: terra\n    auth: google-adc\n"
+		if err := os.WriteFile(filepath.Join(dir, ".git-drs", "drs-policies.yaml"), []byte(policy), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtime, err := New(cfg, "anvil", drslog.GetLogger())
+		if endpoint == "https://unreviewed.example.org" {
+			if err == nil || !strings.Contains(err.Error(), "not trusted for credentials") {
+				t.Fatalf("changed shared endpoint bypassed trust: runtime=%+v, err=%v", runtime, err)
+			}
+		} else if err != nil || runtime.Endpoint != endpoint || runtime.HubEndpoint != "https://hub.example.org" {
+			t.Fatalf("reviewed endpoint with local hub rejected: runtime=%+v, err=%v", runtime, err)
+		}
+	}
+}
+
 func TestNewLocalIncludesRepoBasicAuth(t *testing.T) {
 	setupTestRepo(t)
 

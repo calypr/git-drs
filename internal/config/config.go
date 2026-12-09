@@ -470,7 +470,7 @@ func loadGitConfigOverrides(cfg *Config) error {
 			scalars[key] = last(values)
 		}
 		shared := cfg.Remotes[name]
-		localEndpoint := scalars["type"] != "" || scalars["endpoint"] != "" || scalars["hub-endpoint"] != ""
+		localEndpoint := scalars["type"] != "" || scalars["endpoint"] != ""
 		if scalars["type"] == "ga4gh" {
 			addGenericRemote(cfg, name, scalars)
 		} else if scalars["type"] == "" && shared.Generic != nil && (scalars["endpoint"] != "" || scalars["hub-endpoint"] != "") {
@@ -552,7 +552,7 @@ func LoadConfig() (*Config, error) {
 			}
 			name := Remote(strings.TrimPrefix(subsection.Name, remoteSubsectionPrefix))
 			shared := cfg.Remotes[name]
-			localEndpoint := subsection.Option("type") != "" || subsection.Option("endpoint") != "" || subsection.Option("hub-endpoint") != ""
+			localEndpoint := subsection.Option("type") != "" || subsection.Option("endpoint") != ""
 			if subsection.Option("type") == "ga4gh" {
 				opts := make(map[string]string)
 				for _, key := range []string{"endpoint", "hub-endpoint", "provider", "auth", "credential", "scope", "storage", "checkout", "preset", "preset-version", "registry-service-id", "access-method"} {
@@ -650,6 +650,7 @@ func RemoveRemote(name Remote) (*Config, error) {
 	keys := []string{
 		fmt.Sprintf("drs.remote.%s.type", name),
 		fmt.Sprintf("drs.remote.%s.endpoint", name),
+		fmt.Sprintf("drs.remote.%s.hub-endpoint", name),
 		fmt.Sprintf("drs.remote.%s.project", name),
 		fmt.Sprintf("drs.remote.%s.bucket", name),
 		fmt.Sprintf("drs.remote.%s.organization", name),

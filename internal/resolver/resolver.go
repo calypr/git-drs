@@ -25,6 +25,7 @@ import (
 
 	"github.com/calypr/git-drs/internal/drslog"
 	"github.com/calypr/git-drs/internal/drsobject"
+	"github.com/go-git/go-billy/v5/osfs"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 )
@@ -40,9 +41,24 @@ type Resolver interface {
 	GetAccess(context.Context, string, string) (*ResolvedAccess, error)
 }
 
-// DownloadToCache resolves a fresh access URL, streams into a temporary file,
+// DownloadToCache serializes downloads to a destination, resumes partial data,
 // and atomically promotes it. Neither the URL nor its headers are persisted.
 func DownloadToCache(ctx context.Context, r Resolver, drsURI, destination string) error {
+	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
+		return err
+	}
+	// Resolve expiring URLs after taking ownership; retain the lock inode for waiters.
+	lock, err := osfs.New(filepath.Dir(destination)).OpenFile(filepath.Base(destination)+".git-drs-partial.lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := lock.Lock(); err != nil {
+		return fmt.Errorf("lock AnVIL download: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	obj, err := r.GetObject(ctx, drsURI)
 	if err != nil {
 		return err
@@ -101,9 +117,6 @@ func DownloadToCache(ctx context.Context, r Resolver, drsURI, destination string
 			context = fmt.Sprintf("; Terra DRS Hub returned no usable HTTP(S) accessUrl (GOOGLE_PROJECT=%q)", strings.TrimSpace(os.Getenv("GOOGLE_PROJECT")))
 		}
 		return fmt.Errorf("AnVIL DRS object has no supported HTTP(S) access method; access_methods=[%s]; access_errors=[%s]%s", strings.Join(methods, ", "), strings.Join(accessErrors, "; "), context)
-	}
-	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
-		return err
 	}
 	partialPath := destination + ".git-drs-partial"
 	tmp, err := os.OpenFile(partialPath, os.O_CREATE|os.O_RDWR, 0o600)

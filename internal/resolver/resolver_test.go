@@ -1,20 +1,30 @@
 package resolver
 
 import (
+	"bytes"
 	"context"
+	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
+	"mime"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/calypr/git-drs/internal/drslog"
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
 )
 
 func TestAnVILTrustedEndpointRequiresHTTPS(t *testing.T) {
@@ -354,6 +364,214 @@ func TestDownloadToCacheResolvesCloudAccessIDsToHTTP(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestTerraDRSResolvesSignedURLAndDownloadsBytes(t *testing.T) {
+	if os.Getenv("GIT_DRS_TERRA_DOWNLOAD_INTEGRATION") == "" {
+		t.Skip("set GIT_DRS_TERRA_DOWNLOAD_INTEGRATION=1 to download the real Terra object")
+	}
+	const drsURI = "drs://data.terra.bio/v2_0000dfbe-1084-3747-bcd1-ce5aab9dac45"
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+	defer cancel()
+	creds, err := google.FindDefaultCredentials(ctx, "https://www.googleapis.com/auth/cloud-platform")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: stdoutDRSTransport{base: &oauth2.Transport{Base: http.DefaultTransport, Source: creds.TokenSource}}}
+	r, err := NewAnVILWithClient("https://data.terra.bio", client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj, err := r.GetObject(ctx, drsURI)
+	if err != nil {
+		t.Fatalf("get Terra DRS object: %v", err)
+	}
+	if obj.ID != "v2_0000dfbe-1084-3747-bcd1-ce5aab9dac45" || obj.Size != 1370729 || len(obj.AccessMethods) == 0 {
+		t.Fatalf("unexpected Terra object metadata: %+v", obj)
+	}
+	var signedAccess *ResolvedAccess
+	for _, method := range obj.AccessMethods {
+		if method.Type != "gs" || method.AccessID == "" {
+			continue
+		}
+		access, resolveErr := r.GetAccess(ctx, drsURI, method.AccessID)
+		if resolveErr == nil && isHTTPAccessURL(access.URL) {
+			signedAccess = access
+			break
+		}
+	}
+	if signedAccess == nil {
+		t.Fatal("Terra returned no signed HTTP(S) URL for its gs access method")
+	}
+	loggedURL := signedAccess.URL
+	loggedHeaders := signedAccess.Headers
+	if os.Getenv("GIT_DRS_DEBUG_NO_REDACT") == "" {
+		loggedURL = redactTestURL(loggedURL)
+		loggedHeaders = redactTestHeaderLines(loggedHeaders)
+	}
+	fmt.Fprintf(os.Stdout, "Terra signed URL: %s headers=%v\n", loggedURL, loggedHeaders)
+	destination := filepath.Join(t.TempDir(), "NA18497.final.cram.crai")
+	if err := DownloadToCache(ctx, r, drsURI, destination); err != nil {
+		t.Fatalf("download through Terra signed URL: %v", err)
+	}
+	got, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(len(got)) != obj.Size {
+		t.Fatalf("download size = %d, want %d", len(got), obj.Size)
+	}
+	for _, checksum := range obj.Checksums {
+		switch strings.ToLower(checksum.Type) {
+		case "md5":
+			sum := md5.Sum(got)
+			if hex.EncodeToString(sum[:]) != strings.ToLower(checksum.Checksum) {
+				t.Fatalf("MD5 mismatch")
+			}
+		case "crc32c":
+			sum := crc32.Checksum(got, crc32.MakeTable(crc32.Castagnoli))
+			if fmt.Sprintf("%08x", sum) != strings.ToLower(checksum.Checksum) {
+				t.Fatalf("CRC32C mismatch")
+			}
+		}
+	}
+}
+
+type stdoutDRSTransport struct{ base http.RoundTripper }
+
+func (t stdoutDRSTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	noRedact := os.Getenv("GIT_DRS_DEBUG_NO_REDACT") != ""
+	var requestBody []byte
+	if req.Body != nil {
+		requestBody, _ = io.ReadAll(req.Body)
+		req.Body = io.NopCloser(bytes.NewReader(requestBody))
+	}
+	requestURL, requestHeaders := req.URL.String(), req.Header
+	if !noRedact {
+		requestURL = redactTestURL(requestURL)
+		requestHeaders = redactTestHeaders(requestHeaders)
+	}
+	fmt.Fprintf(os.Stdout, "HTTP request: %s %s headers=%v", req.Method, requestURL, requestHeaders)
+	if isDRSAPIURL(req.URL) && strings.Contains(strings.ToLower(req.Header.Get("Content-Type")), "json") {
+		if noRedact {
+			fmt.Fprintf(os.Stdout, " body=%s", requestBody)
+		} else {
+			fmt.Fprintf(os.Stdout, " body=%s", redactTestJSON(requestBody))
+		}
+	}
+	fmt.Fprintln(os.Stdout)
+	resp, err := t.base.RoundTrip(req)
+	if err != nil {
+		fmt.Fprintf(os.Stdout, "HTTP request error: %v\n", err)
+		return nil, err
+	}
+	responseHeaders := resp.Header
+	if !noRedact {
+		responseHeaders = redactTestHeaders(responseHeaders)
+	}
+	fmt.Fprintf(os.Stdout, "HTTP response: %s status=%s headers=%v", requestURL, resp.Status, responseHeaders)
+	if isDRSAPIURL(req.URL) {
+		if mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mediaType == "application/json" {
+			data, readErr := io.ReadAll(resp.Body)
+			if readErr == nil {
+				if noRedact {
+					fmt.Fprintf(os.Stdout, " body=%s", data)
+				} else {
+					fmt.Fprintf(os.Stdout, " body=%s", redactTestJSON(data))
+				}
+				resp.Body = io.NopCloser(bytes.NewReader(data))
+			}
+		}
+	}
+	fmt.Fprintln(os.Stdout)
+	return resp, nil
+}
+
+func redactTestURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "[REDACTED URL]"
+	}
+	if u.RawQuery != "" {
+		u.RawQuery = "[REDACTED]"
+	}
+	return u.String()
+}
+
+func redactTestHeaders(headers http.Header) http.Header {
+	copy := headers.Clone()
+	for key := range copy {
+		if strings.Contains(strings.ToLower(key), "authorization") || strings.Contains(strings.ToLower(key), "cookie") || strings.Contains(strings.ToLower(key), "token") {
+			copy[key] = []string{"[REDACTED]"}
+		}
+	}
+	return copy
+}
+
+func redactTestHeaderLines(headers []string) []string {
+	redacted := append([]string(nil), headers...)
+	for i, header := range redacted {
+		key, _, _ := strings.Cut(header, ":")
+		if strings.Contains(strings.ToLower(key), "authorization") || strings.Contains(strings.ToLower(key), "token") || strings.Contains(strings.ToLower(key), "cookie") || strings.Contains(strings.ToLower(key), "secret") {
+			redacted[i] = key + ": [REDACTED]"
+		}
+	}
+	return redacted
+}
+
+func redactTestJSON(data []byte) string {
+	var value any
+	if err := json.Unmarshal(data, &value); err != nil {
+		return "[non-JSON body omitted]"
+	}
+	redactTestJSONValue(value)
+	clean, err := json.Marshal(value)
+	if err != nil {
+		return "[JSON body omitted]"
+	}
+	return string(clean)
+}
+
+func redactTestJSONValue(value any) {
+	switch value := value.(type) {
+	case map[string]any:
+		for key, child := range value {
+			lower := strings.ToLower(key)
+			if strings.Contains(lower, "authorization") || strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "signature") || lower == "url" && strings.Contains(fmt.Sprint(child), "?") {
+				if lower == "url" {
+					value[key] = redactTestURL(fmt.Sprint(child))
+				} else {
+					value[key] = "[REDACTED]"
+				}
+			} else {
+				redactTestJSONValue(child)
+			}
+		}
+	case []any:
+		for _, child := range value {
+			redactTestJSONValue(child)
+		}
+	}
+}
+
+func isDRSAPIURL(u *url.URL) bool { return u.Host == "data.terra.bio" }
+
+func formatTestHeaders(headers http.Header) string {
+	keys := make([]string, 0, len(headers))
+	for key := range headers {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var result strings.Builder
+	result.WriteByte('{')
+	for i, key := range keys {
+		if i > 0 {
+			result.WriteString(", ")
+		}
+		fmt.Fprintf(&result, "%s:%q", key, headers.Values(key))
+	}
+	result.WriteByte('}')
+	return result.String()
 }
 
 func (r *staticResolver) GetObject(context.Context, string) (*ResolvedObject, error) {

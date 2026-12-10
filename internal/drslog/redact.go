@@ -20,7 +20,8 @@ var (
 	urlCredentials  = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/@\s"<>]+@`)
 )
 
-func redactText(value string) string {
+// RedactText masks credentials in diagnostic text.
+func RedactText(value string) string {
 	value = credentialValue.ReplaceAllStringFunc(value, func(match string) string {
 		prefix := credentialValue.FindStringSubmatch(match)[1]
 		value := match[len(prefix):]
@@ -47,7 +48,7 @@ func replaceLogAttr(groups []string, attr slog.Attr) slog.Attr {
 	}
 	switch attr.Value.Kind() {
 	case slog.KindString:
-		attr.Value = slog.StringValue(redactText(attr.Value.String()))
+		attr.Value = slog.StringValue(RedactText(attr.Value.String()))
 	case slog.KindAny:
 		if headers, ok := attr.Value.Any().(http.Header); ok {
 			if _, noRedact := os.LookupEnv("GIT_DRS_DEBUG_NO_REDACT"); noRedact {
@@ -59,13 +60,13 @@ func replaceLogAttr(groups []string, attr slog.Attr) slog.Attr {
 					headers[key] = []string{redacted}
 				} else {
 					for i, value := range values {
-						values[i] = redactText(value)
+						values[i] = RedactText(value)
 					}
 				}
 			}
 			attr.Value = slog.AnyValue(headers)
 		} else {
-			attr.Value = slog.StringValue(redactText(fmt.Sprint(attr.Value.Any())))
+			attr.Value = slog.StringValue(RedactText(fmt.Sprint(attr.Value.Any())))
 		}
 	}
 	return attr

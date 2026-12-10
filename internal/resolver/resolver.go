@@ -47,6 +47,12 @@ func DownloadToCache(ctx context.Context, r Resolver, drsURI, destination string
 	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
 		return err
 	}
+	// Preserve replacement of an existing destination, but reuse a file promoted
+	// by another process while this caller was acquiring the lock.
+	previous, err := os.Lstat(destination)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	// Resolve expiring URLs after taking ownership; retain the lock inode for waiters.
 	lock, err := osfs.New(filepath.Dir(destination)).OpenFile(filepath.Base(destination)+".git-drs-partial.lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -57,6 +63,11 @@ func DownloadToCache(ctx context.Context, r Resolver, drsURI, destination string
 		return fmt.Errorf("lock AnVIL download: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(destination); err == nil && info.Mode().IsRegular() && (previous == nil || !os.SameFile(previous, info)) {
+		return nil
+	} else if err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	obj, err := r.GetObject(ctx, drsURI)
@@ -124,6 +135,10 @@ func DownloadToCache(ctx context.Context, r Resolver, drsURI, destination string
 		}
 		return fmt.Errorf("AnVIL DRS object has no supported HTTP(S) access method; access_methods=[%s]; access_errors=[%s]%s", strings.Join(methods, ", "), strings.Join(accessErrors, "; "), context)
 	}
+	return downloadResolvedToCache(ctx, http.DefaultClient, obj, access, destination)
+}
+
+func downloadResolvedToCache(ctx context.Context, client *http.Client, obj *ResolvedObject, access *ResolvedAccess, destination string) error {
 	partialPath := destination + ".git-drs-partial"
 	tmp, err := os.OpenFile(partialPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -170,7 +185,7 @@ func DownloadToCache(ctx context.Context, r Resolver, drsURI, destination string
 		}
 		req.Header.Add(key, strings.TrimSpace(value))
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("AnVIL data download failed")
 	}
@@ -327,7 +342,10 @@ func NewTerraHub(ctx context.Context, endpoint, drsEndpoint string) (*TerraHubRe
 	if err != nil {
 		return nil, fmt.Errorf("%w: run `gcloud auth application-default login`: %v", ErrCredentials, err)
 	}
-	client := &http.Client{Transport: &oauth2.Transport{Base: http.DefaultTransport, Source: creds.TokenSource}}
+
+	client := &http.Client{
+		Transport: &oauth2.Transport{Base: http.DefaultTransport, Source: creds.TokenSource},
+	}
 	hub, err := NewTerraHubWithClient(endpoint, client)
 	if err != nil {
 		return nil, err
@@ -337,6 +355,32 @@ func NewTerraHub(ctx context.Context, endpoint, drsEndpoint string) (*TerraHubRe
 		return nil, err
 	}
 	return hub, nil
+}
+
+// Each resolver owns its redirect policy, even when Hub and its fallback share a transport.
+func resolverHTTPClient(client *http.Client, origin *url.URL) *http.Client {
+	bound := *client
+	bound.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if origin.Scheme != "https" || req.URL.Scheme != "https" || req.URL.User != nil ||
+			!strings.EqualFold(req.URL.Hostname(), origin.Hostname()) || httpsPort(req.URL) != httpsPort(origin) {
+			return http.ErrUseLastResponse
+		}
+		if client.CheckRedirect != nil {
+			return client.CheckRedirect(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &bound
+}
+
+func httpsPort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	return "443"
 }
 
 // NewTerraHubWithClient uses a caller-supplied client. Plain HTTP is accepted
@@ -352,7 +396,7 @@ func NewTerraHubWithClient(endpoint string, client *http.Client) (*TerraHubResol
 	if client == nil {
 		return nil, fmt.Errorf("Terra DRS Hub HTTP client is required")
 	}
-	return &TerraHubResolver{endpoint: u, client: client}, nil
+	return &TerraHubResolver{endpoint: u, client: resolverHTTPClient(client, u)}, nil
 }
 
 func trustedTerraHubEndpoint(endpoint string) (*url.URL, error) {
@@ -373,7 +417,7 @@ func NewAnVILWithClient(endpoint string, client *http.Client) (*AnVILResolver, e
 	if client == nil {
 		return nil, fmt.Errorf("AnVIL resolver HTTP client is required")
 	}
-	return &AnVILResolver{endpoint: u, client: client}, nil
+	return &AnVILResolver{endpoint: u, client: resolverHTTPClient(client, u)}, nil
 }
 
 func trustedEndpoint(endpoint string) (*url.URL, error) {
@@ -607,6 +651,7 @@ func (r *TerraHubResolver) addDownloadMethods(ctx context.Context, drsURI string
 		return fmt.Errorf("fetch fallback DRS object: %w", err)
 	}
 	obj.AccessMethods = append(obj.AccessMethods, direct.AccessMethods...)
+	obj.Checksums = append(obj.Checksums, direct.Checksums...)
 	return nil
 }
 

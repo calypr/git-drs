@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -387,7 +388,7 @@ func TestTerraDRSResolvesSignedURLAndDownloadsBytes(t *testing.T) {
 		t.Fatalf("get Terra DRS object: %v", err)
 	}
 	if obj.ID != "v2_0000dfbe-1084-3747-bcd1-ce5aab9dac45" || obj.Size != 1370729 || len(obj.AccessMethods) == 0 {
-		t.Fatalf("unexpected Terra object metadata: %+v", obj)
+		t.Fatalf("unexpected Terra object: id=%q size=%d access methods=%d", obj.ID, obj.Size, len(obj.AccessMethods))
 	}
 	var signedAccess *ResolvedAccess
 	for _, method := range obj.AccessMethods {
@@ -405,13 +406,28 @@ func TestTerraDRSResolvesSignedURLAndDownloadsBytes(t *testing.T) {
 	}
 	loggedURL := signedAccess.URL
 	loggedHeaders := signedAccess.Headers
-	if os.Getenv("GIT_DRS_DEBUG_NO_REDACT") == "" {
+	if _, raw := os.LookupEnv("GIT_DRS_DEBUG_NO_REDACT"); !raw {
 		loggedURL = redactTestURL(loggedURL)
 		loggedHeaders = redactTestHeaderLines(loggedHeaders)
 	}
 	fmt.Fprintf(os.Stdout, "Terra signed URL: %s headers=%v\n", loggedURL, loggedHeaders)
 	destination := filepath.Join(t.TempDir(), "NA18497.final.cram.crai")
-	if err := DownloadToCache(ctx, r, drsURI, destination); err != nil {
+	storageClient := &http.Client{Transport: roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := http.DefaultTransport.RoundTrip(req)
+		if err == nil && resp.StatusCode == http.StatusForbidden {
+			// The downloader closes the 403 body without reading it.
+			data, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+			if len(data) > 0 {
+				_, raw := os.LookupEnv("GIT_DRS_DEBUG_NO_REDACT")
+				t.Logf("Storage HTTP 403 response: %q", terraStorageErrorText(data, raw))
+			}
+			if readErr != nil {
+				t.Log("Error reading the storage response body")
+			}
+		}
+		return resp, err
+	})}
+	if err := downloadResolvedToCache(ctx, storageClient, obj, signedAccess, destination); err != nil {
 		t.Fatalf("download through Terra signed URL: %v", err)
 	}
 	got, err := os.ReadFile(destination)
@@ -440,7 +456,7 @@ func TestTerraDRSResolvesSignedURLAndDownloadsBytes(t *testing.T) {
 type stdoutDRSTransport struct{ base http.RoundTripper }
 
 func (t stdoutDRSTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	noRedact := os.Getenv("GIT_DRS_DEBUG_NO_REDACT") != ""
+	_, noRedact := os.LookupEnv("GIT_DRS_DEBUG_NO_REDACT")
 	var requestBody []byte
 	if req.Body != nil {
 		requestBody, _ = io.ReadAll(req.Body)
@@ -487,6 +503,40 @@ func (t stdoutDRSTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	return resp, nil
 }
 
+func terraStorageErrorText(data []byte, raw bool) string {
+	message := strings.TrimSpace(string(data))
+	if raw {
+		return message
+	}
+	if strings.HasPrefix(message, "<") {
+		// GCS can also echo the canonical signed request in separate XML fields.
+		var failure struct{ Code, Message, Details string }
+		if err := xml.Unmarshal(data, &failure); err != nil {
+			return "[unparsed XML error body]"
+		}
+		message = strings.TrimSpace(strings.Join([]string{failure.Code, failure.Message, failure.Details}, " "))
+	} else if json.Valid(data) {
+		message = redactTestJSON(data)
+	}
+	return drslog.RedactText(message)
+}
+
+func TestTerraStorageErrorText(t *testing.T) {
+	for _, body := range []string{
+		`<Error><Code>AccessDenied</Code><Message>Permission denied</Message><Details>Missing storage.objects.get</Details><CanonicalRequest>fixture-secret</CanonicalRequest></Error>`,
+		`{"error":{"message":"Permission denied: Bearer fixture-secret"}}`,
+		"Permission denied: X-Goog-Signature=fixture-secret",
+	} {
+		got := terraStorageErrorText([]byte(body), false)
+		if !strings.Contains(got, "Permission denied") || strings.Contains(got, "fixture-secret") {
+			t.Errorf("unexpected diagnostic: %s", got)
+		}
+		if strings.HasPrefix(body, "<") && !strings.Contains(got, "Missing storage.objects.get") {
+			t.Errorf("missing GCS error details: %s", got)
+		}
+	}
+}
+
 func redactTestURL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -511,12 +561,17 @@ func redactTestHeaders(headers http.Header) http.Header {
 func redactTestHeaderLines(headers []string) []string {
 	redacted := append([]string(nil), headers...)
 	for i, header := range redacted {
-		key, _, _ := strings.Cut(header, ":")
-		if strings.Contains(strings.ToLower(key), "authorization") || strings.Contains(strings.ToLower(key), "token") || strings.Contains(strings.ToLower(key), "cookie") || strings.Contains(strings.ToLower(key), "secret") {
-			redacted[i] = key + ": [REDACTED]"
-		}
+		redacted[i] = redactTestHeaderLine(header)
 	}
 	return redacted
+}
+
+func redactTestHeaderLine(header string) string {
+	key, _, _ := strings.Cut(header, ":")
+	if strings.Contains(strings.ToLower(key), "authorization") || strings.Contains(strings.ToLower(key), "token") || strings.Contains(strings.ToLower(key), "cookie") || strings.Contains(strings.ToLower(key), "secret") {
+		return key + ": [REDACTED]"
+	}
+	return header
 }
 
 func redactTestJSON(data []byte) string {
@@ -537,6 +592,13 @@ func redactTestJSONValue(value any) {
 	case map[string]any:
 		for key, child := range value {
 			lower := strings.ToLower(key)
+			if lines, ok := child.([]any); ok && lower == "headers" {
+				for i, entry := range lines {
+					if line, ok := entry.(string); ok {
+						lines[i] = redactTestHeaderLine(line)
+					}
+				}
+			}
 			if strings.Contains(lower, "authorization") || strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "signature") || lower == "url" && strings.Contains(fmt.Sprint(child), "?") {
 				if lower == "url" {
 					value[key] = redactTestURL(fmt.Sprint(child))
@@ -681,5 +743,34 @@ func TestAnVILResolverRedactsErrorBodiesAndClassifiesAuthorization(t *testing.T)
 	_, err := r.GetObject(context.Background(), "drs://example.org/object")
 	if !errors.Is(err, ErrUnauthorized) || strings.Contains(err.Error(), "secret") {
 		t.Fatalf("expected redacted authorization error, got %v", err)
+	}
+}
+
+func TestRedactTerraAccessHeaderLines(t *testing.T) {
+	got := redactTestJSON([]byte(`{"access_url":{"headers":["Authorization: Bearer fixture-private","x-provider-token: fixture-token","Accept: application/octet-stream"]}}`))
+	if strings.Contains(got, "fixture-") || !strings.Contains(got, "Authorization: [REDACTED]") || !strings.Contains(got, "Accept: application/octet-stream") {
+		t.Errorf("unexpected redacted header array: %s", got)
+	}
+}
+
+func TestTerraHubRedirectPolicy(t *testing.T) {
+	hub, err := NewTerraHubWithClient("https://hub.example", &http.Client{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		target  string
+		allowed bool
+	}{
+		{"https://hub.example/next", true}, {"https://HUB.example:443/next", true},
+		{"http://hub.example/next", false}, {"https://hub.example:444/next", false}, {"https://storage.example/next", false},
+	} {
+		req, err := http.NewRequest(http.MethodGet, tc.target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := hub.client.CheckRedirect(req, nil); (err == nil) != tc.allowed {
+			t.Errorf("redirect to %s: err=%v, allowed=%t", tc.target, err, tc.allowed)
+		}
 	}
 }

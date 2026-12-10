@@ -24,8 +24,8 @@ func TestRedactText(t *testing.T) {
 		{`map[api_key:[first second] x-user-project:[billing]]`, `map[api_key:[[REDACTED]] x-user-project:[billing]]`},
 		{`Access-Control-Allow-Headers:[Authorization,Content-Type]`, `Access-Control-Allow-Headers:[Authorization,Content-Type]`},
 	} {
-		if got := redactText(tc.input); got != tc.want {
-			t.Errorf("redactText(%q) = %q, want %q", tc.input, got, tc.want)
+		if got := RedactText(tc.input); got != tc.want {
+			t.Errorf("RedactText(%q) = %q, want %q", tc.input, got, tc.want)
 		}
 	}
 }

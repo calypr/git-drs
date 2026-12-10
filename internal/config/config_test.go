@@ -97,6 +97,51 @@ func TestLoadConfigSharedPolicyValidation(t *testing.T) {
 	}
 }
 
+func TestHubOverridePreservesEndpointProvenance(t *testing.T) {
+	for _, localEndpoint := range []string{"", "https://local.example.org"} {
+		for _, loader := range []string{"LoadConfig", "GitOverrides"} {
+			t.Run(loader+"/"+localEndpoint, func(t *testing.T) {
+				dir := setupTestRepo(t)
+				if err := os.MkdirAll(filepath.Join(dir, ".git-drs"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, sharedPolicyPath), []byte("version: 1\nremotes:\n  anvil:\n    endpoint: https://shared.example.org\n    provider: terra\n    auth: google-adc\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				for key, value := range map[string]string{"hub-endpoint": "https://hub.example.org", "endpoint": localEndpoint} {
+					if value == "" {
+						continue
+					}
+					if out, err := exec.Command("git", "config", "--local", "drs.remote.anvil."+key, value).CombinedOutput(); err != nil {
+						t.Fatalf("set %s: %v: %s", key, err, out)
+					}
+				}
+				var cfg *Config
+				var err error
+				if loader == "LoadConfig" {
+					cfg, err = LoadConfig()
+				} else {
+					cfg = &Config{Remotes: make(map[Remote]RemoteSelect)}
+					if err = loadSharedPolicy(cfg); err == nil {
+						err = loadGitConfigOverrides(cfg)
+					}
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := cfg.Remotes["anvil"]
+				wantEndpoint := localEndpoint
+				if wantEndpoint == "" {
+					wantEndpoint = "https://shared.example.org"
+				}
+				if r.Generic == nil || r.Generic.Endpoint != wantEndpoint || r.Generic.HubEndpoint != "https://hub.example.org" || r.EndpointFromShared != (localEndpoint == "") {
+					t.Fatalf("incorrect endpoint/provenance after hub override: %+v, generic=%+v", r, r.Generic)
+				}
+			})
+		}
+	}
+}
+
 func TestLoadConfigDistinguishesMissingAndEmptySourceConstraint(t *testing.T) {
 	for name, test := range map[string]struct {
 		globus  string
@@ -528,15 +573,16 @@ func TestUpdateRemote_LocalTypePersistence(t *testing.T) {
 	}
 }
 
-func TestRemoveRemote_TerraCleansAuthAndMode(t *testing.T) {
+func TestRemoveRemote_TerraCleansAuthModeAndHub(t *testing.T) {
 	tmpDir := setupTestRepo(t)
 	remoteName := Remote("anvil")
 
 	_, err := UpdateRemote(remoteName, RemoteSelect{
 		Terra: &TerraRemote{
-			Endpoint: "https://data.terra.bio",
-			Auth:     "google-adc",
-			Mode:     "read-only",
+			Endpoint:    "https://data.terra.bio",
+			HubEndpoint: "https://hub.example.org",
+			Auth:        "google-adc",
+			Mode:        "read-only",
 		},
 	})
 	if err != nil {
@@ -554,11 +600,63 @@ func TestRemoveRemote_TerraCleansAuthAndMode(t *testing.T) {
 	for _, key := range []string{
 		"drs.remote.anvil.auth",
 		"drs.remote.anvil.mode",
+		"drs.remote.anvil.hub-endpoint",
 	} {
 		cmd := exec.Command("git", "config", "--local", "--get", key)
 		cmd.Dir = tmpDir
 		if output, err := cmd.CombinedOutput(); err == nil {
 			t.Errorf("expected %s to be unset, got %q", key, string(output))
 		}
+	}
+}
+
+func TestRemoveGenericRemoteWithHubCanBeAddedAgain(t *testing.T) {
+	dir := setupTestRepo(t)
+	remote := RemoteSelect{Generic: &GenericRemote{Endpoint: "https://data.terra.bio", HubEndpoint: "https://hub.example.org", Provider: "terra", Auth: "google-adc"}}
+	if _, err := UpdateRemote("anvil", remote); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := RemoveRemote("anvil")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := cfg.Remotes["anvil"]; exists || cfg.DefaultRemote == "anvil" {
+		t.Fatalf("removed remote remained configured: %+v", cfg)
+	}
+	cmd := exec.Command("git", "config", "--local", "--get-regexp", `^drs\.remote\.anvil\.`)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err == nil || len(out) != 0 {
+		t.Fatalf("removed remote still has Git config: %s (%v)", out, err)
+	}
+	if _, err := UpdateRemote("anvil", remote); err != nil {
+		t.Fatalf("re-add remote: %v", err)
+	}
+}
+
+func TestTerraHubEndpointRoundTripsWithoutChangingTdrEndpoint(t *testing.T) {
+	setupTestRepo(t)
+	remoteName := Remote("anvil")
+	_, err := UpdateRemote(remoteName, RemoteSelect{Terra: &TerraRemote{
+		Endpoint:    "https://data.terra.bio",
+		HubEndpoint: "https://drshub.dsde-prod.broadinstitute.org",
+		Mode:        "read-only",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	loaded, err := LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := loaded.Remotes[remoteName].Terra
+	if remote == nil {
+		t.Fatal("Terra remote was not loaded")
+	}
+	if remote.Endpoint != "https://data.terra.bio" {
+		t.Errorf("TDR endpoint = %q", remote.Endpoint)
+	}
+	if remote.HubEndpoint != "https://drshub.dsde-prod.broadinstitute.org" {
+		t.Errorf("Hub endpoint = %q", remote.HubEndpoint)
 	}
 }

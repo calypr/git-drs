@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/calypr/git-drs/internal/config"
+	"github.com/calypr/git-drs/internal/drslog"
 	"github.com/calypr/git-drs/internal/gitrepo"
 	syclient "github.com/calypr/syfon/client"
 	syconf "github.com/calypr/syfon/client/config"
@@ -23,6 +24,7 @@ type GitContext struct {
 	Client                   *syclient.Client
 	RemoteType               config.RemoteType
 	Endpoint                 string
+	HubEndpoint              string
 	Organization             string
 	ProjectId                string
 	BucketName               string
@@ -102,7 +104,7 @@ func New(cfg *config.Config, remote config.Remote, logger *slog.Logger) (ctx *Gi
 		}
 		switch x.Generic.Provider {
 		case "terra":
-			return terraClient(config.TerraRemote{Endpoint: x.Generic.Endpoint, Auth: x.Generic.Auth, Mode: "read-only"}, logger)
+			return terraClient(config.TerraRemote{Endpoint: x.Generic.Endpoint, HubEndpoint: x.Generic.HubEndpoint, Auth: x.Generic.Auth, Mode: "read-only"}, logger)
 		case "gen3":
 			switch x.Generic.Auth {
 			case "bearer", "provider-helper", "provider-helper:gen3-profile":
@@ -133,6 +135,7 @@ func terraClient(remote config.TerraRemote, logger *slog.Logger) (*GitContext, e
 	return &GitContext{
 		RemoteType:   config.TerraServerType,
 		Endpoint:     remote.Endpoint,
+		HubEndpoint:  remote.HubEndpoint,
 		Logger:       logger,
 		Credential:   &syconf.Credential{APIEndpoint: remote.Endpoint},
 		Capabilities: Capabilities{Resolve: true, Download: true, ReadOnly: true},
@@ -275,6 +278,7 @@ func localClient(remoteName string, remote config.LocalRemote, logger *slog.Logg
 	if err != nil {
 		return nil, err
 	}
+	drslog.DebugHTTPClient(client.HTTPClient())
 
 	return &GitContext{
 		Client:        client,
@@ -303,6 +307,7 @@ func newGitContext(profileConfig syconf.Credential, remote config.Gen3Remote, lo
 	if err != nil {
 		return nil, err
 	}
+	drslog.DebugHTTPClient(client.HTTPClient())
 
 	scope, err := gitrepo.ResolveBucketScope(
 		remote.GetOrganization(),

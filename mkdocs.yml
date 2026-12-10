@@ -30,4 +30,5 @@ nav:
       - Globus Access Methods: globus.md
       - Access-Method Selection: access-method-selection-and-authentication.md
       - Remove Files: remove-files.md
+      - Logging: logging.md
       - Troubleshooting: troubleshooting.md

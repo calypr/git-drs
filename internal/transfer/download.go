@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/calypr/git-drs/internal/drsobject"
 	"github.com/calypr/git-drs/internal/lfs"
 	"github.com/calypr/git-drs/internal/lookup"
 	"github.com/calypr/git-drs/internal/remoteruntime"
@@ -62,7 +63,7 @@ func ResolvedAccessURLForDRSURI(ctx context.Context, drsCtx *remoteruntime.GitCo
 	if strings.HasPrefix(drsURI, "//") {
 		drsURI = "drs:" + drsURI
 	}
-	obj, err := drsCtx.Client.DRS().GetObject(ctx, drsURI)
+	obj, err := lookup.GetObject(ctx, drsCtx.Client, drsURI)
 	if err != nil {
 		return ResolvedAccess{}, nil, err
 	}
@@ -217,7 +218,7 @@ func DownloadResolvedToPathWithAccess(ctx context.Context, drsCtx *remoteruntime
 		src.identity = "git-drs:" + src.identity
 	}
 	if src.accessID != "" && strings.TrimSpace(obj.Id) != "" {
-		src.drsClient = drsCtx.Client.DRS()
+		src.drsClient = drsCtx.Client.DRSAPI()
 		src.objectID = strings.TrimSpace(obj.Id)
 	}
 	if callback := sycommon.GetProgress(ctx); callback != nil {
@@ -337,7 +338,7 @@ func hasPlaceholderChecksum(obj *drsapi.DrsObject, oid string) bool {
 		return false
 	}
 	for _, checksum := range obj.Checksums {
-		if strings.EqualFold(strings.TrimSpace(checksum.Type), "git-drs-placeholder") && strings.EqualFold(hash.NormalizeChecksum(checksum.Checksum), hash.NormalizeChecksum(oid)) {
+		if strings.EqualFold(strings.TrimSpace(checksum.Type), "git-drs-placeholder") && drsobject.IsPlaceholderChecksumValue(checksum.Checksum, oid) {
 			return true
 		}
 	}
@@ -348,12 +349,10 @@ type resolvedSource struct {
 	requestor interface {
 		Do(*http.Request) (*http.Response, error)
 	}
-	accessURLMu sync.RWMutex
-	accessURL   string
-	headers     *[]string
-	drsClient   interface {
-		GetAccessURL(context.Context, string, string) (drsapi.AccessURL, error)
-	}
+	accessURLMu  sync.RWMutex
+	accessURL    string
+	headers      *[]string
+	drsClient    *drsapi.ClientWithResponses
 	objectID     string
 	accessID     string
 	expectedSize int64
@@ -455,7 +454,7 @@ func (s *resolvedSource) refreshAccessURL(ctx context.Context, failedURL string)
 	if s.accessURL != failedURL {
 		return s.accessURL, cloneAccessHeaders(s.headers), nil
 	}
-	refreshed, err := s.drsClient.GetAccessURL(ctx, s.objectID, s.accessID)
+	refreshed, err := getAccessURL(ctx, s.drsClient, s.objectID, s.accessID)
 	if err != nil {
 		return "", nil, err
 	}

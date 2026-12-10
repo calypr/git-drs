@@ -49,7 +49,9 @@ jobs:
           cp docs/pointer-files.md .pages-docs/
           cp docs/adding-s3-files.md .pages-docs/
           cp docs/remove-files.md .pages-docs/
+          cp docs/logging.md .pages-docs/
           cp docs/troubleshooting.md .pages-docs/
+          cp docs/git-drs-anvil.pdf .pages-docs/
           cp docs/*.png .pages-docs/
 
       - name: Build documentation and presentation

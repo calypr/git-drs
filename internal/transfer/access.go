@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -11,9 +12,12 @@ import (
 	"strings"
 
 	"github.com/calypr/git-drs/internal/config"
+	"github.com/calypr/git-drs/internal/drslog"
+	"github.com/calypr/git-drs/internal/drsobject"
 	"github.com/calypr/git-drs/internal/globusauth"
 	"github.com/calypr/git-drs/internal/remoteruntime"
 	drsapi "github.com/calypr/syfon/apigen/drs"
+	"github.com/calypr/syfon/client/apierror"
 )
 
 var ErrAccessMethodSelection = errors.New("access method selection failed")
@@ -38,7 +42,7 @@ func BulkResolvedAccessURLsForObjects(ctx context.Context, drsCtx *remoteruntime
 	bulkPlans, ok := bulkAccessRequest(drsCtx, objects)
 	if ok {
 		if api := drsCtx.Client.DRSAPI(); api != nil {
-			if resp, err := api.GetBulkAccessURLWithResponse(ctx, bulkPlans.request); err == nil && resp.JSON200 != nil && resp.JSON200.ResolvedDrsObjectAccessUrls != nil {
+			if resp, err := api.GetBulkAccessURLWithResponse(ctx, bulkPlans.request, setUserProjectHeader); err == nil && resp.JSON200 != nil && resp.JSON200.ResolvedDrsObjectAccessUrls != nil {
 				candidates := make(map[string]map[string][]ResolvedAccess)
 				for _, resolved := range *resp.JSON200.ResolvedDrsObjectAccessUrls {
 					if resolved.DrsObjectId == nil || resolved.DrsAccessId == nil || strings.TrimSpace(*resolved.DrsObjectId) == "" || strings.TrimSpace(*resolved.DrsAccessId) == "" || strings.TrimSpace(resolved.Url) == "" {
@@ -51,6 +55,9 @@ func BulkResolvedAccessURLsForObjects(ctx context.Context, drsCtx *remoteruntime
 						continue
 					}
 					accessURL := drsapi.AccessURL{Headers: cloneAccessHeaders(resolved.Headers), Url: strings.TrimSpace(resolved.Url)}
+					if skipUnsupportedAccessMethod(objectID, drsapi.AccessMethod{AccessId: resolved.DrsAccessId, AccessUrl: &accessURL}) {
+						continue
+					}
 					if state, _ := resolvedAccessReadiness(drsCtx, accessURL.Url); state != globusauth.Ready {
 						continue
 					}
@@ -137,6 +144,9 @@ func bulkAccessRequest(drsCtx *remoteruntime.GitContext, objects []drsapi.DrsObj
 			if method.Available != nil && !*method.Available {
 				continue
 			}
+			if (method.AccessId == nil || strings.TrimSpace(*method.AccessId) == "") && skipUnsupportedAccessMethod(objectID, method) {
+				continue
+			}
 			if methodType == "globus" {
 				state, _ := globusauth.CredentialReadiness()
 				if state != globusauth.Ready {
@@ -158,9 +168,6 @@ func bulkAccessRequest(drsCtx *remoteruntime.GitContext, objects []drsapi.DrsObj
 					}
 					continue
 				}
-			}
-			if method.AccessUrl == nil && accessID != "" && !supportedAccessMethodType(methodType) {
-				continue
 			}
 			if method.AccessId == nil {
 				continue
@@ -191,13 +198,21 @@ func bulkAccessRequest(drsCtx *remoteruntime.GitContext, objects []drsapi.DrsObj
 	return plan, true
 }
 
-func supportedAccessMethodType(methodType string) bool {
-	switch methodType {
-	case "https", "s3", "gs", "globus":
-		return true
-	default:
+func skipUnsupportedAccessMethod(objectID string, method drsapi.AccessMethod) bool {
+	rawURL, accessID := "", ""
+	if method.AccessUrl != nil {
+		rawURL = method.AccessUrl.Url
+	}
+	if method.AccessId != nil {
+		accessID = *method.AccessId
+	}
+	scheme := drsobject.UnsupportedAccessScheme(rawURL)
+	if scheme == "" {
 		return false
 	}
+	drslog.InfoFile("Skipping unsupported access method", "oid", objectID, "method_type", method.Type,
+		"url_scheme", scheme, "access_id", accessID, "reason", "native cloud downloads are not supported")
+	return true
 }
 
 type accessPolicy struct {
@@ -256,6 +271,11 @@ func orderedAccessMethods(obj drsapi.DrsObject, rawPolicy string) ([]drsapi.Acce
 				return leftPreferred
 			}
 		}
+		leftHTTP := methods[i].AccessUrl != nil && isHTTPURL(methods[i].AccessUrl.Url)
+		rightHTTP := methods[j].AccessUrl != nil && isHTTPURL(methods[j].AccessUrl.Url)
+		if leftHTTP != rightHTTP {
+			return leftHTTP
+		}
 		leftRank, rightRank := accessMethodRank(left), accessMethodRank(right)
 		if leftRank != rightRank {
 			return leftRank < rightRank
@@ -281,6 +301,10 @@ func planResolvedAccess(ctx context.Context, drsCtx *remoteruntime.GitContext, o
 			diagnostics = append(diagnostics, methodType+"=disabled (marked unavailable by server)")
 			continue
 		}
+		if (method.AccessId == nil || strings.TrimSpace(*method.AccessId) == "") && skipUnsupportedAccessMethod(obj.Id, *method) {
+			diagnostics = append(diagnostics, methodType+"=disabled (native cloud downloads are not supported)")
+			continue
+		}
 		if methodType == "globus" {
 			state, reason := globusauth.CredentialReadiness()
 			if state != globusauth.Ready {
@@ -288,14 +312,15 @@ func planResolvedAccess(ctx context.Context, drsCtx *remoteruntime.GitContext, o
 				continue
 			}
 		}
-		if method.AccessUrl == nil && method.AccessId != nil && methodType != "https" && methodType != "s3" && methodType != "gs" && methodType != "globus" {
-			diagnostics = append(diagnostics, methodType+"=disabled (unsupported access method type)")
-			continue
-		}
-
 		resolved, err := accessURLForMethod(ctx, drsCtx, obj.Id, method)
 		if err != nil {
 			diagnostics = append(diagnostics, fmt.Sprintf("%s=broken (%v)", methodType, err))
+			continue
+		}
+		resolvedMethod := *method
+		resolvedMethod.AccessUrl = &resolved.AccessURL
+		if skipUnsupportedAccessMethod(obj.Id, resolvedMethod) {
+			diagnostics = append(diagnostics, methodType+"=disabled (native cloud downloads are not supported)")
 			continue
 		}
 		state, reason := resolvedAccessReadiness(drsCtx, resolved.AccessURL.Url)
@@ -332,11 +357,32 @@ func accessURLForMethod(ctx context.Context, drsCtx *remoteruntime.GitContext, o
 	if method.AccessId == nil || strings.TrimSpace(*method.AccessId) == "" {
 		return ResolvedAccess{}, fmt.Errorf("no access URL or access ID")
 	}
-	accessURL, err := drsCtx.Client.DRS().GetAccessURL(ctx, objectID, strings.TrimSpace(*method.AccessId))
+	accessURL, err := getAccessURL(ctx, drsCtx.Client.DRSAPI(), objectID, strings.TrimSpace(*method.AccessId))
 	if err != nil {
 		return ResolvedAccess{}, fmt.Errorf("DRS /access resolution failed: %w", err)
 	}
 	return ResolvedAccess{AccessURL: cloneAccessURL(accessURL, strings.TrimSpace(accessURL.Url)), AccessID: accessID}, nil
+}
+
+func setUserProjectHeader(_ context.Context, req *http.Request) error {
+	if project := strings.TrimSpace(os.Getenv("GOOGLE_PROJECT")); project != "" {
+		req.Header.Set("x-user-project", project)
+	}
+	return nil
+}
+
+func getAccessURL(ctx context.Context, client *drsapi.ClientWithResponses, objectID, accessID string) (drsapi.AccessURL, error) {
+	if client == nil {
+		return drsapi.AccessURL{}, fmt.Errorf("DRS client unavailable")
+	}
+	resp, err := client.GetAccessURLWithResponse(ctx, drsapi.ObjectId(objectID), drsapi.AccessId(accessID), setUserProjectHeader)
+	if err != nil {
+		return drsapi.AccessURL{}, err
+	}
+	if resp.JSON200 == nil {
+		return drsapi.AccessURL{}, apierror.FromResponse(resp.HTTPResponse, resp.Body)
+	}
+	return *resp.JSON200, nil
 }
 
 func cloneAccessHeaders(headers *[]string) *[]string {

@@ -4,14 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"os"
 	"path"
 	"strings"
 	"time"
 
+	"github.com/calypr/git-drs/internal/drsobject"
 	"github.com/calypr/git-drs/internal/remoteruntime"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/calypr/syfon/apigen/errorapi"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
+	syclient "github.com/calypr/syfon/client"
 	syaccess "github.com/calypr/syfon/client/access"
 	"github.com/calypr/syfon/client/apierror"
 	"github.com/calypr/syfon/client/hash"
@@ -20,6 +24,23 @@ import (
 // ErrBulkMissingSHA256Unsupported indicates that the connected Syfon server
 // predates the project-scoped missing-SHA256 endpoint.
 var ErrBulkMissingSHA256Unsupported = errors.New("bulk missing sha256 endpoint is not supported")
+
+// GetObject retrieves DRS metadata with the requester's billing project.
+func GetObject(ctx context.Context, client *syclient.Client, objectID string) (drsapi.DrsObject, error) {
+	resp, err := client.DRSAPI().GetObjectWithResponse(ctx, drsapi.ObjectId(objectID), nil, func(_ context.Context, req *http.Request) error {
+		if project := strings.TrimSpace(os.Getenv("GOOGLE_PROJECT")); project != "" {
+			req.Header.Set("x-user-project", project)
+		}
+		return nil
+	})
+	if err != nil {
+		return drsapi.DrsObject{}, err
+	}
+	if resp.JSON200 == nil {
+		return drsapi.DrsObject{}, apierror.FromResponse(resp.HTTPResponse, resp.Body)
+	}
+	return *resp.JSON200, nil
+}
 
 // MissingSHA256ForScope asks Syfon which checksums are not registered in the
 // requested project. It returns only missing values and does not hydrate DRS
@@ -93,6 +114,39 @@ func ObjectsByHashes(ctx context.Context, drsCtx *remoteruntime.GitContext, chec
 	}
 	if resp.JSON200 == nil {
 		return nil, apierror.FromResponse(resp.HTTPResponse, resp.Body)
+	}
+
+	// A synthetic placeholder OID looks like SHA-256 to Syfon, so retry missing
+	// values under the non-SHA-shaped placeholder checksum key.
+	placeholderQueries := make(map[string]string)
+	for _, normalized := range queryChecksums {
+		if len(resp.JSON200.Results[normalized]) != 0 {
+			continue
+		}
+		if query := drsobject.PlaceholderChecksumValue(normalized); query != "" {
+			placeholderQueries[query] = normalized
+		}
+	}
+	if len(placeholderQueries) > 0 {
+		queries := make([]string, 0, len(placeholderQueries))
+		for _, normalized := range queryChecksums {
+			if query := drsobject.PlaceholderChecksumValue(normalized); query != "" && placeholderQueries[query] != "" {
+				queries = append(queries, query)
+			}
+		}
+		fallback, err := drsCtx.Client.InternalAPI().InternalBulkHashesWithResponse(ctx, internalapi.BulkHashesRequest{Hashes: queries})
+		if err != nil {
+			return nil, fmt.Errorf("batch placeholder objects by checksum: %w", err)
+		}
+		if fallback.JSON200 == nil {
+			return nil, apierror.FromResponse(fallback.HTTPResponse, fallback.Body)
+		}
+		if resp.JSON200.Results == nil {
+			resp.JSON200.Results = make(map[string][]internalapi.InternalRecord)
+		}
+		for query, normalized := range placeholderQueries {
+			resp.JSON200.Results[normalized] = append(resp.JSON200.Results[normalized], fallback.JSON200.Results[query]...)
+		}
 	}
 
 	results := make(map[string][]drsapi.DrsObject, len(normalizedToOriginal))

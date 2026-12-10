@@ -113,6 +113,9 @@ func TestDownloadToCacheSerializesConcurrentProcesses(t *testing.T) {
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("second download: %v: %s", err, stderr.String())
 	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("storage requests = %d, want one shared transfer", got)
+	}
 	got, err := os.ReadFile(destination)
 	if err != nil || string(got) != concurrentDownloadPayload {
 		t.Fatalf("cached payload = %q, error = %v", got, err)

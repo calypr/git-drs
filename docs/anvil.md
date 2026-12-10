@@ -63,8 +63,7 @@ export GOOGLE_PROJECT="your-billing-project-id"
 `git-drs` includes this value in the `x-user-project` header for DRS
 object-metadata requests (`GET /objects/{id}`) and access-URL resolution:
 individual `/objects/{id}/access/{access_id}` requests, bulk access requests,
-expired-URL refreshes, and Terra DRS Hub `/resolve` requests.
-When using Hub, it also sends the value as `userProject` in the
+and expired-URL refreshes. Terra DRS Hub receives the value only as `userProject` in the
 `POST /api/v4/drs/resolve` JSON body, following the
 [Hub API contract](https://github.com/DataBiosphere/terra-drs-hub/blob/618348c2efeb61d3fb50fd75c447d6ebf3f4192d/common/openapi.yml).
 The `googleProject` field belongs to Hub's separate `/api/v4/gcs/getSignedUrl`

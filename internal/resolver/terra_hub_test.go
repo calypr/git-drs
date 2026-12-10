@@ -201,14 +201,18 @@ func TestTerraHubDownloadReportsMissingAccessURLAndAvailableMethods(t *testing.T
 func TestTerraHubDownloadFallsBackToConfiguredDRSMethods(t *testing.T) {
 	t.Setenv("GOOGLE_PROJECT", "requester-project")
 	for _, tc := range []struct {
-		name, hubScheme string
-		accessID        bool
-		badChecksum     bool
+		name, hubScheme   string
+		accessID          bool
+		badChecksum       bool
+		badDirectChecksum bool
+		goodHubChecksum   bool
 	}{
 		{name: "gs URL", hubScheme: "gs"},
 		{name: "missing URL"},
 		{name: "resolve gs access ID to HTTP", hubScheme: "gs", accessID: true},
 		{name: "Hub HTTPS needs no fallback", hubScheme: "https"},
+		{name: "direct checksum without Hub hashes", badDirectChecksum: true},
+		{name: "conflicting direct and Hub hashes", badDirectChecksum: true, goodHubChecksum: true},
 		{name: "preserve Hub checksum validation", hubScheme: "gs", badChecksum: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -236,7 +240,11 @@ func TestTerraHubDownloadFallsBackToConfiguredDRSMethods(t *testing.T) {
 					if tc.accessID {
 						https = AccessMethod{Type: "https", AccessID: "https-access"}
 					}
-					_ = json.NewEncoder(w).Encode(ResolvedObject{ID: "v2_fixture", Size: 4, AccessMethods: []AccessMethod{
+					md5sum := "8d777f385d3dfec8815d20f7496026dc" // MD5 of "data"
+					if tc.badDirectChecksum {
+						md5sum = strings.Repeat("0", 32)
+					}
+					_ = json.NewEncoder(w).Encode(ResolvedObject{ID: "v2_fixture", Size: 4, Checksums: []Checksum{{Type: "md5", Checksum: md5sum}}, AccessMethods: []AccessMethod{
 						{Type: "gs", AccessID: "gcp-access", AccessURL: &ResolvedAccess{URL: "gs://fixture-bucket/object"}},
 						https,
 					}})
@@ -259,6 +267,9 @@ func TestTerraHubDownloadFallsBackToConfiguredDRSMethods(t *testing.T) {
 					metadata["accessUrl"] = map[string]any{"url": "gs://fixture-bucket/object"}
 				case "https":
 					metadata["accessUrl"] = map[string]any{"url": access.URL, "headers": map[string]string{"X-Download-Token": "fixture-token"}}
+				}
+				if tc.goodHubChecksum {
+					metadata["hashes"] = map[string]string{"md5": "8d777f385d3dfec8815d20f7496026dc"}
 				}
 				if tc.badChecksum {
 					metadata["hashes"] = map[string]string{"md5": strings.Repeat("0", 32)}
@@ -287,7 +298,7 @@ func TestTerraHubDownloadFallsBackToConfiguredDRSMethods(t *testing.T) {
 			}
 			destination := filepath.Join(t.TempDir(), "object")
 			err = DownloadToCache(context.Background(), r, "drs://untrusted.example/v2_fixture", destination)
-			if tc.badChecksum {
+			if tc.badChecksum || tc.badDirectChecksum {
 				if err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
 					t.Fatalf("Hub checksum validation lost: %v", err)
 				}

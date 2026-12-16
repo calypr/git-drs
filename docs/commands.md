@@ -4,6 +4,8 @@ Current reference for the cleaned `git-drs` CLI.
 
 > **Navigation:** [Getting Started](getting-started.md) -> **Commands Reference** -> [Troubleshooting](troubleshooting.md)
 
+See [Logging](logging.md) for repository log levels and HTTP debugging controls.
+
 ## Core Setup
 
 ### `git drs install`

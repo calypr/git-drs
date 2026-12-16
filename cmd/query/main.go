@@ -103,7 +103,7 @@ var Cmd = &cobra.Command{
 			return nil
 		}
 
-		obj, err := gc.Client.DRS().GetObject(context.Background(), args[0])
+		obj, err := lookup.GetObject(context.Background(), gc.Client, args[0])
 		if err != nil {
 			return err
 		}

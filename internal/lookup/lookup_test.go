@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -21,6 +22,46 @@ import (
 type lookupRoundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f lookupRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestGetObjectBillingProject(t *testing.T) {
+	for _, tc := range []struct{ name, value, want string }{
+		{"unset", "", ""},
+		{"empty", "", ""},
+		{"whitespace", " \t\n", ""},
+		{"trimmed", " requester-billing-project \n", "requester-billing-project"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GOOGLE_PROJECT", "initial-project")
+			requests := 0
+			client, err := syclient.New("http://example.test", syclient.WithBearerToken("fixture-token"), syclient.WithHTTPClient(&http.Client{Transport: lookupRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests++
+				if req.Method != http.MethodGet || req.URL.Path != "/ga4gh/drs/v1/objects/object-1" {
+					t.Errorf("unexpected object request: %s %s", req.Method, req.URL.Path)
+				}
+				if got := req.Header.Get("x-user-project"); got != tc.want {
+					t.Errorf("x-user-project = %q, want %q", got, tc.want)
+				}
+				if got := req.Header.Get("Authorization"); got != "Bearer fixture-token" {
+					t.Errorf("Authorization = %q, want fixture bearer token", got)
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"id":"object-1","size":4}`)), Request: req}, nil
+			})}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("GOOGLE_PROJECT", tc.value)
+			if tc.name == "unset" {
+				if err := os.Unsetenv("GOOGLE_PROJECT"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			obj, err := GetObject(t.Context(), client, "object-1")
+			if err != nil || obj.Id != "object-1" || obj.Size != 4 || requests != 1 {
+				t.Fatalf("object = %+v, error = %v, requests = %d", obj, err, requests)
+			}
+		})
+	}
+}
 
 func TestObjectsByHashesForScopeUsesOneBulkRequestAndFiltersByScope(t *testing.T) {
 	t.Parallel()
@@ -108,6 +149,67 @@ func TestObjectsByHashesForScopeUsesOneBulkRequestAndFiltersByScope(t *testing.T
 	}
 	if records := got["temporary"]; len(records) != 1 || records[0].Checksums[0].Type != "git-drs-placeholder" {
 		t.Fatalf("expected placeholder checksum record, got %+v", records)
+	}
+}
+
+func TestObjectsByHashFallsBackToPlaceholderChecksumQuery(t *testing.T) {
+	t.Parallel()
+
+	oid := strings.Repeat("a", 64)
+	placeholderValue := "git-drs-placeholder/" + oid
+	placeholderHashes := internalapi.HashInfo{"git-drs-placeholder": placeholderValue}
+	requests := 0
+	httpClient := &http.Client{Transport: lookupRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requests++
+		var request internalapi.BulkHashesRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			return nil, err
+		}
+		var body string
+		switch requests {
+		case 1:
+			if !reflect.DeepEqual(request.Hashes, []string{oid}) {
+				t.Errorf("initial hashes = %v, want [%s]", request.Hashes, oid)
+			}
+			body = `{"results":{"` + oid + `":[]}}`
+		case 2:
+			if !reflect.DeepEqual(request.Hashes, []string{placeholderValue}) {
+				t.Errorf("fallback hashes = %v, want [%s]", request.Hashes, placeholderValue)
+			}
+			response, err := json.Marshal(map[string]any{
+				"results": map[string][]internalapi.InternalRecord{
+					placeholderValue: {{Did: "placeholder-object", Hashes: &placeholderHashes}},
+				},
+			})
+			if err != nil {
+				return nil, err
+			}
+			body = string(response)
+		default:
+			t.Errorf("unexpected request %d", requests)
+			return nil, io.EOF
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Request:    r,
+		}, nil
+	})}
+
+	raw, err := syclient.New("http://example.test", syclient.WithHTTPClient(httpClient))
+	if err != nil {
+		t.Fatalf("syclient.New: %v", err)
+	}
+	objects, err := ObjectsByHash(context.Background(), &remoteruntime.GitContext{Client: raw}, oid)
+	if err != nil {
+		t.Fatalf("ObjectsByHash returned error: %v", err)
+	}
+	if requests != 2 {
+		t.Fatalf("requests = %d, want two bulk requests", requests)
+	}
+	if len(objects) != 1 || objects[0].Id != "placeholder-object" {
+		t.Fatalf("placeholder lookup = %+v, want placeholder-object", objects)
 	}
 }
 

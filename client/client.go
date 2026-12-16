@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/calypr/git-drs/internal/drslog"
 	"github.com/calypr/git-drs/internal/lookup"
 	"github.com/calypr/git-drs/internal/remoteruntime"
 	internaltransfer "github.com/calypr/git-drs/internal/transfer"
@@ -68,6 +69,7 @@ func New(opts Options) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create DRS client: %w", err)
 	}
+	drslog.DebugHTTPClient(syfonClient.HTTPClient())
 
 	logger := opts.Logger
 	if logger == nil {

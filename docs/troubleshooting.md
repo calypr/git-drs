@@ -517,6 +517,9 @@ That usually tells you whether the problem is:
 
 ## Log and State Inspection
 
+See [Logging](logging.md) for the log location, verbosity settings, HTTP request
+and response debugging, and credential-redaction controls.
+
 Useful checks:
 
 ```bash

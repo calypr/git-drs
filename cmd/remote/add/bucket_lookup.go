@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/calypr/git-drs/internal/bucketselection"
+	"github.com/calypr/git-drs/internal/drslog"
 	"github.com/calypr/git-drs/internal/gitrepo"
 	bucketapi "github.com/calypr/syfon/apigen/bucketapi"
 	syclient "github.com/calypr/syfon/client"
@@ -70,6 +71,7 @@ func resolveBucketScopeFromServer(ctx context.Context, endpoint, token, organiza
 	if err != nil {
 		return gitrepo.ResolvedBucketScope{}, fmt.Errorf("build bucket list client: %w", err)
 	}
+	drslog.DebugHTTPClient(client.HTTPClient())
 	payload, err := client.Buckets().List(ctx)
 	if err != nil {
 		return gitrepo.ResolvedBucketScope{}, fmt.Errorf("request bucket list: %w", err)
@@ -94,6 +96,7 @@ func resolveBucketScopeFromLocalServer(ctx context.Context, endpoint, username, 
 	if err != nil {
 		return gitrepo.ResolvedBucketScope{}, fmt.Errorf("build bucket list client: %w", err)
 	}
+	drslog.DebugHTTPClient(client.HTTPClient())
 	payload, err := client.Buckets().List(ctx)
 	if err != nil {
 		return gitrepo.ResolvedBucketScope{}, fmt.Errorf("request bucket list: %w", err)

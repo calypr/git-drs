@@ -18,6 +18,7 @@ import (
 	"github.com/calypr/git-drs/internal/drsobject"
 	"github.com/calypr/git-drs/internal/gitrepo"
 	"github.com/calypr/git-drs/internal/lfs"
+	"github.com/calypr/git-drs/internal/lookup"
 	"github.com/calypr/git-drs/internal/remoteruntime"
 	"github.com/calypr/git-drs/internal/resolver"
 	drsapi "github.com/calypr/syfon/apigen/drs"
@@ -333,7 +334,13 @@ type drsObjectGetter interface {
 
 func resolveAddRefObject(ctx context.Context, cfg *config.Config, primaryRemote config.Remote, primary *remoteruntime.GitContext, drsURI string) (drsapi.DrsObject, error) {
 	if primary != nil && primary.RemoteType == config.TerraServerType {
-		anvil, err := newAnVILResolver(ctx, primary.Endpoint)
+		var anvil resolver.Resolver
+		var err error
+		if primary.HubEndpoint != "" {
+			anvil, err = newHubResolver(ctx, primary.HubEndpoint, primary.Endpoint)
+		} else {
+			anvil, err = newAnVILResolver(ctx, primary.Endpoint)
+		}
 		if err != nil {
 			return drsapi.DrsObject{}, err
 		}
@@ -353,17 +360,17 @@ func resolveAddRefObject(ctx context.Context, cfg *config.Config, primaryRemote 
 	}
 	objectID, sourceEndpoint, ok := parseDRSURIForSource(drsURI)
 	if !ok {
-		return primary.Client.DRS().GetObject(ctx, drsURI)
+		return lookup.GetObject(ctx, primary.Client, drsURI)
 	}
 	if sourceRemote, found := configuredRemoteForDRSURIHost(cfg, drsURI); found {
 		if sourceRemote == primaryRemote {
-			return primary.Client.DRS().GetObject(ctx, objectID)
+			return lookup.GetObject(ctx, primary.Client, objectID)
 		}
 		client, err := remoteruntime.New(cfg, sourceRemote, primary.Logger)
 		if err != nil {
 			return drsapi.DrsObject{}, err
 		}
-		return client.Client.DRS().GetObject(ctx, objectID)
+		return lookup.GetObject(ctx, client.Client, objectID)
 	}
 	getter, err := newSourceDRSGetter(sourceEndpoint)
 	if err != nil {
@@ -374,6 +381,10 @@ func resolveAddRefObject(ctx context.Context, cfg *config.Config, primaryRemote 
 
 var newAnVILResolver = func(ctx context.Context, endpoint string) (resolver.Resolver, error) {
 	return resolver.NewAnVIL(ctx, endpoint)
+}
+
+var newHubResolver = func(ctx context.Context, endpoint, drsEndpoint string) (resolver.Resolver, error) {
+	return resolver.NewTerraHub(ctx, endpoint, drsEndpoint)
 }
 
 func parseDRSURIForSource(drsURI string) (objectID string, endpoint string, ok bool) {
@@ -416,5 +427,14 @@ func newAnonymousSourceDRSGetter(endpoint string) (drsObjectGetter, error) {
 	if err != nil {
 		return nil, err
 	}
-	return raw.DRS(), nil
+	drslog.DebugHTTPClient(raw.HTTPClient())
+	return &sourceDRSGetter{client: raw}, nil
+}
+
+type sourceDRSGetter struct {
+	client *syclient.Client
+}
+
+func (g *sourceDRSGetter) GetObject(ctx context.Context, objectID string) (drsapi.DrsObject, error) {
+	return lookup.GetObject(ctx, g.client, objectID)
 }

@@ -32,6 +32,71 @@ flag is needed. The command stores only public remote metadata in `.git/config`.
 Google ADC remains local user state. Each clone must run the command because
 `.git/config` is not tracked.
 
+To resolve DRS identifiers through Terra DRS Hub, add `--hub-endpoint` to the
+remote creation command:
+
+```bash
+git drs remote add anvil terra --checkout hydrate \
+  --hub-endpoint https://drshub.dsde-prod.broadinstitute.org
+```
+
+The `--hub-endpoint` option changes DRS resolution to Hub's `/api/v4/drs/resolve`
+API. The Terra `Endpoint` remains the TDR service URL used for service checks
+and download fallback. If Hub returns no usable HTTP(S) URL, downloads fetch
+`/ga4gh/drs/v1/objects/{id}` from this configured endpoint and examine all its
+access methods, including inline HTTP(S) URLs and URLs resolved by access ID.
+Usable inline HTTP(S) URLs are preferred. Otherwise, access IDs are resolved
+regardless of the advertised method type: `gs` and `s3` methods can produce
+HTTP(S) URLs. Returned native `gs://` and `s3://` URLs remain unsupported and are
+skipped, as are native URLs with no access ID. These skips are recorded only in
+`git-drs.log`, without console output.
+Hub authorization failures are returned immediately. Metadata-only `add-ref`
+resolution does not perform this download fallback.
+
+For requester-pays GCS data, set the billing project in your environment before
+running `git drs add-ref`, `git drs pull`, or Git checkout hydration:
+
+```bash
+export GOOGLE_PROJECT="your-billing-project-id"
+```
+
+`git-drs` includes this value in the `x-user-project` header for DRS
+object-metadata requests (`GET /objects/{id}`) and access-URL resolution:
+individual `/objects/{id}/access/{access_id}` requests, bulk access requests,
+and expired-URL refreshes. Terra DRS Hub receives the value only as `userProject` in the
+`POST /api/v4/drs/resolve` JSON body, following the
+[Hub API contract](https://github.com/DataBiosphere/terra-drs-hub/blob/618348c2efeb61d3fb50fd75c447d6ebf3f4192d/common/openapi.yml).
+The `googleProject` field belongs to Hub's separate `/api/v4/gcs/getSignedUrl`
+endpoint. Hub passes the billing project to the provider; `git-drs` downloads
+the returned access URL without changing its signed query parameters.
+
+The value is trimmed, and the header and field are omitted if it is unset,
+empty, or only whitespace. It is read from the process environment for each
+resolution and is not stored in Git config, pointers, or cached metadata.
+Object and access-URL requests use the header for `add-ref` (including manifests),
+`query`, `pull`, and checkout hydration through both Git filter modes, including
+direct TDR resolution and Hub's metadata fallback. Storage downloads retain
+their provider-supplied headers. Existing cached files do not need a new resolution.
+
+Use a billing-enabled Google Cloud project you are authorized to charge.
+Setting the variable does not grant dataset access or billing permissions. An
+omitted project remains valid for data that does not require requester billing;
+providers that require it may reject resolution or download without it.
+
+If Hub resolves metadata but returns no HTTP(S) download URL, `pull` reports the
+available access method types, access IDs, URL schemes, and resolution failures
+from both Hub and the configured DRS endpoint if neither supplies a usable
+HTTP(S) URL. Hub's `gsUri` is included as a `gs` method for diagnostics. Signed
+URLs and access headers are omitted from this error. Fallback downloads preserve
+the provider's URL and headers, including any provider-selected billing project;
+they do not rewrite that URL using `GOOGLE_PROJECT`.
+
+TDR rejects a requester billing project that is the snapshot's own project with
+`The supplied x-user-project must not be the snapshot's own project`. Hub can
+return HTTP 200 with `accessUrl: null` in this case. Choose a different billing
+project you are authorized to charge; copying the project from a provider's
+previous download URL does not establish that it is valid for signing a new URL.
+
 ## Publish one reference
 
 Use the configured remote and choose the path that the data should occupy:

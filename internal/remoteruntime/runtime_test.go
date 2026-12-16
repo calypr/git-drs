@@ -81,6 +81,39 @@ func TestNewRequiresTrustForAuthenticatedCommittedEndpoint(t *testing.T) {
 	}
 }
 
+func TestHubOverrideCannotBypassPrimaryEndpointTrust(t *testing.T) {
+	dir := setupTestRepo(t)
+	if err := os.MkdirAll(filepath.Join(dir, ".git-drs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range map[string]string{
+		"drs.remote.anvil.hub-endpoint": "https://hub.example.org",
+		"drs.trusted-endpoint":          "https://reviewed.example.org",
+	} {
+		if out, err := exec.Command("git", "config", "--local", key, value).CombinedOutput(); err != nil {
+			t.Fatalf("set %s: %v: %s", key, err, out)
+		}
+	}
+	for _, endpoint := range []string{"https://reviewed.example.org", "https://unreviewed.example.org"} {
+		policy := "version: 1\nremotes:\n  anvil:\n    endpoint: " + endpoint + "\n    provider: terra\n    auth: google-adc\n"
+		if err := os.WriteFile(filepath.Join(dir, ".git-drs", "drs-policies.yaml"), []byte(policy), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtime, err := New(cfg, "anvil", drslog.GetLogger())
+		if endpoint == "https://unreviewed.example.org" {
+			if err == nil || !strings.Contains(err.Error(), "not trusted for credentials") {
+				t.Fatalf("changed shared endpoint bypassed trust: runtime=%+v, err=%v", runtime, err)
+			}
+		} else if err != nil || runtime.Endpoint != endpoint || runtime.HubEndpoint != "https://hub.example.org" {
+			t.Fatalf("reviewed endpoint with local hub rejected: runtime=%+v, err=%v", runtime, err)
+		}
+	}
+}
+
 func TestNewLocalIncludesRepoBasicAuth(t *testing.T) {
 	setupTestRepo(t)
 
@@ -135,10 +168,31 @@ func TestNewTerraRemoteContext(t *testing.T) {
 	}
 }
 
+func TestNewTerraRemoteContextPreservesExplicitHubEndpoint(t *testing.T) {
+	setupTestRepo(t)
+	cfg, err := config.UpdateRemote(config.Remote("anvil"), config.RemoteSelect{
+		Terra: &config.TerraRemote{
+			Endpoint:    "https://data.terra.bio",
+			HubEndpoint: "https://drshub.dsde-prod.broadinstitute.org",
+			Mode:        "read-only",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitCtx, err := New(cfg, config.Remote("anvil"), drslog.GetLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gitCtx.Endpoint != "https://data.terra.bio" || gitCtx.HubEndpoint != "https://drshub.dsde-prod.broadinstitute.org" {
+		t.Fatalf("Terra endpoints = TDR:%q Hub:%q", gitCtx.Endpoint, gitCtx.HubEndpoint)
+	}
+}
+
 func TestNewGenericTerraUsesProviderAdapter(t *testing.T) {
 	setupTestRepo(t)
 	cfg := &config.Config{Remotes: map[config.Remote]config.RemoteSelect{
-		"anvil": {Generic: &config.GenericRemote{Endpoint: "https://data.terra.bio", Provider: "terra", Auth: "google-adc"}},
+		"anvil": {Generic: &config.GenericRemote{Endpoint: "https://data.terra.bio", HubEndpoint: "https://drshub.dsde-prod.broadinstitute.org", Provider: "terra", Auth: "google-adc"}},
 	}}
 	gitCtx, err := New(cfg, "anvil", drslog.GetLogger())
 	if err != nil {
@@ -146,6 +200,9 @@ func TestNewGenericTerraUsesProviderAdapter(t *testing.T) {
 	}
 	if gitCtx.RemoteType != config.TerraServerType || !gitCtx.IsReadOnly() || !gitCtx.CanDownload() {
 		t.Fatalf("generic Terra did not resolve through Terra adapter: %+v", gitCtx)
+	}
+	if gitCtx.Endpoint != "https://data.terra.bio" || gitCtx.HubEndpoint != "https://drshub.dsde-prod.broadinstitute.org" {
+		t.Fatalf("generic Terra endpoints = TDR:%q Hub:%q", gitCtx.Endpoint, gitCtx.HubEndpoint)
 	}
 }
 

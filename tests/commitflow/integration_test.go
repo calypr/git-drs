@@ -73,7 +73,7 @@ func TestCreateTrackAndCommit(t *testing.T) {
 	runCmd(t, ctx, repoDir, "git", "config", "user.email", "integration@example.com")
 
 	runCmd(t, ctx, repoDir, "git", "drs", "init")
-	runCmd(t, ctx, repoDir, "git", "drs", "remote", "add", "local", "local", "http://localhost:8080")
+	runCmd(t, ctx, repoDir, "git", "drs", "remote", "add", "local", "local", "http://localhost:8080", "test/project")
 
 	runCmd(t, ctx, repoDir, "mkdir", "data")
 	if err := os.WriteFile(filepath.Join(repoDir, "data", "1.bam"), []byte("test file 1\n"), 0o644); err != nil {

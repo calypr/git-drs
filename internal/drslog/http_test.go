@@ -69,7 +69,14 @@ func TestDebugHTTPLogsRedactedURLsAndHeadersOnlyToFile(t *testing.T) {
 				t.Fatalf("debug log must be private: %v, %v", info, err)
 			}
 
+			const requestBody = "request-body-to-log\nsecond-request-line"
 			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil || string(body) != requestBody {
+					t.Errorf("request body on %s = %q, %v", r.URL.Path, body, err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
 				if tc.http2 && r.ProtoMajor != 2 {
 					t.Errorf("expected HTTP/2, got %s", r.Proto)
 				}
@@ -91,7 +98,7 @@ func TestDebugHTTPLogsRedactedURLsAndHeadersOnlyToFile(t *testing.T) {
 				Base:   server.Client().Transport,
 				Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "debug-token"}),
 			})}
-			request, err := http.NewRequest(http.MethodPost, server.URL+"/redirect", strings.NewReader("request-body-to-log\nsecond-request-line"))
+			request, err := http.NewRequest(http.MethodPost, server.URL+"/redirect", strings.NewReader(requestBody))
 			if err != nil {
 				t.Fatal(err)
 			}

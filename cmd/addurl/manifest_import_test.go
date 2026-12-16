@@ -161,6 +161,14 @@ func TestManifestImportCreatesRecordsAndCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	dryRun := NewCommand()
+	dryRun.SetArgs([]string{manifest, "--repo", repo, "--dry-run"})
+	if err := dryRun.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if writes != 0 {
+		t.Fatalf("dry run registered records: %d writes", writes)
+	}
 	indexOnly := NewCommand()
 	indexOnly.SetArgs([]string{manifest, "--repo", repo})
 	if err := indexOnly.Execute(); err != nil {
@@ -179,6 +187,24 @@ func TestManifestImportCreatesRecordsAndCommit(t *testing.T) {
 	}
 	if err := os.Remove(filepath.Join(repo, "dir/a")); err != nil {
 		t.Fatal(err)
+	}
+	wrongLocation := "s3://bucket/prefix/other"
+	method := &(*created.Records[0].AccessMethods)[0]
+	location := method.AccessUrl.Url
+	method.AccessUrl.Url = wrongLocation
+	verifyOnly := NewCommand()
+	verifyOnly.SetArgs([]string{manifest, "--repo", repo, "--git-only", "--branch", "import-test", "--dry-run"})
+	if err := verifyOnly.Execute(); err == nil || !strings.Contains(err.Error(), "no existing record with matching size, scope and storage location") {
+		t.Fatalf("Git-only import with a mismatched record: %v", err)
+	}
+	method.AccessUrl.Url = location
+	verifyOnly = NewCommand()
+	verifyOnly.SetArgs([]string{manifest, "--repo", repo, "--git-only", "--branch", "import-test", "--dry-run"})
+	if err := verifyOnly.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "dir/a")); !os.IsNotExist(err) {
+		t.Fatalf("Git-only dry run created a pointer: %v", err)
 	}
 	command := NewCommand()
 	command.SetArgs([]string{manifest, "--repo", repo, "--git-only", "--branch", "import-test"})
@@ -236,5 +262,73 @@ func TestProbeManifestRejectsSizeMismatch(t *testing.T) {
 	entries := []manifestEntry{{source: "s3://bucket/a", size: 45}}
 	if err := probeManifest(context.Background(), client, entries, "org", "project", ""); err == nil {
 		t.Fatal("expected size mismatch to fail")
+	}
+}
+
+func TestReadImportManifestRejectsInvalidInput(t *testing.T) {
+	const header = "s3_path\trepo_path\tsha256\tsize_bytes\n"
+	sha := strings.Repeat("a", 64)
+	otherSHA := strings.Repeat("b", 64)
+	row := "source/a\tdir/a\t" + sha + "\t45\n"
+	for _, tc := range []struct {
+		name, contents, want string
+	}{
+		{"empty file", "", "read manifest header"},
+		{"missing column", "s3_path\trepo_path\tsha256\n", "missing \"size_bytes\" column"},
+		{"duplicate column", "s3_path\trepo_path\tsha256\tsize_bytes\tsize_bytes\n", "duplicate column"},
+		{"no rows", header, "contains no entries"},
+		{"malformed row", header + "\"unterminated", "manifest row 2"},
+		{"short row", header + "source/a\tdir/a\n", "invalid SHA-256"},
+		{"missing source", header + "\tdir/a\t" + sha + "\t45\n", "missing s3_path"},
+		{"negative size", header + "source/a\tdir/a\t" + sha + "\t-1\n", "invalid size_bytes"},
+		{"duplicate path", header + row + "source/b\tdir/a\t" + otherSHA + "\t45\n", "duplicate repo_path"},
+		{"duplicate hash", header + row + "source/b\tdir/b\t" + sha + "\t45\n", "repeated SHA-256"},
+		{"nested path", header + row + "source/b\tdir/a/child\t" + otherSHA + "\t45\n", "nested under another manifest file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "input.tsv")
+			if err := os.WriteFile(file, []byte(tc.contents), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := readImportManifest(file); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("readImportManifest error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestProbeManifestRejectsInvalidSourcesAndResponses(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, prefix, response, want string
+		status                               int
+	}{
+		{name: "prefix mismatch", source: "source/a", prefix: "other/", want: "does not start with --strip-prefix"},
+		{name: "invalid S3 URL", source: "s3://bucket/a?query=1", want: "invalid S3 URL"},
+		{name: "invalid scoped key", source: "../a", want: "invalid scoped key"},
+		{name: "upstream failure", source: "source/a", status: 503, response: "unavailable", want: "503"},
+		{name: "missing result", source: "source/a", status: 200, response: `{"items":[]}`, want: "returned 0 results"},
+		{name: "unexpected result ID", source: "source/a", status: 200, response: `{"items":[{"id":"1","status":"present","exists":true,"size_match":true,"object_url":"s3://bucket/a"}]}`, want: "invalid result id"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.status == 0 {
+					t.Error("invalid source reached the server")
+					http.Error(w, "unexpected request", http.StatusInternalServerError)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.response))
+			}))
+			defer server.Close()
+			client, err := internalapi.NewClientWithResponses(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entries := []manifestEntry{{source: tc.source, size: 45}}
+			if err = probeManifest(t.Context(), client, entries, "Org", "Project", tc.prefix); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("probeManifest error = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }

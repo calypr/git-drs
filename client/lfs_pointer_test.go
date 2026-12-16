@@ -20,6 +20,8 @@ func TestParseLFSPointerIsStrict(t *testing.T) {
 		strings.Replace(valid, "size 17", "size 017", 1),
 		strings.Replace(valid, "size 17", "size 17\next-0-foo bar", 1),
 		strings.Replace(valid, "\n", "\r\n", 1),
+		strings.Replace(valid, standardLFSPointerVersion, "version https://example.org/spec/v1", 1),
+		strings.Replace(valid, fmt.Sprintf("%064x", 42), strings.Repeat("g", 64), 1),
 		strings.Replace(valid, fmt.Sprintf("%064x", 42), "not-a-hash", 1),
 	} {
 		if _, _, err := ParseLFSPointer([]byte(invalid)); err == nil {

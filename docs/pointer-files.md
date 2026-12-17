@@ -5,6 +5,11 @@ provider storage or the local Git LFS cache.
 
 ## Pointer formats
 
+For a content digest, pull and smudge can resolve a missing payload through
+the selected server or a [clone-local lookup table](commands.md#sha-256-lookup-tables).
+The pointer and cache key retain the original digest. Explicit DRS URIs and
+placeholder OIDs keep their existing retrieval paths even if a table is installed.
+
 `git add` on a tracked file hashes its bytes and stages a standard Git LFS
 pointer. `git drs add-url --commit` writes the same format using the SHA-256
 value in the S3 manifest.

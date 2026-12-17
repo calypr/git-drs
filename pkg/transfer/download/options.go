@@ -1,6 +1,12 @@
 package download
 
-import "github.com/calypr/git-drs/pkg/drs"
+import (
+	"context"
+
+	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/lookup"
+	"github.com/calypr/git-drs/pkg/drs/terra"
+)
 
 // Options describes access policy and local cache paths for one download operation.
 type Options struct {
@@ -13,6 +19,7 @@ type Options struct {
 	AllowedGlobusSources     []string
 	LFSObjectsRoot           string
 	RepositoryRoot           string
+	contentResolver          *lookup.ContentResolver
 }
 
 // NewOptions combines saved download policy and the current checkout paths.
@@ -26,4 +33,17 @@ func NewOptions(remote drs.RemoteSelect, objectsRoot, repositoryRoot string) Opt
 		LFSObjectsRoot:           objectsRoot,
 		RepositoryRoot:           repositoryRoot,
 	}
+}
+
+// WithContentResolver reuses the same lookup discovery and snapshot across batches.
+func (o Options) WithContentResolver(ctx context.Context, remote *drs.Connection, resolver terra.Resolver) Options {
+	o.contentResolver = lookup.NewContentResolver(ctx, remote, resolver)
+	return o
+}
+
+func (o Options) lookupContent(ctx context.Context, remote *drs.Connection, resolver terra.Resolver) *lookup.ContentResolver {
+	if o.contentResolver != nil {
+		return o.contentResolver
+	}
+	return lookup.NewContentResolver(ctx, remote, resolver)
 }

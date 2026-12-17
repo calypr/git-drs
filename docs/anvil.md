@@ -5,6 +5,11 @@ without copying controlled-access data into Git. A Git commit contains stable
 DRS references and public resolver settings only. Each person downloads data
 with their own Google identity and AnVIL authorization.
 
+If you have a Terra inventory TSV, follow the [Terra inventory walkthrough](../tests/terra-sha256-table/README.md#select-inventory-columns)
+to create a project from its file paths and DRS references. The scripts
+recognize common column names, accept custom headers and can reuse SHA-256
+values already in the export.
+
 ## Before you begin
 
 Install Git, `git-drs`, the Google Cloud CLI, and obtain access to both the Git

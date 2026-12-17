@@ -11,6 +11,7 @@ import (
 	"github.com/calypr/git-drs/pkg/drs/lookup"
 	"github.com/calypr/git-drs/pkg/drs/terra"
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
+	"github.com/calypr/git-drs/pkg/logger"
 
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"golang.org/x/sync/semaphore"
@@ -34,10 +35,12 @@ type Result struct {
 }
 
 type resolvedDownload struct {
-	request Request
-	object  *drsapi.DrsObject
-	access  ResolvedAccess
-	err     error
+	request  Request
+	object   *drsapi.DrsObject
+	verified *terra.ResolvedObject
+	local    bool
+	access   ResolvedAccess
+	err      error
 }
 
 // Batch resolves access and downloads one bounded batch. Results follow
@@ -177,6 +180,12 @@ func transferBatchItem(ctx context.Context, remote *drs.Connection, options Opti
 	if external {
 		return DownloadGlobusBatch(ctx, options, []GlobusDownload{plan.globusDownload()})
 	}
+	if plan.local {
+		ctx = logger.WithoutHTTPDebug(ctx)
+	}
+	if plan.verified != nil {
+		return terraToCache(ctx, anvil, plan.verified.DRSURI, request.CachePath, plan.verified)
+	}
 	if plan.object == nil {
 		if err := TerraToCache(ctx, anvil, pointer.NormalizeDRSURI(request.OID), request.CachePath); err != nil {
 			return fmt.Errorf("download DRS URI %s to %s: %w", request.OID, request.CachePath, err)
@@ -269,7 +278,9 @@ func runGlobusItems(ctx context.Context, options Options, plans []resolvedDownlo
 }
 
 func resolveDownloadBatch(ctx context.Context, remote *drs.Connection, options Options, anvil terra.Resolver, requests []Request, preferSingleLookup bool, onStage func(string)) ([]resolvedDownload, error) {
-	if len(requests) == 1 && preferSingleLookup && anvil == nil {
+	contentResolver := options.lookupContent(ctx, remote, anvil)
+	if len(requests) == 1 && preferSingleLookup && anvil == nil &&
+		(requests[0].Placeholder || pointer.IsDRSURI(requests[0].OID) || !contentResolver.Enabled()) {
 		request := requests[0]
 		onStage("Resolving DRS record and download access")
 		access, obj, err := resolveObjectAccess(ctx, remote, options, request.OID)
@@ -285,14 +296,18 @@ func resolveDownloadBatch(ctx context.Context, remote *drs.Connection, options O
 
 	plans := make([]resolvedDownload, len(requests))
 	checksums := make([]string, 0, len(requests))
+	var contentDigests []string
 	for i, request := range requests {
 		plans[i].request = request
 		if !pointer.IsDRSURI(request.OID) {
-			if anvil != nil {
-				plans[i].err = fmt.Errorf("read-only DRS remote can only hydrate DRS URI pointers; %s is a SHA-256 pointer", request.OID)
-				continue
+			switch {
+			case anvil != nil && request.Placeholder:
+				plans[i].err = fmt.Errorf("Terra cannot resolve placeholder pointer %s", request.OID)
+			case !request.Placeholder && contentResolver.Enabled():
+				contentDigests = append(contentDigests, request.OID)
+			default:
+				checksums = append(checksums, request.OID)
 			}
-			checksums = append(checksums, request.OID)
 			continue
 		}
 		if anvil == nil {
@@ -302,6 +317,29 @@ func resolveDownloadBatch(ctx context.Context, remote *drs.Connection, options O
 				continue
 			}
 			plans[i].object = &obj
+		}
+	}
+	if len(contentDigests) > 0 {
+		onStage("Looking up DRS records")
+		matches, itemErrors, err := contentResolver.ResolveEach(ctx, contentDigests)
+		for i := range plans {
+			plan := &plans[i]
+			oid := plan.request.OID
+			if plan.err != nil || plan.request.Placeholder || pointer.IsDRSURI(oid) {
+				continue
+			}
+			if err != nil {
+				plan.err = err
+			} else if itemErr := itemErrors[oid]; itemErr != nil {
+				plan.err = itemErr
+			} else {
+				match := matches[oid]
+				plan.local = match.Local
+				plan.verified = match.Terra
+				if match.Terra == nil {
+					plan.object = &match.Object
+				}
+			}
 		}
 	}
 	if anvil != nil || len(plans) == 0 {
@@ -330,17 +368,22 @@ func resolveDownloadBatch(ctx context.Context, remote *drs.Connection, options O
 
 	objects := make([]drsapi.DrsObject, 0, len(plans))
 	for _, plan := range plans {
-		if plan.err == nil {
+		if plan.err == nil && !plan.local {
 			objects = append(objects, *plan.object)
 		}
 	}
-	if len(objects) == 0 {
-		return plans, nil
+	var accesses map[string]ResolvedAccess
+	var err error
+	if len(objects) > 0 {
+		onStage("Requesting download access")
+		accesses, err = BulkResolvedAccessURLsForObjects(ctx, remote, options, objects)
 	}
-	onStage("Requesting download access")
-	accesses, err := BulkResolvedAccessURLsForObjects(ctx, remote, options, objects)
 	for i := range plans {
 		if plans[i].err != nil {
+			continue
+		}
+		if plans[i].local {
+			plans[i].access, plans[i].err = planResolvedAccess(logger.WithoutHTTPDebug(ctx), remote, options, *plans[i].object)
 			continue
 		}
 		id := plans[i].object.Id

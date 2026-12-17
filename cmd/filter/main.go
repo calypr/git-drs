@@ -24,7 +24,6 @@ import (
 	"github.com/calypr/git-drs/pkg/drs/terra"
 	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/lfs/cache"
-	"github.com/calypr/git-drs/pkg/lfs/pointer"
 
 	"github.com/calypr/git-drs/pkg/git/filter"
 
@@ -98,15 +97,13 @@ func loadSmudgeDownload(ctx context.Context, objectsRoot string, log *slog.Logge
 	if err != nil {
 		return nil, fmt.Errorf("filter: resolve worktree root: %w", err)
 	}
-	return smudgeDownload(connection, resolver, download.NewOptions(cfg.Remotes[remote], objectsRoot, root)), nil
+	options := download.NewOptions(cfg.Remotes[remote], objectsRoot, root).WithContentResolver(ctx, connection, resolver)
+	return smudgeDownload(connection, resolver, options), nil
 }
 
 func smudgeDownload(connection *drs.Connection, resolver terra.Resolver, options download.Options) filter.SmudgeDownloadFunc {
-	return func(ctx context.Context, oid, cachePath string) error {
-		if resolver != nil {
-			return download.TerraToCache(ctx, resolver, pointer.NormalizeDRSURI(oid), cachePath)
-		}
-		return download.ToCache(download.WithResumableDownload(ctx), connection, options, oid, cachePath)
+	return func(ctx context.Context, oid, cachePath string, placeholder bool) error {
+		return download.PointerToCache(ctx, connection, options, resolver, oid, cachePath, placeholder)
 	}
 }
 
@@ -114,7 +111,7 @@ func makeSmudgeHandlerWithRoot(objectsRoot string, log *slog.Logger, load func(c
 	var once sync.Once
 	var remoteDownload filter.SmudgeDownloadFunc
 	var remoteErr error
-	downloadOnMiss := func(ctx context.Context, oid, cachePath string) error {
+	downloadOnMiss := func(ctx context.Context, oid, cachePath string, placeholder bool) error {
 		once.Do(func() {
 			remoteDownload, remoteErr = load(ctx)
 		})
@@ -124,7 +121,7 @@ func makeSmudgeHandlerWithRoot(objectsRoot string, log *slog.Logger, load func(c
 		if remoteDownload == nil {
 			return filter.ErrSmudgeDownloadUnavailable
 		}
-		return remoteDownload(ctx, oid, cachePath)
+		return remoteDownload(ctx, oid, cachePath, placeholder)
 	}
 	return func(ctx context.Context, req filter.FilterRequest, ptr io.Reader, dst io.Writer) error {
 		log.Debug("smudge handler invoked", "pathname", req.Pathname)

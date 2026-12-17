@@ -122,6 +122,7 @@ type DRSRemote interface {
 }
 
 type RemoteSelect struct {
+	SHA256Lookup, DRSPrefix  string
 	Gen3                     *Gen3Remote
 	Local                    *LocalRemote
 	Terra                    *TerraRemote
@@ -214,6 +215,12 @@ func UpdateRemote(name Remote, remote RemoteSelect) (*Config, error) {
 	// Update drs.remote.<name> subsection
 	remoteSubsectionName := fmt.Sprintf("%s%s", remoteSubsectionPrefix, name)
 	remoteSubsection := conf.Raw.Section(configSection).Subsection(remoteSubsectionName)
+	if remote.SHA256Lookup != "" {
+		remoteSubsection.SetOption("sha256-lookup", remote.SHA256Lookup)
+	}
+	if remote.DRSPrefix != "" {
+		remoteSubsection.SetOption("drs-prefix", remote.DRSPrefix)
+	}
 	if remote.AccessMethod != "" {
 		remoteSubsection.SetOption("access-method", remote.AccessMethod)
 	}
@@ -373,6 +380,8 @@ func LoadConfig() (*Config, error) {
 			if localEndpoint {
 				remote.EndpointFromShared = false
 			}
+			remote.SHA256Lookup = subsection.Option("sha256-lookup")
+			remote.DRSPrefix = subsection.Option("drs-prefix")
 			if err := applyRemotePolicy(&remote, subsection.Option("access-method"), subsection.Option("globus-default-destination"), subsection.OptionAll("globus-collection"), subsection.OptionAll("globus-destination-path")); err != nil {
 				return nil, fmt.Errorf("remote %q: %w", name, err)
 			}
@@ -445,6 +454,8 @@ func RemoveRemote(name Remote) (*Config, error) {
 		fmt.Sprintf("drs.remote.%s.preset-version", name),
 		fmt.Sprintf("drs.remote.%s.registry-service-id", name),
 		fmt.Sprintf("drs.remote.%s.access-method", name),
+		fmt.Sprintf("drs.remote.%s.sha256-lookup", name),
+		fmt.Sprintf("drs.remote.%s.drs-prefix", name),
 		fmt.Sprintf("drs.remote.%s.globus-default-destination", name),
 		fmt.Sprintf("drs.remote.%s.globus-collection", name),
 		fmt.Sprintf("drs.remote.%s.globus-destination-path", name),

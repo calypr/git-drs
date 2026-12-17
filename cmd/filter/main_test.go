@@ -189,7 +189,7 @@ func TestSmudgeInitializesRemoteOnlyOnCacheMiss(t *testing.T) {
 	loads, downloads := 0, 0
 	handler := makeSmudgeHandlerWithRoot(root, slog.New(slog.NewTextHandler(io.Discard, nil)), func(context.Context) (filter.SmudgeDownloadFunc, error) {
 		loads++
-		return func(_ context.Context, oid, path string) error {
+		return func(_ context.Context, oid, path string, _ bool) error {
 			downloads++
 			return os.WriteFile(path, []byte(payloads[oid]), 0o600)
 		}, nil

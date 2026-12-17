@@ -765,6 +765,7 @@ main() {
     fi
   fi
 
+  git config --local "drs.remote.$REMOTE_NAME.sha256-lookup" syfon-bulk-hashes
   log "Pulling object via git-drs pull"
   if ! git drs pull "$REMOTE_NAME"; then
     debug_pull_failure_context "$second_oid"

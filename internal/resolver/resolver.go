@@ -25,6 +25,7 @@ import (
 
 	"github.com/calypr/git-drs/internal/drslog"
 	"github.com/calypr/git-drs/internal/drsobject"
+	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/go-git/go-billy/v5/osfs"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
@@ -44,6 +45,15 @@ type Resolver interface {
 // DownloadToCache serializes downloads to a destination, resumes partial data,
 // and atomically promotes it. Neither the URL nor its headers are persisted.
 func DownloadToCache(ctx context.Context, r Resolver, drsURI, destination string) error {
+	return downloadToCache(ctx, r, drsURI, destination, nil)
+}
+
+// DownloadVerifiedToCache keeps the metadata checked by the digest lookup.
+func DownloadVerifiedToCache(ctx context.Context, r Resolver, obj *ResolvedObject, destination string) error {
+	return downloadToCache(ctx, r, obj.DRSURI, destination, obj)
+}
+
+func downloadToCache(ctx context.Context, r Resolver, drsURI, destination string, obj *ResolvedObject) error {
 	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
 		return err
 	}
@@ -70,14 +80,20 @@ func DownloadToCache(ctx context.Context, r Resolver, drsURI, destination string
 	} else if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	obj, err := r.GetObject(ctx, drsURI)
-	if err != nil {
-		return err
+	verified := obj != nil
+	if !verified {
+		obj, err = r.GetObject(ctx, drsURI)
+		if err != nil {
+			return err
+		}
 	}
 	var access *ResolvedAccess
 	var accessErrors []string
 	if hub, ok := r.(*TerraHubResolver); ok {
-		if err := hub.addDownloadMethods(ctx, drsURI, obj); err != nil {
+		if err := hub.addDownloadMethods(ctx, drsURI, obj, verified); err != nil {
+			if verified {
+				return err
+			}
 			accessErrors = append(accessErrors, err.Error())
 		}
 	}
@@ -289,6 +305,8 @@ type AccessMethod struct {
 }
 
 type ResolvedObject struct {
+	Contents      *[]json.RawMessage `json:"contents,omitempty"`
+	InferredID    bool               `json:"-"`
 	DRSURI        string
 	ID            string         `json:"id"`
 	Name          string         `json:"name"`
@@ -297,10 +315,7 @@ type ResolvedObject struct {
 	AccessMethods []AccessMethod `json:"access_methods"`
 }
 
-type Checksum struct {
-	Type     string `json:"type"`
-	Checksum string `json:"checksum"`
-}
+type Checksum = drsapi.Checksum
 
 type ResolvedAccess struct {
 	URL     string   `json:"url"`
@@ -486,6 +501,7 @@ func (r *AnVILResolver) GetObject(ctx context.Context, drsURI string) (*Resolved
 	}
 	obj.DRSURI = canonical
 	if obj.ID == "" {
+		obj.InferredID = true
 		obj.ID = id
 	}
 	return &obj, nil
@@ -511,8 +527,11 @@ func (r *AnVILResolver) GetAccess(ctx context.Context, drsURI, accessID string) 
 
 func (r *AnVILResolver) apiURL(parts ...string) string {
 	u := *r.endpoint
-	segments := append([]string{u.Path, "ga4gh", "drs", "v1"}, parts...)
-	u.Path = path.Join(segments...)
+	u.RawPath = path.Join(u.EscapedPath(), "ga4gh", "drs", "v1")
+	for _, part := range parts {
+		u.RawPath += "/" + url.PathEscape(part)
+	}
+	u.Path, _ = url.PathUnescape(u.RawPath)
 	return u.String()
 }
 
@@ -637,7 +656,7 @@ func (r *TerraHubResolver) GetObject(ctx context.Context, drsURI string) (*Resol
 	return obj, nil
 }
 
-func (r *TerraHubResolver) addDownloadMethods(ctx context.Context, drsURI string, obj *ResolvedObject) error {
+func (r *TerraHubResolver) addDownloadMethods(ctx context.Context, drsURI string, obj *ResolvedObject, verified bool) error {
 	if r.fallback == nil {
 		return nil
 	}
@@ -649,6 +668,22 @@ func (r *TerraHubResolver) addDownloadMethods(ctx context.Context, drsURI string
 	direct, err := r.fallback.GetObject(ctx, drsURI)
 	if err != nil {
 		return fmt.Errorf("fetch fallback DRS object: %w", err)
+	}
+	if verified {
+		if direct.ID != obj.ID || direct.Contents != nil || direct.InferredID {
+			return errors.New("fallback DRS object identity mismatch")
+		}
+		expected, err := drsobject.ContentSHA256(obj.Checksums)
+		if err != nil {
+			return err
+		}
+		actual, err := drsobject.ContentSHA256(direct.Checksums)
+		if err != nil {
+			return err
+		}
+		if actual != expected {
+			return errors.New("fallback DRS SHA-256 mismatch")
+		}
 	}
 	obj.AccessMethods = append(obj.AccessMethods, direct.AccessMethods...)
 	obj.Checksums = append(obj.Checksums, direct.Checksums...)

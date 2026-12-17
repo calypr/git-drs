@@ -11,6 +11,7 @@ type DRSRemote interface {
 }
 
 type RemoteSelect struct {
+	SHA256Lookup, DRSPrefix  string
 	Gen3                     *Gen3Remote
 	Local                    *LocalRemote
 	Terra                    *TerraRemote

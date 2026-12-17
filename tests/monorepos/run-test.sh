@@ -187,6 +187,7 @@ if [ "$CLONE" = "true" ]; then
   echo "Pulling LFS objects from remote" >&2
   git drs init
   git drs remote add gen3 origin "$PROGRAM/$PROJECT" --cred "$CREDENTIALS_PATH"
+  git config --local "drs.remote.origin.sha256-lookup" syfon-bulk-hashes
   git drs pull origin
   if grep -q 'https://git-lfs.github.com/spec/v1' ./TARGET-ALL-P2/sub-directory-1/*file-0001.dat; then
     echo "error: LFS pointer resolved and data in `TARGET-ALL-P2/sub-directory-1/file-0001.dat`" >&2

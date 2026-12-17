@@ -16,6 +16,7 @@ import (
 	"github.com/calypr/git-drs/internal/lfs"
 	"github.com/calypr/git-drs/internal/lookup"
 	"github.com/calypr/git-drs/internal/remoteruntime"
+	"github.com/calypr/git-drs/internal/resolver"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	sycommon "github.com/calypr/syfon/client/common"
 	"github.com/calypr/syfon/client/hash"
@@ -44,7 +45,7 @@ func ResolvedAccessURLForHashScope(ctx context.Context, drsCtx *remoteruntime.Gi
 	if match.AccessMethods == nil || len(*match.AccessMethods) == 0 {
 		return ResolvedAccess{}, nil, fmt.Errorf("AccessURLForHashScope: no access methods *available* for DRS object %s", match.Id)
 	}
-	access, err := planResolvedAccess(ctx, drsCtx, match)
+	access, err := PlanResolvedAccess(ctx, drsCtx, match)
 	if err != nil {
 		return ResolvedAccess{}, nil, err
 	}
@@ -70,7 +71,7 @@ func ResolvedAccessURLForDRSURI(ctx context.Context, drsCtx *remoteruntime.GitCo
 	if obj.AccessMethods == nil || len(*obj.AccessMethods) == 0 {
 		return ResolvedAccess{}, nil, fmt.Errorf("AccessURLForDRSURI: no access methods *available* for DRS object %s", obj.Id)
 	}
-	access, err := planResolvedAccess(ctx, drsCtx, obj)
+	access, err := PlanResolvedAccess(ctx, drsCtx, obj)
 	if err != nil {
 		return ResolvedAccess{}, nil, err
 	}
@@ -86,6 +87,35 @@ func DownloadDRSURIToCachePath(ctx context.Context, drsCtx *remoteruntime.GitCon
 		return err
 	}
 	return DownloadResolvedToCachePathWithAccess(ctx, drsCtx, drsURI, cachePath, obj, access)
+}
+
+// DownloadPointer keeps placeholder keys and DRS references out of content discovery.
+func DownloadPointer(ctx context.Context, g *remoteruntime.GitContext, terra resolver.Resolver, oid, cachePath string, placeholder bool) error {
+	if lfs.IsDRSURI(oid) || placeholder {
+		if terra != nil {
+			if placeholder {
+				return fmt.Errorf("Terra cannot resolve placeholder pointers")
+			}
+			if strings.HasPrefix(oid, "//") {
+				oid = "drs:" + oid
+			}
+			return resolver.DownloadToCache(ctx, terra, oid, cachePath)
+		}
+		return DownloadToCachePath(ctx, g, oid, cachePath)
+	}
+	matches, err := lookup.ResolveContent(ctx, g, terra, []string{oid})
+	if err != nil {
+		return err
+	}
+	match := matches[oid]
+	if terra != nil {
+		return resolver.DownloadVerifiedToCache(ctx, terra, match.Terra, cachePath)
+	}
+	access, err := PlanResolvedAccess(ctx, g, match.Object)
+	if err != nil {
+		return err
+	}
+	return DownloadResolvedToCachePathWithAccess(ctx, g, oid, cachePath, &match.Object, access)
 }
 
 func DownloadToCachePath(ctx context.Context, drsCtx *remoteruntime.GitContext, oid, cachePath string) error {

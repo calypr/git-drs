@@ -67,7 +67,7 @@ func TestAccessRequestsBillingProject(t *testing.T) {
 						results, resolveErr := BulkResolvedAccessURLsForObjects(t.Context(), drsCtx, []drsapi.DrsObject{obj})
 						got, err = results[obj.Id].AccessURL.Url, resolveErr
 					case "single":
-						result, resolveErr := planResolvedAccess(t.Context(), drsCtx, obj)
+						result, resolveErr := PlanResolvedAccess(t.Context(), drsCtx, obj)
 						got, err = result.AccessURL.Url, resolveErr
 					case "refresh":
 						src := &resolvedSource{drsClient: client.DRSAPI(), objectID: obj.Id, accessID: accessID, accessURL: "https://signed.example/expired"}
@@ -130,7 +130,7 @@ func TestNativeCloudURLsWithoutIDsAreSkippedInSingleAndBulkPlans(t *testing.T) {
 					}
 					got = results[obj.Id]
 				} else {
-					got, err = planResolvedAccess(t.Context(), drsCtx, obj)
+					got, err = PlanResolvedAccess(t.Context(), drsCtx, obj)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -155,7 +155,7 @@ func TestNativeCloudURLsWithoutIDsAreSkippedInSingleAndBulkPlans(t *testing.T) {
 					t.Fatal("skip message reached the console logger")
 				}
 				drsCtx.AccessMethodPolicy = "require:" + scheme
-				if _, err := planResolvedAccess(t.Context(), drsCtx, obj); err == nil || !strings.Contains(err.Error(), "native cloud downloads are not supported") || requests != 1 {
+				if _, err := PlanResolvedAccess(t.Context(), drsCtx, obj); err == nil || !strings.Contains(err.Error(), "native cloud downloads are not supported") || requests != 1 {
 					t.Fatalf("required native cloud method should fail without a request: %v, requests=%d", err, requests)
 				}
 			})
@@ -202,7 +202,7 @@ func TestCloudAccessIDsResolveToHTTPInSingleAndBulkPlans(t *testing.T) {
 						all, resolveErr := BulkResolvedAccessURLsForObjects(t.Context(), drsCtx, []drsapi.DrsObject{obj})
 						got, err = all[obj.Id], resolveErr
 					} else {
-						got, err = planResolvedAccess(t.Context(), drsCtx, obj)
+						got, err = PlanResolvedAccess(t.Context(), drsCtx, obj)
 					}
 					if err != nil || got.AccessID != accessID || got.AccessURL.Url != "https://signed.example/object" || got.AccessURL.Headers == nil || strings.Join(*got.AccessURL.Headers, ",") != "X-Grant: fixture" || requests != 1 {
 						t.Fatalf("cloud access resolution = %+v, error=%v, requests=%d", got, err, requests)
@@ -235,7 +235,7 @@ func TestAccessPlansPreferInlineHTTPWithoutResolution(t *testing.T) {
 				all, resolveErr := BulkResolvedAccessURLsForObjects(t.Context(), drsCtx, []drsapi.DrsObject{obj})
 				got, err = all[obj.Id], resolveErr
 			} else {
-				got, err = planResolvedAccess(t.Context(), drsCtx, obj)
+				got, err = PlanResolvedAccess(t.Context(), drsCtx, obj)
 			}
 			if err != nil || got.AccessURL.Url != "https://inline.example/object" {
 				t.Fatalf("inline access = %+v, error = %v", got, err)
@@ -282,7 +282,7 @@ func TestResolvedNativeCloudURLsAreSkippedAndLogged(t *testing.T) {
 				}
 				got = all[obj.Id]
 			} else {
-				got, err = planResolvedAccess(t.Context(), drsCtx, obj)
+				got, err = PlanResolvedAccess(t.Context(), drsCtx, obj)
 				if err != nil {
 					t.Fatal(err)
 				}

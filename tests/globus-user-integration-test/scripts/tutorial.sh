@@ -26,6 +26,7 @@ print_git_drs_version
 
 repo="$(new_tutorial_repo)"
 cd "$repo"
+git config --local "drs.remote.$TEST_REMOTE.sha256-lookup" syfon-bulk-hashes
 verification_file="$test_bin_dir/verification.tsv"
 local_verification_file="$test_bin_dir/local-verification.tsv"
 hydrated_verification_file="$test_bin_dir/hydrated-verification.tsv"
@@ -78,11 +79,12 @@ while IFS= read -r file; do
     echo "invalid temporary oid in $file" >&2
     exit 1
   }
-  object_json="$(git drs query --remote "$TEST_REMOTE" --checksum "$temporary_oid")"
+  record_path=".git/drs/lfs/objects/${temporary_oid:0:2}/${temporary_oid:2:2}/$temporary_oid"
+  object_json="$(git drs query --remote "$TEST_REMOTE" "$(jq -er .id "$record_path")")"
   printf '\nSyfon DRS record after push:\n'
   printf '%s\n' "$object_json" | jq .
   printf '%s\n' "$object_json" | jq -e -s --arg oid "$temporary_oid" \
-    'length == 1 and any(.[0].checksums[]?; .type == "git-drs-placeholder" and .checksum == $oid)' >/dev/null || {
+    'length == 1 and any(.[0].checksums[]?; .type == "git-drs-placeholder" and (.checksum == $oid or .checksum == ("git-drs-placeholder/" + $oid)))' >/dev/null || {
       echo "Syfon did not save temporary oid $temporary_oid for $file" >&2
       exit 1
     }

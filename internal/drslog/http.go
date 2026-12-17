@@ -1,6 +1,7 @@
 package drslog
 
 import (
+	"context"
 	"io"
 	"mime"
 	"net/http"
@@ -44,7 +45,17 @@ func (t *debugHTTPTransport) CloseIdleConnections() {
 	}
 }
 
+type privateRequest struct{}
+
+// WithoutHTTPDebug prevents request and response traces from reconstructing local mappings.
+func WithoutHTTPDebug(ctx context.Context) context.Context {
+	return context.WithValue(ctx, privateRequest{}, true)
+}
+
 func (t *debugHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Context().Value(privateRequest{}) == true {
+		return t.base.RoundTrip(req)
+	}
 	globalLoggerMu.RLock()
 	logger := globalFileLogger
 	globalLoggerMu.RUnlock()

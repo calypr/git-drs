@@ -21,6 +21,9 @@ import (
 const credentialHelpSuffix = "Refresh credentials with `git drs remote add gen3 <remote-name> <organization/project> --cred <path>` or `--token <token>`. See docs/getting-started.md."
 
 type GitContext struct {
+	RemoteName               string
+	SHA256Lookup             string
+	DRSPrefix                string
 	Client                   *syclient.Client
 	RemoteType               config.RemoteType
 	Endpoint                 string
@@ -65,6 +68,9 @@ func New(cfg *config.Config, remote config.Remote, logger *slog.Logger) (ctx *Gi
 	}
 	defer func() {
 		if ctx != nil {
+			ctx.RemoteName = string(remote)
+			ctx.SHA256Lookup = x.SHA256Lookup
+			ctx.DRSPrefix = x.DRSPrefix
 			ctx.AccessMethodPolicy = x.AccessMethod
 			ctx.GlobusDefaultDestination = x.GlobusDefaultDestination
 			ctx.GlobusCollections = x.GlobusCollections

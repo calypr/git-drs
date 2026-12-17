@@ -2,6 +2,7 @@ package drsobject
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -13,6 +14,8 @@ import (
 	"github.com/google/uuid"
 )
 
+var ErrNoSHA256 = errors.New("server returned DRS object without SHA-256 hash")
+
 // UUIDNamespace is the legacy deterministic UUID namespace used to derive
 // local DRS IDs from "<projectID>:<sha256>". It intentionally uses the DNS
 // namespace UUID value because existing deployed git-drs records were generated
@@ -21,6 +24,38 @@ var UUIDNamespace = uuid.MustParse("6ba7b810-9dad-11d1-80b4-00c04fd430c8")
 
 func NormalizeOid(raw string) string {
 	return hash.NormalizeChecksum(raw)
+}
+
+func NormalizeSHA256(value string) (string, error) {
+	value = strings.TrimPrefix(strings.TrimSpace(value), "sha256:")
+	if len(value) == 64 {
+		if _, err := hex.DecodeString(value); err == nil {
+			return strings.ToLower(value), nil
+		}
+	}
+	return "", errors.New("expected a SHA-256 digest of 64 hexadecimal digits")
+}
+
+// ContentSHA256 rejects conflicting metadata regardless of checksum order.
+func ContentSHA256(checksums []drsapi.Checksum) (string, error) {
+	var digest string
+	for _, sum := range checksums {
+		switch strings.ToLower(strings.TrimSpace(sum.Type)) {
+		case "sha256", "sha-256":
+			value, err := NormalizeSHA256(sum.Checksum)
+			if err != nil {
+				return "", err
+			}
+			if digest != "" && digest != value {
+				return "", errors.New("conflicting DRS SHA-256 checksums")
+			}
+			digest = value
+		}
+	}
+	if digest == "" {
+		return "", ErrNoSHA256
+	}
+	return digest, nil
 }
 
 // UnsupportedAccessScheme identifies native cloud URLs the client cannot download.

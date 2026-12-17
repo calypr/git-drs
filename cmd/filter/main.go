@@ -119,22 +119,12 @@ func makeSmudgeHandlerWithRoot(drsCtx *remoteruntime.GitContext, terraResolver r
 		logger.Debug("smudge handler invoked", "pathname", req.Pathname)
 		var downloadFn internalfilter.SmudgeDownloadFunc
 		if drsCtx != nil && !internalfilter.ShouldSkipSmudge() {
-			downloadFn = func(callCtx context.Context, oid, cachePath string) error {
-				if terraResolver != nil {
-					return resolver.DownloadToCache(callCtx, terraResolver, normalizeDRSOID(oid), cachePath)
-				}
-				return internaltransfer.DownloadToCachePath(callCtx, drsCtx, oid, cachePath)
+			downloadFn = func(callCtx context.Context, oid, cachePath string, placeholder bool) error {
+				return internaltransfer.DownloadPointer(callCtx, drsCtx, terraResolver, oid, cachePath, placeholder)
 			}
 		}
 		return internalfilter.SmudgeContentWithObjectsRoot(ctx, objectsRoot, req.Pathname, ptr, dst, logger, downloadFn)
 	}
-}
-
-func normalizeDRSOID(oid string) string {
-	if len(oid) >= 2 && oid[:2] == "//" {
-		return "drs:" + oid
-	}
-	return oid
 }
 
 // --------------------------------------------------------------------------

@@ -12,6 +12,7 @@ import (
 	"github.com/calypr/git-drs/cmd/filter"
 	"github.com/calypr/git-drs/cmd/initialize"
 	"github.com/calypr/git-drs/cmd/install"
+	"github.com/calypr/git-drs/cmd/lookup"
 	"github.com/calypr/git-drs/cmd/lsfiles"
 	"github.com/calypr/git-drs/cmd/ping"
 	"github.com/calypr/git-drs/cmd/precommit"
@@ -59,6 +60,7 @@ func init() {
 	RootCmd.AddCommand(deleteCmd.Cmd)
 	RootCmd.AddCommand(deleteproject.Cmd)
 	RootCmd.AddCommand(query.Cmd)
+	RootCmd.AddCommand(lookup.Cmd)
 	RootCmd.AddCommand(bucket.Cmd)
 	RootCmd.AddCommand(track.Cmd)
 	RootCmd.AddCommand(untrack.Cmd)

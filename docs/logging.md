@@ -4,6 +4,13 @@ Use the repository log to investigate authentication, DRS resolution, and
 transfer problems. Enable HTTP debugging when you need to see which endpoints
 were called and what they returned.
 
+## SHA-256 lookup diagnostics
+
+Keep mapping files and snapshots private. A digest paired with a DRS ID can
+reveal dataset membership. Report the failing stage, HTTP status and TSV row
+number when available. Review logs and query output before sharing them.
+Remove file paths, identifiers, hashes, credentials and signed URLs.
+
 ## Find and follow the log
 
 In a standard checkout, the log is `.git/drs/git-drs.log`. Commands append to

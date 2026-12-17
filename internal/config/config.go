@@ -228,6 +228,12 @@ func UpdateRemote(name Remote, remote RemoteSelect) (*Config, error) {
 	// Update drs.remote.<name> subsection
 	remoteSubsectionName := fmt.Sprintf("%s%s", remoteSubsectionPrefix, name)
 	remoteSubsection := conf.Raw.Section(configSection).Subsection(remoteSubsectionName)
+	if remote.SHA256Lookup != "" {
+		remoteSubsection.SetOption("sha256-lookup", remote.SHA256Lookup)
+	}
+	if remote.DRSPrefix != "" {
+		remoteSubsection.SetOption("drs-prefix", remote.DRSPrefix)
+	}
 	if remote.AccessMethod != "" {
 		remoteSubsection.SetOption("access-method", remote.AccessMethod)
 	}
@@ -497,6 +503,8 @@ func loadGitConfigOverrides(cfg *Config) error {
 			)
 		}
 		remote := cfg.Remotes[name]
+		remote.SHA256Lookup = scalars["sha256-lookup"]
+		remote.DRSPrefix = scalars["drs-prefix"]
 		if remote.Gen3 == nil && remote.Local == nil && remote.Terra == nil && remote.Generic == nil {
 			remote.Gen3, remote.Local, remote.Terra, remote.Generic = shared.Gen3, shared.Local, shared.Terra, shared.Generic
 		}
@@ -583,6 +591,8 @@ func LoadConfig() (*Config, error) {
 				)
 			}
 			remote := cfg.Remotes[name]
+			remote.SHA256Lookup = subsection.Option("sha256-lookup")
+			remote.DRSPrefix = subsection.Option("drs-prefix")
 			if remote.Gen3 == nil && remote.Local == nil && remote.Terra == nil && remote.Generic == nil {
 				remote.Gen3, remote.Local, remote.Terra, remote.Generic = shared.Gen3, shared.Local, shared.Terra, shared.Generic
 			}
@@ -666,6 +676,8 @@ func RemoveRemote(name Remote) (*Config, error) {
 		fmt.Sprintf("drs.remote.%s.preset-version", name),
 		fmt.Sprintf("drs.remote.%s.registry-service-id", name),
 		fmt.Sprintf("drs.remote.%s.access-method", name),
+		fmt.Sprintf("drs.remote.%s.sha256-lookup", name),
+		fmt.Sprintf("drs.remote.%s.drs-prefix", name),
 		fmt.Sprintf("drs.remote.%s.globus-default-destination", name),
 		fmt.Sprintf("drs.remote.%s.globus-collection", name),
 		fmt.Sprintf("drs.remote.%s.globus-destination-path", name),

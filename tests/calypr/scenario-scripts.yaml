@@ -25,6 +25,7 @@ data:
         --scope ci/a \
         --auth bearer \
         --credential "env:$token_name"
+      git config --local drs.remote.origin.sha256-lookup syfon-bulk-hashes
       git config --local drs.multipart-threshold 5
     }
 

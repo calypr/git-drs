@@ -39,6 +39,7 @@ func TestMapping(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got[sumA], 2)
 	for _, bad := range []string{
+		"drs_uri\tdrs_uri\tsha256\n" + good,
 		"", header, "sha256\tsha256\tdrs_uri\n" + good, "sha256\tother\n" + good,
 		header + good + "onlyone", header + good + sumB + "\tdrs://example.org/Ab%2Fc",
 		header + strings.Repeat("X", maxRowBytes+1),
@@ -155,6 +156,8 @@ func TestResolveContentRouting(t *testing.T) {
 		wantID, wantErr    string
 	}{
 		{"unknown", "{}", "", 200, 0, nil, "mapped", ""},
+		{"malformed discovery", "{", "unsupported", 200, 0, nil, "", "invalid DRS service-info"},
+		{"empty server ID", advertised, "", 200, 200, []string{""}, "", "empty DRS ID"},
 		{"no discovery", "", "", 404, 0, nil, "mapped", ""},
 		{"local negative", "{}", "unsupported", 200, 0, nil, "mapped", ""},
 		{"negative", unsupported, "", 200, 0, nil, "mapped", ""},

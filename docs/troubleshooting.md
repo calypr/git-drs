@@ -4,6 +4,18 @@ Common issues and solutions for the cleaned `git-drs` CLI.
 
 > **Navigation:** [Getting Started](getting-started.md) -> [Commands Reference](commands.md) -> **Troubleshooting**
 
+## SHA-256 lookup
+
+| Symptom | What to check |
+| --- | --- |
+| Support unknown | Check the selected endpoint and provider's lookup protocol. For a known Syfon deployment configure `sha256-lookup` locally. Otherwise install a trusted table. |
+| Missing table or changed scope | Confirm the remote, DRS and hub endpoints, prefix and project. Install the appropriate TSV in this clone. |
+| Local miss or corrupt snapshot | A local miss describes only the installed data. Obtain a complete current TSV and reinstall it. A replacement drops omitted rows. |
+| No visible server match | Confirm the digest, account and project. A local table cannot override a confirmed server miss. |
+| Ambiguous result | Identify the intended record with the provider and use its explicit DRS ID or URI. |
+| Mapped ID missing, checksum missing or mismatch | Check for stale exports and ask the provider to verify the record and file. A blob needs a matching SHA-256 for digest retrieval. |
+| Discovery or lookup failed | Resolve authentication, authorization, connectivity or rate limits and retry. A digest lookup 404 alone cannot establish support. |
+
 ## Frequently Asked Questions
 
 ### Do I need to run `git drs init` each time?

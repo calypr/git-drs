@@ -14,7 +14,7 @@ import (
 	"github.com/calypr/git-drs/internal/lfs"
 )
 
-type SmudgeDownloadFunc func(ctx context.Context, oid, cachePath string) error
+type SmudgeDownloadFunc func(ctx context.Context, oid, cachePath string, placeholder bool) error
 
 func SmudgeContent(ctx context.Context, pathname string, ptr io.Reader, dst io.Writer, logger *slog.Logger, download SmudgeDownloadFunc) error {
 	ptrBytes, tooLarge, err := readSmudgePointer(ptr)
@@ -109,7 +109,7 @@ func smudgeContentBytes(ctx context.Context, objectsRoot, pathname string, ptrBy
 		return fmt.Errorf("smudge: mkdir for cache path: %w", err)
 	}
 
-	if err := download(ctx, oid, cachePath); err != nil {
+	if err := download(ctx, oid, cachePath, lfs.IsPlaceholderPointer(ptrBytes)); err != nil {
 		return fmt.Errorf("smudge: download oid %s: %w", oid, err)
 	}
 

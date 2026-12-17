@@ -88,7 +88,7 @@ func BulkResolvedAccessURLsForObjects(ctx context.Context, drsCtx *remoteruntime
 		if _, ok := out[strings.TrimSpace(obj.Id)]; ok {
 			continue
 		}
-		resolvedAccess, err := planResolvedAccess(ctx, drsCtx, obj)
+		resolvedAccess, err := PlanResolvedAccess(ctx, drsCtx, obj)
 		if err != nil {
 			diagnostics = append(diagnostics, err)
 			continue
@@ -285,7 +285,7 @@ func orderedAccessMethods(obj drsapi.DrsObject, rawPolicy string) ([]drsapi.Acce
 	return methods, policy, nil
 }
 
-func planResolvedAccess(ctx context.Context, drsCtx *remoteruntime.GitContext, obj drsapi.DrsObject) (ResolvedAccess, error) {
+func PlanResolvedAccess(ctx context.Context, drsCtx *remoteruntime.GitContext, obj drsapi.DrsObject) (ResolvedAccess, error) {
 	methods, policy, err := orderedAccessMethods(obj, accessPolicyFor(drsCtx))
 	if err != nil {
 		return ResolvedAccess{}, err
@@ -336,7 +336,7 @@ func planResolvedAccess(ctx context.Context, drsCtx *remoteruntime.GitContext, o
 }
 
 func planAccessURL(ctx context.Context, drsCtx *remoteruntime.GitContext, obj drsapi.DrsObject) (*drsapi.AccessURL, error) {
-	resolved, err := planResolvedAccess(ctx, drsCtx, obj)
+	resolved, err := PlanResolvedAccess(ctx, drsCtx, obj)
 	if err != nil {
 		return nil, err
 	}

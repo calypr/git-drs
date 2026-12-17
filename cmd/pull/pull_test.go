@@ -36,11 +36,13 @@ import (
 	internalfilter "github.com/calypr/git-drs/internal/filter"
 	"github.com/calypr/git-drs/internal/gitrepo"
 	"github.com/calypr/git-drs/internal/lfs"
+	"github.com/calypr/git-drs/internal/lookup"
 	"github.com/calypr/git-drs/internal/remoteruntime"
 	"github.com/calypr/git-drs/internal/resolver"
 	internaltransfer "github.com/calypr/git-drs/internal/transfer"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	syclient "github.com/calypr/syfon/client"
+	"github.com/stretchr/testify/require"
 )
 
 type pullRoundTripFunc func(*http.Request) (*http.Response, error)
@@ -522,6 +524,9 @@ func TestPullSingleFileDoesNotRepeatFailedChecksumLookup(t *testing.T) {
 
 	requests := 0
 	httpClient := &http.Client{Transport: pullRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/ga4gh/drs/v1/service-info" {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}")), Header: make(http.Header), Request: req}, nil
+		}
 		requests++
 		if req.Method != http.MethodPost || req.URL.Path != "/index/bulk/hashes" {
 			t.Errorf("unexpected request: %s %s", req.Method, req.URL.Path)
@@ -554,7 +559,7 @@ func TestPullSingleFileDoesNotRepeatFailedChecksumLookup(t *testing.T) {
 	loadCfg = func() (*config.Config, error) { return &config.Config{}, nil }
 	resolveRemote = func(*config.Config, string) (config.Remote, error) { return "origin", nil }
 	newRemoteClient = func(*config.Config, config.Remote, *slog.Logger) (*remoteruntime.GitContext, error) {
-		return &remoteruntime.GitContext{Client: client, Capabilities: remoteruntime.Capabilities{Resolve: true, Download: true}}, nil
+		return &remoteruntime.GitContext{Client: client, Endpoint: client.Address(), SHA256Lookup: "syfon-bulk-hashes", Capabilities: remoteruntime.Capabilities{Resolve: true, Download: true}}, nil
 	}
 	loadWorktreeFile = func(_ context.Context, _ string, path string) (lfs.LfsFileInfo, bool, error) {
 		return lfs.LfsFileInfo{Name: path, Oid: strings.Repeat("a", 64), Size: 123}, true, nil
@@ -588,6 +593,7 @@ type terraPullFixtureOptions struct {
 	resolverStatus int
 	useADC         bool
 	crcChecksum    string
+	contentLookup  bool
 }
 
 func newTerraPullFixture(t *testing.T, checksum string, dataHandler http.HandlerFunc, options ...terraPullFixtureOptions) *terraPullFixture {
@@ -643,6 +649,10 @@ func newTerraPullFixture(t *testing.T, checksum string, dataHandler http.Handler
 		f.mu.Lock()
 		f.apiPaths = append(f.apiPaths, r.URL.Path)
 		f.mu.Unlock()
+		if r.URL.Path == "/ga4gh/drs/v1/service-info" && opts.contentLookup {
+			fmt.Fprint(w, "{}")
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer test-resolver-token" {
 			http.Error(w, "missing resolver authorization", http.StatusUnauthorized)
 			return
@@ -654,6 +664,10 @@ func newTerraPullFixture(t *testing.T, checksum string, dataHandler http.Handler
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/ga4gh/drs/v1/objects/" + f.objectID:
+			if opts.contentLookup {
+				fmt.Fprintf(w, `{"id":%q,"size":%d,"checksums":[{"type":"sha256","checksum":"%x"}],"access_methods":[{"type":"https","access_id":"access-1"}]}`, f.objectID, len(f.payload), sha256.Sum256(f.payload))
+				return
+			}
 			_, _ = fmt.Fprintf(w, `{"id":%q,"size":%d,"checksums":[{"type":"crc32c","checksum":%q},{"type":"md5","checksum":%q}],"access_methods":[{"type":"https","access_id":"access-1"}]}`, f.objectID, len(f.payload), crcChecksum, checksum)
 		case "/ga4gh/drs/v1/objects/" + f.objectID + "/access/access-1":
 			_, _ = fmt.Fprintf(w, `{"url":%q,"headers":["X-Access-Key: test-data-key"]}`, f.data.URL)
@@ -1627,4 +1641,28 @@ func runGitOutputTest(t *testing.T, dir string, args ...string) string {
 		t.Fatalf("git %v failed: %v\nstdout:\n%s\nstderr:\n%s", args, err, stdout.String(), stderr.String())
 	}
 	return stdout.String()
+}
+
+func TestPullTerraMappedDigest(t *testing.T) {
+	f := newTerraPullFixture(t, "", nil, terraPullFixtureOptions{useADC: true, contentLookup: true})
+	d := fmt.Sprintf("%x", sha256.Sum256(f.payload))
+	mapping := filepath.Join(t.TempDir(), "mapping.tsv")
+	require.NoError(t, os.WriteFile(mapping, []byte("sha256\tdrs_uri\n"+d+"\t"+f.oid+"\n"), 0600))
+	runGitCmdTest(t, f.repo, "config", "drs.remote.anvil.drs-prefix", "drs.anv0")
+	require.NoError(t, lookup.Install(t.Context(), lookup.Scope{Remote: "anvil", Endpoint: f.resolver.URL, Prefix: "drs.anv0"}, mapping))
+	pointer := fmt.Sprintf("version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %d\n", d, len(f.payload))
+	require.NoError(t, os.WriteFile(".gitattributes", []byte("* filter=drs diff=drs merge=drs -text\n"), 0644))
+	for _, name := range []string{f.filename, "second.bin"} {
+		require.NoError(t, os.WriteFile(name, []byte(pointer), 0644))
+		runGitCmdTest(t, f.repo, "add", name)
+	}
+	includePatterns = nil
+	require.NoError(t, f.run(t))
+	f.assertHydrated(t)
+	got, err := os.ReadFile("second.bin")
+	require.NoError(t, err)
+	require.Equal(t, f.payload, got)
+	paths, requests := f.requests()
+	require.Equal(t, []string{"/ga4gh/drs/v1/service-info", "/ga4gh/drs/v1/objects/" + f.objectID, "/ga4gh/drs/v1/objects/" + f.objectID + "/access/access-1"}, paths)
+	require.Len(t, requests, 1)
 }

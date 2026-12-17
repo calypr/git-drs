@@ -97,6 +97,10 @@ Other supported credential sources are `env:VARIABLE`, `helper:NAME`,
 
 ## 3. Connect An Existing Repository
 
+For content SHA-256 pointers, check whether your service advertises digest
+lookup. If discovery is silent, follow the [lookup setup](getting-started.md#resolve-file-digests)
+after adding the remote and before pulling.
+
 ```bash
 git clone <repo-url>
 cd <repo-name>

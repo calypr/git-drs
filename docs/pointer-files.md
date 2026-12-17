@@ -10,6 +10,11 @@ This page documents the pointer shapes used by reference-first workflows and how
 
 ### Content SHA256 pointer
 
+For a content digest, pull and smudge can resolve a missing payload through
+the selected server or a [clone-local lookup table](commands.md#sha-256-lookup-tables).
+The pointer and cache key retain the original digest. Explicit DRS URIs and
+placeholder OIDs keep their existing retrieval paths even if a table is installed.
+
 When the real payload SHA256 is known, `git-drs` uses a Git LFS-compatible pointer:
 
 ```text

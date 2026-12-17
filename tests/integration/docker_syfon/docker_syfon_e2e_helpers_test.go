@@ -159,6 +159,7 @@ func configureGitDrsRemote(t *testing.T, repoDir, serverURL string, minioEnv *mi
 		"--username", dockerE2ELocalUser,
 		"--password", dockerE2ELocalPassword,
 	)
+	runCommand(t, repoDir, nil, "git", "config", "--local", "drs.remote.origin.sha256-lookup", "syfon-bulk-hashes")
 	if out, err := runCommandOutput(t, repoDir, nil, "git", "config", "--local", "--get-regexp", "^drs\\.remote\\.origin\\."); err == nil {
 		t.Logf("git-drs remote config:\n%s", out)
 	} else {

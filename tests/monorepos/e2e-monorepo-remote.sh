@@ -742,6 +742,7 @@ clone_and_verify() {
   fi
   configure_lfs_endpoint_for_repo "$MONO_REMOTE_NAME"
   git config --local lfs.concurrenttransfers "$MONO_TRANSFERS"
+  git config --local "drs.remote.$MONO_REMOTE_NAME.sha256-lookup" syfon-bulk-hashes
   log "Running git drs pull in clone"
   git drs pull
 

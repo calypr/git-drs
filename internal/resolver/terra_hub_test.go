@@ -2,15 +2,76 @@ package resolver
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
+
+func TestVerifiedHubDownloadChecksFallbackMetadata(t *testing.T) {
+	const data = "verified bytes"
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(data)))
+	for _, tc := range []struct{ name, id, hubSum, directSum, wantErr string }{
+		{"matching", "A", sum, sum, ""},
+		{"different ID", "B", sum, sum, "identity mismatch"},
+		{"inferred ID", "", sum, sum, "identity mismatch"},
+		{"missing Hub hash", "A", "", sum, "without SHA-256"},
+		{"missing direct hash", "A", sum, "", "without SHA-256"},
+		{"changed hash", "A", sum, strings.Repeat("0", 64), "SHA-256 mismatch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			download := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.wantErr != "" {
+					t.Error("requested bytes despite invalid fallback metadata")
+				}
+				fmt.Fprint(w, data)
+			}))
+			defer download.Close()
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/ga4gh/drs/v1/objects/A":
+					direct := ResolvedObject{ID: tc.id, Size: int64(len(data)), AccessMethods: []AccessMethod{
+						{Type: "https", AccessURL: &ResolvedAccess{URL: download.URL}},
+					}}
+					if tc.directSum != "" {
+						direct.Checksums = []Checksum{{Type: "sha-256", Checksum: tc.directSum}}
+					}
+					json.NewEncoder(w).Encode(direct)
+				default:
+					t.Errorf("unexpected request %s", r.URL)
+				}
+			}))
+			defer server.Close()
+			hub, err := NewTerraHubWithClient(server.URL, server.Client())
+			require.NoError(t, err)
+			hub.fallback, err = NewAnVILWithClient(server.URL, server.Client())
+			require.NoError(t, err)
+			obj := &ResolvedObject{DRSURI: "drs://drs.anv0:A", ID: "A", Size: int64(len(data))}
+			if tc.hubSum != "" {
+				obj.Checksums = []Checksum{{Type: "sha256", Checksum: tc.hubSum}}
+			}
+			dest := filepath.Join(t.TempDir(), "object")
+			err = DownloadVerifiedToCache(t.Context(), hub, obj, dest)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.NoFileExists(t, dest)
+				return
+			}
+			require.NoError(t, err)
+			got, err := os.ReadFile(dest)
+			require.NoError(t, err)
+			require.Equal(t, data, string(got))
+		})
+	}
+}
 
 func TestTerraHubResolverContract(t *testing.T) {
 	t.Setenv("GOOGLE_PROJECT", "requester-billing-project")

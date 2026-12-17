@@ -205,7 +205,9 @@ func TestUpdateRemoteAndLoadConfig(t *testing.T) {
 	setupTestRepo(t)
 
 	remote := RemoteSelect{
-		Gen3: &Gen3Remote{Endpoint: "https://gen3.example", ProjectID: "proj", Bucket: "buck"}, AccessMethod: "prefer:globus",
+		SHA256Lookup: "syfon-bulk-hashes",
+		DRSPrefix:    "example.drs",
+		Gen3:         &Gen3Remote{Endpoint: "https://gen3.example", ProjectID: "proj", Bucket: "buck"}, AccessMethod: "prefer:globus",
 	}
 	cfg, err := UpdateRemote(Remote("origin"), remote)
 	if err != nil {
@@ -224,6 +226,9 @@ func TestUpdateRemoteAndLoadConfig(t *testing.T) {
 	}
 	if got := loaded.Remotes[Remote("origin")].AccessMethod; got != "prefer:globus" {
 		t.Fatalf("access method policy = %q", got)
+	}
+	if got := loaded.Remotes["origin"]; got.SHA256Lookup != remote.SHA256Lookup || got.DRSPrefix != remote.DRSPrefix {
+		t.Fatalf("lookup protocol = %q, prefix = %q", got.SHA256Lookup, got.DRSPrefix)
 	}
 }
 

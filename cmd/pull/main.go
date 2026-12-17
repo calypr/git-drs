@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -192,7 +191,7 @@ var Cmd = &cobra.Command{
 		drsCtx.RepositoryRoot = worktreeRoot
 		missingOIDs := make([]string, 0, len(pointers))
 		initialStates := make([]cachedObjectState, len(pointers))
-		seenMissing := make(map[string]struct{}, len(pointers))
+		seenMissing := make(map[string]bool, len(pointers))
 		for i, f := range pointers {
 			cachePath, err := lfs.ObjectPath(objectsRoot, f.Oid)
 			if err != nil {
@@ -208,10 +207,13 @@ var Cmd = &cobra.Command{
 			} else if err != nil {
 				return fmt.Errorf("failed to stat cached object for %s: %w", f.Oid, err)
 			}
-			if _, seen := seenMissing[f.Oid]; seen {
+			if placeholder, seen := seenMissing[f.Oid]; seen {
+				if placeholder != f.Placeholder {
+					return fmt.Errorf("conflicting placeholder and content pointer identities")
+				}
 				continue
 			}
-			seenMissing[f.Oid] = struct{}{}
+			seenMissing[f.Oid] = f.Placeholder
 			missingOIDs = append(missingOIDs, f.Oid)
 		}
 
@@ -219,61 +221,55 @@ var Cmd = &cobra.Command{
 		unverifiedDownloads := make(map[string]bool)
 		if len(missingOIDs) > 0 {
 			prefetchedAccess := make(map[string]internaltransfer.ResolvedAccess, len(prefetched))
-			if len(missingOIDs) == 1 && anvil == nil {
-				oid := missingOIDs[0]
-				progress.OnStage("Resolving DRS record and download access")
-				var access internaltransfer.ResolvedAccess
-				var obj *drsapi.DrsObject
-				if lfs.IsDRSURI(oid) {
-					access, obj, err = internaltransfer.ResolvedAccessURLForDRSURI(ctx, drsCtx, normalizeDRSPointerOID(oid))
-				} else {
-					access, obj, err = internaltransfer.ResolvedAccessURLForHashScope(ctx, drsCtx, oid)
-				}
-				if err != nil {
-					return fmt.Errorf("resolve DRS record and download access for %s: %w", oid, err)
-				}
-				prefetched[oid] = *obj
-				prefetchedAccess[obj.Id] = access
-			} else {
-				checksumOIDs := make([]string, 0, len(missingOIDs))
-				for _, oid := range missingOIDs {
-					if lfs.IsDRSURI(oid) {
-						if anvil == nil {
-							obj, err := internaltransfer.GetObjectForDRSURI(ctx, drsCtx, normalizeDRSPointerOID(oid))
-							if err != nil {
-								return fmt.Errorf("look up DRS record %s: %w", oid, err)
-							}
-							prefetched[oid] = obj
+			progress.OnStage("Looking up DRS records")
+			var digests, placeholders []string
+			for _, oid := range missingOIDs {
+				switch {
+				case lfs.IsDRSURI(oid):
+					if anvil == nil {
+						obj, err := internaltransfer.GetObjectForDRSURI(ctx, drsCtx, normalizeDRSPointerOID(oid))
+						if err != nil {
+							return fmt.Errorf("look up DRS record %s: %w", oid, err)
 						}
-						continue
+						prefetched[oid] = obj
 					}
-					checksumOIDs = append(checksumOIDs, oid)
-				}
-				if len(checksumOIDs) > 0 {
-					if anvil != nil {
-						return fmt.Errorf("remote %q can only hydrate DRS URI pointers; selected file has a SHA-256 pointer", remote)
-					}
-					progress.OnStage("Looking up DRS records")
-					recsByOID, err := lookup.ObjectsByHashesForScope(ctx, drsCtx, checksumOIDs)
-					if err != nil {
-						return fmt.Errorf("look up DRS records by checksum: %w", err)
-					}
-					for _, oid := range checksumOIDs {
-						recs := recsByOID[oid]
-						if len(recs) == 0 {
-							return fmt.Errorf("no matching DRS record found for oid %s in the configured scope", oid)
-						}
-						prefetched[oid] = recs[0]
-					}
+				case seenMissing[oid]:
+					placeholders = append(placeholders, oid)
+				default:
+					digests = append(digests, oid)
 				}
 			}
-			if len(prefetched) > 0 && len(missingOIDs) > 1 {
+			if len(placeholders) > 0 {
+				records, err := lookup.ObjectsByHashesForScope(ctx, drsCtx, placeholders)
+				if err != nil {
+					return fmt.Errorf("resolve placeholder records: %w", err)
+				}
+				for _, oid := range placeholders {
+					if len(records[oid]) == 0 {
+						return fmt.Errorf("no matching DRS record found for placeholder %s", oid)
+					}
+					prefetched[oid] = records[oid][0]
+				}
+			}
+			content, err := lookup.ResolveContent(ctx, drsCtx, anvil, digests)
+			if err != nil {
+				return fmt.Errorf("resolve DRS record and download access: %w", err)
+			}
+			if anvil == nil {
+				for oid, match := range content {
+					prefetched[oid] = match.Object
+				}
 				progress.OnStage("Requesting download access")
 				objects := make([]drsapi.DrsObject, 0, len(prefetched))
 				for _, obj := range prefetched {
 					objects = append(objects, obj)
 				}
-				prefetchedAccess, err = internaltransfer.BulkResolvedAccessURLsForObjects(ctx, drsCtx, objects)
+				if len(objects) == 1 {
+					obj := objects[0]
+					prefetchedAccess[obj.Id], err = internaltransfer.PlanResolvedAccess(ctx, drsCtx, obj)
+				} else {
+					prefetchedAccess, err = internaltransfer.BulkResolvedAccessURLsForObjects(ctx, drsCtx, objects)
+				}
 				if err != nil {
 					return fmt.Errorf("resolve download access: %w", err)
 				}
@@ -338,27 +334,26 @@ var Cmd = &cobra.Command{
 					}
 					objCopy := obj
 					if err := internaltransfer.DownloadResolvedToCachePathWithAccess(downloadCtx, drsCtx, f.Oid, dstPath, &objCopy, access, objectsRoot, worktreeRoot); err != nil {
-						debugCtx := buildPullDownloadDebugContext(ctx, drsCtx, f.Oid)
-						return fmt.Errorf("failed to download oid %s to %s: %w\npull-debug: %s", f.Oid, dstPath, err, debugCtx)
+						return fmt.Errorf("failed to download oid %s to %s: %w", f.Oid, dstPath, err)
 					}
 					if !f.Placeholder && !lfs.IsDRSURI(f.Oid) && expectedPointerSHA256(f) != "" {
 						unverifiedDownloads[f.Oid] = true
 						continue
 					}
-					if err := verifyPointerAtPathWithProgress(dstPath, f, func(n int64) { progress.OnVerificationProgress(f.Name, n) }); err != nil {
-						_ = os.Remove(dstPath)
-						return fmt.Errorf("downloaded invalid cached object for oid %s: %w", f.Oid, err)
+				} else {
+					if anvil == nil {
+						return fmt.Errorf("DRS record was not resolved for oid %s", f.Oid)
 					}
-					rememberVerifiedPath(dstPath, f)
-					downloadedOIDs[f.Oid] = true
-					continue
-				}
-				if anvil == nil || !lfs.IsDRSURI(f.Oid) {
-					return fmt.Errorf("DRS record was not resolved for oid %s", f.Oid)
-				}
-				if err := resolver.DownloadToCache(downloadCtx, anvil, normalizeDRSPointerOID(f.Oid), dstPath); err != nil {
-					debugCtx := buildPullDownloadDebugContext(ctx, drsCtx, f.Oid)
-					return fmt.Errorf("failed to download DRS URI %s to %s: %w\npull-debug: %s", f.Oid, dstPath, err, debugCtx)
+					if lfs.IsDRSURI(f.Oid) {
+						err = resolver.DownloadToCache(downloadCtx, anvil, normalizeDRSPointerOID(f.Oid), dstPath)
+					} else if match, ok := content[f.Oid]; ok && match.Terra != nil {
+						err = resolver.DownloadVerifiedToCache(downloadCtx, anvil, match.Terra, dstPath)
+					} else {
+						return fmt.Errorf("no verified DRS record for %s", f.Name)
+					}
+					if err != nil {
+						return fmt.Errorf("failed to download DRS object to %s: %w", dstPath, err)
+					}
 				}
 				if err := verifyPointerAtPathWithProgress(dstPath, f, func(n int64) { progress.OnVerificationProgress(f.Name, n) }); err != nil {
 					_ = os.Remove(dstPath)
@@ -1177,47 +1172,6 @@ func commandEnvWithOverrides(env []string, overrides map[string]string) []string
 		}
 	}
 	return result
-}
-
-func buildPullDownloadDebugContext(ctx context.Context, drsCtx *remoteruntime.GitContext, oid string) string {
-	if drsCtx == nil {
-		return fmt.Sprintf("oid=%s resolver=unavailable", oid)
-	}
-	if drsCtx.Client == nil {
-		return fmt.Sprintf("oid=%s resolver=%s", oid, drsCtx.RemoteType)
-	}
-	recs, err := lookup.ObjectsByHashForScope(ctx, drsCtx, oid)
-	if err != nil {
-		return fmt.Sprintf("oid=%s query_error=%v", oid, err)
-	}
-	if len(recs) == 0 {
-		return fmt.Sprintf("oid=%s records=0", oid)
-	}
-
-	match := &recs[0]
-
-	methods := make([]string, 0)
-	if match.AccessMethods != nil {
-		methods = make([]string, 0, len(*match.AccessMethods))
-		for _, am := range *match.AccessMethods {
-			scheme := ""
-			rawURL := ""
-			if am.AccessUrl != nil {
-				rawURL = strings.TrimSpace(am.AccessUrl.Url)
-			}
-			if rawURL != "" {
-				if parsed, parseErr := url.Parse(rawURL); parseErr == nil {
-					scheme = parsed.Scheme
-				}
-			}
-			accessID := ""
-			if am.AccessId != nil {
-				accessID = strings.TrimSpace(*am.AccessId)
-			}
-			methods = append(methods, fmt.Sprintf("{type=%s access_id=%s url_scheme=%s}", am.Type, accessID, scheme))
-		}
-	}
-	return fmt.Sprintf("oid=%s did=%s size=%d access_methods=%s", oid, strings.TrimSpace(match.Id), match.Size, strings.Join(methods, ", "))
 }
 
 func init() {

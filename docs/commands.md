@@ -463,6 +463,70 @@ git drs add-ref drs://example/object-id data/object.bin
 `.gitattributes`. Stage that file together with the pointer so local inventory
 commands such as `git drs ls-files` can discover the reference.
 
+### SHA-256 lookup tables
+
+```bash
+git drs lookup install [--remote <name>] <mapping.tsv>
+```
+
+Install or replace a private SHA-256 table for one configured remote. Omit
+`--remote` to use the default. Installation runs offline. Each row associates
+a file's content digest with its DRS URI. For example, this tab-separated
+table uses the digest of an empty file.
+
+```text
+sha256	drs_uri
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855	drs://archive.example.org/file-1
+```
+
+Use one row per line with unique `sha256` and `drs_uri` headers in either
+order. Extra columns are ignored. The client accepts 64 hex digits in either
+case, surrounding whitespace and an optional `sha256:` prefix. Use the
+configured DRS hostname and percent-encode special characters in the ID.
+For compact URIs such as `drs://drs.anv0:v2_example`, first confirm the
+prefix with the provider and set it locally for that remote.
+
+```bash
+git config --local drs.remote.archive.drs-prefix drs.anv0
+git drs lookup install --remote archive /private/path/mapping.tsv
+```
+
+The limits are 64 MiB per file, lines shorter than 64 KiB and 500,000 data
+rows. Identical pairs collapse. Conflicting digests for one ID reject the
+entire import. Multiple IDs for one digest require an explicit ID at lookup.
+Replacement removes omitted entries. A failed import leaves the previous
+snapshot intact. Keep the source TSV outside the working tree. Linked
+worktrees share the snapshot under Git's common `drs/lookup` directory.
+Install separately in each clone and reinstall after a remote or scope change.
+
+#### Prepare a Terra inventory with custom headers
+
+The Python scripts in `tests/terra-sha256-table/` convert Terra exports to
+the `sha256` and `drs_uri` columns required by `git drs lookup install`.
+Run this example from the source repository root with a new project path.
+Pass the export twice when it contains precomputed SHA-256 values.
+
+```bash
+python3 -B tests/terra-sha256-table/setup.py "$project" \
+  --inventory export.tsv --checksums export.tsv
+```
+
+| Inventory value | Recognized headers | Setup override |
+| --- | --- | --- |
+| DRS URI | `file_ref`, `drs_uri`, `object_uri`, or `uri` as a fallback | `--uri-column` |
+| Relative path | `path`, `file_path` | `--path-column` |
+| Size in bytes | `size_in_bytes`, `size` | `--size-column` |
+| Base64 MD5 | `md5_hash`, `md5` | `--md5-column` |
+
+Automatic matching ignores case and surrounding whitespace. If multiple
+headers match, select the exact source header with the override. A dedicated
+DRS header takes precedence over `uri`, which may contain a GCS URL.
+
+For `--checksums`, both `setup.py` and `install_table.py` recognize the same
+URI headers and `sha256`, `sha-256` or `sha256_hash`. Use
+`--checksum-uri-column` and `--sha256-column` to select custom headers in
+that input. The scripts match rows by DRS URI.
+
 ### `git drs query <drs-id>`
 
 Query a DRS object by ID or checksum.
@@ -471,6 +535,33 @@ Query a DRS object by ID or checksum.
 git drs query drs://example/object-id
 git drs query --checksum <sha256>
 ```
+
+Use `--remote <name>` to select a remote and `--pretty` for indented JSON.
+When the server supplies a matching SHA-256, the query prints one verified
+record. If the server omits SHA-256, the query exits successfully with a
+warning on stderr and no JSON on stdout. Multiple visible IDs produce
+an ambiguity error. Direct ID queries and URI pointers bypass digest discovery.
+
+**Upgrading Syfon remotes.** If the service does not advertise lookup and
+you know it supports `/index/bulk/hashes`, declare that protocol in each
+clone. Substitute your remote name for `production`.
+
+```bash
+git config --local drs.remote.production.sha256-lookup syfon-bulk-hashes
+```
+
+For an ID-only service, set the value to `unsupported`. Leave it unset if
+unsure. The client checks `/ga4gh/drs/v1/service-info` first. It recognizes
+the optional provider convention `drs.sha256Lookup` with
+`{"version":1,"protocol":"syfon-bulk-hashes"}` or protocol `unsupported`.
+This is a git-drs convention outside DRS 1.5.0.
+
+With confirmed support the server result is final, including an empty result.
+With an explicit negative the client uses the installed table. Missing,
+unknown or conflicting declarations allow a matching table with a warning on
+stderr. Request failures stop the operation. In all cases the client checks
+the selected object through the authorized metadata path before using it.
+See [lookup troubleshooting](troubleshooting.md#sha-256-lookup).
 
 ## Delete and Copy Workflows
 

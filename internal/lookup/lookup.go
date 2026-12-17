@@ -88,6 +88,10 @@ func ObjectsByHash(ctx context.Context, drsCtx *remoteruntime.GitContext, checks
 }
 
 func ObjectsByHashes(ctx context.Context, drsCtx *remoteruntime.GitContext, checksums []string) (map[string][]drsapi.DrsObject, error) {
+	return objectsByHashes(ctx, drsCtx, checksums, true)
+}
+
+func objectsByHashes(ctx context.Context, drsCtx *remoteruntime.GitContext, checksums []string, placeholders bool) (map[string][]drsapi.DrsObject, error) {
 	if drsCtx == nil || drsCtx.Client == nil {
 		return nil, fmt.Errorf("DRS client unavailable")
 	}
@@ -120,7 +124,7 @@ func ObjectsByHashes(ctx context.Context, drsCtx *remoteruntime.GitContext, chec
 	// values under the non-SHA-shaped placeholder checksum key.
 	placeholderQueries := make(map[string]string)
 	for _, normalized := range queryChecksums {
-		if len(resp.JSON200.Results[normalized]) != 0 {
+		if !placeholders || len(resp.JSON200.Results[normalized]) != 0 {
 			continue
 		}
 		if query := drsobject.PlaceholderChecksumValue(normalized); query != "" {

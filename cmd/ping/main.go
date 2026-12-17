@@ -5,15 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/calypr/git-drs/internal/bucketselection"
 	"github.com/calypr/git-drs/internal/config"
 	"github.com/calypr/git-drs/internal/drslog"
+	"github.com/calypr/git-drs/internal/lookup"
 	"github.com/calypr/git-drs/internal/remoteruntime"
 	syfoncommon "github.com/calypr/syfon/client/access"
 	syservices "github.com/calypr/syfon/client/services"
@@ -242,48 +241,7 @@ func checkScopeAccess(ctx context.Context, gc *remoteruntime.GitContext) (scopeA
 }
 
 func pingDRSServiceInfo(ctx context.Context, endpoint string) (string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	serviceInfoURL, err := drsServiceInfoURL(endpoint)
-	if err != nil {
-		return "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, serviceInfoURL, nil)
-	if err != nil {
-		return "", err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	serviceInfo, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return "", fmt.Errorf("DRS service-info returned %s", resp.Status)
-	}
-	if readErr != nil {
-		return "", readErr
-	}
-	return strings.TrimSpace(string(serviceInfo)), nil
-}
-
-func drsServiceInfoURL(endpoint string) (string, error) {
-	endpoint = strings.TrimSpace(endpoint)
-	if endpoint == "" {
-		return "", fmt.Errorf("DRS endpoint is empty")
-	}
-	parsed, err := url.Parse(endpoint)
-	if err != nil {
-		return "", err
-	}
-	if parsed.Scheme == "" || parsed.Host == "" {
-		return "", fmt.Errorf("DRS endpoint must be an absolute URL: %q", endpoint)
-	}
-	parsed.Path = strings.TrimRight(parsed.Path, "/") + "/ga4gh/drs/v1/service-info"
-	parsed.RawQuery = ""
-	parsed.Fragment = ""
-	return parsed.String(), nil
+	return lookup.ServiceInfo(ctx, http.DefaultClient, endpoint)
 }
 
 func visibleBucketForScope(ctx context.Context, gc *remoteruntime.GitContext, organization, project string) (string, error) {

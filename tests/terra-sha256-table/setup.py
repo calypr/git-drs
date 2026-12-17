@@ -13,20 +13,20 @@ import subprocess
 from install_table import install, rows, sources
 
 
-def inventory(filename, limit):
+def inventory(filename, limit, columns=None):
     selected = []
     paths = set()
-    required = {"file_ref", "path", "size_in_bytes", "md5_hash"}
-    for n, row in enumerate(islice(rows(filename, required), limit), 2):
-        uri, path = row["file_ref"], row["path"]
+    required = ("drs_uri", "path", "size", "md5_hash")
+    for n, row in enumerate(islice(rows(filename, required, columns), limit), 2):
+        uri, path = row["drs_uri"], row["path"]
         if not re.fullmatch(r"drs://drs\.anv0:[A-Za-z0-9_-][A-Za-z0-9_.-]*", uri):
-            raise ValueError(f"invalid AnVIL file_ref on row {n}")
+            raise ValueError(f"invalid AnVIL DRS URI on row {n}")
         if any(not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", p) for p in path.split("/")):
             raise ValueError(f"unsafe inventory path on row {n}")
         if path.casefold() in paths:
             raise ValueError(f"duplicate inventory path on row {n}")
         paths.add(path.casefold())
-        size = row["size_in_bytes"]
+        size = row["size"]
         if not size.isdecimal() or int(size) > 2**63 - 1:
             raise ValueError(f"invalid size on row {n}")
         if len(base64.b64decode(row["md5_hash"], validate=True)) != 16:
@@ -38,7 +38,9 @@ def inventory(filename, limit):
 
 
 def setup(args):
-    entries = inventory(args.inventory, args.limit)
+    columns = {"drs_uri": args.uri_column, "path": args.path_column,
+               "size": args.size_column, "md5_hash": args.md5_column}
+    entries = inventory(args.inventory, args.limit, columns)
     project = args.project
     project.mkdir(mode=0o700)
 
@@ -73,7 +75,8 @@ def setup(args):
     if args.pull:
         git("drs", "pull", "anvil")
     if args.pull or args.payloads or args.checksums:
-        install(project, args.payloads, args.checksums)
+        install(project, args.payloads, args.checksums,
+                checksum_uri_column=args.checksum_uri_column, sha256_column=args.sha256_column)
     else:
         print("No SHA-256 in the inventory. No table installed. Run install_table.py with payloads or checksums.")
 
@@ -83,6 +86,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path, help="new directory, must not exist")
     parser.add_argument("--inventory", type=Path, default=Path(__file__).with_name("file_inventory.tsv"))
+    parser.add_argument("--uri-column", help="DRS URI header in the inventory")
+    parser.add_argument("--path-column", help="destination path header in the inventory")
+    parser.add_argument("--size-column", help="byte count header in the inventory")
+    parser.add_argument("--md5-column", help="base64 MD5 header in the inventory")
     parser.add_argument("--limit", type=int, help="select the first N inventory rows")
     sources(parser).add_argument("--pull", action="store_true", help="download selected files from Terra and hash them")
     args = parser.parse_args()

@@ -12,21 +12,53 @@ import subprocess
 import tempfile
 
 
-def rows(filename, required):
+ALIASES = {
+    "drs_uri": ("file_ref", "drs_uri", "object_uri"),
+    "path": ("path", "file_path"),
+    "size": ("size_in_bytes", "size"),
+    "md5_hash": ("md5_hash", "md5"),
+    "sha256": ("sha256", "sha-256", "sha256_hash"),
+}
+
+
+def rows(filename, required, columns=None):
     with filename.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream, delimiter="\t", strict=True)
         names = reader.fieldnames or []
-        if len(set(names)) != len(names) or not required.issubset(names):
-            raise ValueError(f"expected unique columns including {', '.join(sorted(required))}")
+        headers = {name.strip().casefold(): name for name in names}
+        if len(headers) != len(names):
+            raise ValueError("duplicate TSV headers after trimming and ignoring case")
+        selected = {}
+        for role in required:
+            override = (columns or {}).get(role)
+            if override is not None:
+                if not override.strip() or override not in names:
+                    raise ValueError(f"unknown {role} column {override!r}")
+                name = override
+            else:
+                matches = [headers[key] for key in ALIASES[role] if key in headers]
+                # Terra exports use uri for GCS alongside a dedicated DRS file_ref.
+                if role == "drs_uri" and not matches and "uri" in headers:
+                    matches = [headers["uri"]]
+                if len(matches) != 1:
+                    reason = "ambiguous" if matches else "missing"
+                    flag = {"drs_uri": "uri", "md5_hash": "md5"}.get(role, role)
+                    if role == "drs_uri" and "sha256" in required:
+                        flag = "checksum-uri"
+                    raise ValueError(f"{reason} {role} column. Specify --{flag}-column")
+                name = matches[0]
+            if name in selected.values():
+                raise ValueError(f"column {name!r} selected for multiple roles")
+            selected[role] = name
         for row in reader:
             if None in row or None in row.values():
                 raise ValueError(f"wrong number of fields on line {reader.line_num}")
-            yield row
+            yield {role: row[name] for role, name in selected.items()}
 
 
-def read_checksums(filename):
+def read_checksums(filename, columns=None):
     result = {}
-    for n, row in enumerate(rows(filename, {"sha256", "drs_uri"}), 2):
+    for n, row in enumerate(rows(filename, ("drs_uri", "sha256"), columns), 2):
         digest = row["sha256"].strip().lower().removeprefix("sha256:")
         uri = row["drs_uri"]
         if not re.fullmatch("[0-9a-f]{64}", digest) or not uri:
@@ -53,10 +85,11 @@ def hash_payload(root, row, n):
     return sha.hexdigest()
 
 
-def install(project, payloads, checksums):
+def install(project, payloads, checksums, *, checksum_uri_column=None, sha256_column=None):
     private = project / ".git/drs"
     refs = rows(private / "terra.tsv", {"drs_uri", "path", "size", "md5_hash"})
-    known = read_checksums(checksums) if checksums else {}
+    columns = {"drs_uri": checksum_uri_column, "sha256": sha256_column}
+    known = read_checksums(checksums, columns) if checksums else {}
     root = (payloads or project).resolve()
     with tempfile.TemporaryDirectory(dir=private) as tmp:
         mapping = Path(tmp) / "sha256.tsv"
@@ -81,6 +114,8 @@ def sources(parser):
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--payloads", type=Path, help="local files under their inventory paths")
     group.add_argument("--checksums", type=Path, help="trusted TSV with drs_uri and sha256")
+    parser.add_argument("--checksum-uri-column", help="DRS URI header in --checksums")
+    parser.add_argument("--sha256-column", help="SHA-256 header in --checksums")
     return group
 
 
@@ -91,6 +126,7 @@ if __name__ == "__main__":
     sources(parser)
     args = parser.parse_args()
     try:
-        install(args.project, args.payloads, args.checksums)
+        install(args.project, args.payloads, args.checksums,
+                checksum_uri_column=args.checksum_uri_column, sha256_column=args.sha256_column)
     except (ValueError, OSError, csv.Error, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))

@@ -9,6 +9,8 @@ import sys
 import tempfile
 import unittest
 
+from setup import inventory
+
 HERE = Path(__file__).resolve().parent
 
 
@@ -39,6 +41,53 @@ class TerraSetup(unittest.TestCase):
     def setup_project(self, *args, fail=False):
         return self.command(sys.executable, "-B", HERE / "setup.py", self.project,
                             "--inventory", self.inventory, *args, fail=fail)
+
+    def test_inventory_aliases(self):
+        expected = inventory(self.inventory, None)
+        data = self.inventory.read_text().splitlines()[1]
+        for header in ("file_ref", "drs_uri", "uri", "object_uri"):
+            with self.subTest(header=header):
+                self.inventory.write_text(f" FILE_PATH \tMd5\t{header.upper()}\tSize\n{data}\n")
+                self.assertEqual(inventory(self.inventory, None), expected)
+
+    def test_terra_export_uses_file_ref_over_storage_uri(self):
+        entries = inventory(HERE / "file_inventory.tsv", None)
+        self.assertEqual(len(entries), 3210)
+        self.assertTrue(all(uri.startswith("drs://drs.anv0:") for uri, *_ in entries))
+
+    def test_custom_headers_and_separate_checksum_columns(self):
+        data = self.inventory.read_text().splitlines()[1]
+        self.inventory.write_text(f"destination\tmd5sum\tref\tbytes\tpath\n{data}\tignored\n")
+        sidecar = self.root / "custom.tsv"
+        sidecar.write_text(f"object\tdigest\n{self.uri}\t{self.digest}\n")
+        self.setup_project("--uri-column", "ref", "--path-column", "destination",
+                           "--size-column", "bytes", "--md5-column", "md5sum",
+                           "--checksums", sidecar, "--checksum-uri-column", "object",
+                           "--sha256-column", "digest")
+        self.assertTrue((self.project / "sub/file.bin").exists())
+        self.assertEqual(self.mapping.read_text(), f"sha256\tdrs_uri\n{self.digest}\t{self.uri}\n")
+        sidecar.write_text(f"URI\tSHA-256\n{self.uri}\t{self.digest}\n")
+        self.command(sys.executable, HERE / "install_table.py", self.project, "--checksums", sidecar)
+
+    def test_one_file_for_inventory_and_checksums(self):
+        data = self.inventory.read_text().splitlines()[1]
+        self.inventory.write_text(f"file_path\tmd5\turi\tsize\tsha256_hash\n{data}\t{self.digest}\n")
+        self.setup_project("--checksums", self.inventory)
+        self.assertEqual(self.mapping.read_text(), f"sha256\tdrs_uri\n{self.digest}\t{self.uri}\n")
+
+    def test_column_errors_and_override(self):
+        header, data = self.inventory.read_text().splitlines()
+        self.inventory.write_text(f"location\tmd5\turi\tsize\n{data}\n")
+        self.assertIn("--path-column", self.setup_project(fail=True))
+        self.inventory.write_text(f"{header}\t PATH \n{data}\tother\n")
+        self.assertIn("duplicate TSV", self.setup_project(fail=True))
+        self.inventory.write_text(f"{header}\tdrs_uri\n{data}\tdrs://drs.anv0:other\n")
+        self.assertIn("--uri-column", self.setup_project(fail=True))
+        self.assertIn("unknown", self.setup_project("--uri-column", "absent", fail=True))
+        self.assertIn("multiple roles", self.setup_project("--uri-column", "path", fail=True))
+        self.assertFalse(self.project.exists())
+        self.setup_project("--uri-column", "file_ref", "--payloads", self.root / "files")
+        self.assertIn(self.uri, self.mapping.read_text())
 
     def test_payload_and_failed_replacement(self):
         self.setup_project("--payloads", self.root / "files")

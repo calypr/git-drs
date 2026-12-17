@@ -91,7 +91,7 @@ coverage:
 	@mkdir -p coverage
 	@pkgs="$$(GOTOOLCHAIN=auto go list -f '{{if or (gt (len .TestGoFiles) 0) (gt (len .XTestGoFiles) 0)}}{{.ImportPath}}{{end}}' ./... | sed '/^$$/d')"; \
 	if [ -z "$$pkgs" ]; then echo "error: no test packages discovered for coverage" >&2; exit 1; fi; \
-	GOCOVERDIR= GOTOOLCHAIN=auto go test $$pkgs -coverprofile=coverage/combined.out -covermode=atomic
+	GOCOVERDIR= GOTOOLCHAIN=auto go test $$pkgs -coverpkg=./... -coverprofile=coverage/combined.out -covermode=atomic
 	@GOCOVERDIR= GOTOOLCHAIN=auto go tool cover -func=coverage/combined.out | tee coverage/summary.txt | tail -1
 	@echo "Coverage profile: coverage/combined.out"
 	@echo "Coverage summary: coverage/summary.txt"

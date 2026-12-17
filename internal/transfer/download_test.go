@@ -189,7 +189,11 @@ func TestDownloadToCachePathDispatchesDRSOIDToURIResolver(t *testing.T) {
 			var requestPath string
 			httpClient := &http.Client{Transport: downloadRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 				requestPath = r.URL.Path
-				return nil, io.EOF
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Body:       io.NopCloser(strings.NewReader("object not found")),
+					Request:    r,
+				}, nil
 			})}
 			raw, err := syclient.New("http://example.test", syclient.WithHTTPClient(httpClient))
 			if err != nil {
@@ -669,5 +673,31 @@ func TestDownloadResolvedToPathRefreshesSelectedAccessWithHeaders(t *testing.T) 
 	}
 	if retryHeader != "fresh" {
 		t.Fatalf("retry Authorization = %q, want refreshed header", retryHeader)
+	}
+}
+
+func TestSyfonDRSURIUsesObjectID(t *testing.T) {
+	t.Setenv("GOOGLE_PROJECT", "billing-project")
+	var requestPath, billingProject string
+	httpClient := &http.Client{Transport: downloadRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requestPath = r.URL.Path
+		billingProject = r.Header.Get("x-user-project")
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"id":"object-1"}`)),
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Request:    r,
+		}, nil
+	})}
+	client, err := syclient.New("http://example.test", syclient.WithHTTPClient(httpClient))
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj, err := GetObjectForDRSURI(context.Background(), &remoteruntime.GitContext{Client: client, Endpoint: "http://example.test"}, "drs://example.test/object-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if obj.Id != "object-1" || requestPath != "/ga4gh/drs/v1/objects/object-1" || billingProject != "billing-project" {
+		t.Fatalf("object ID = %q, request path = %q, billing project = %q", obj.Id, requestPath, billingProject)
 	}
 }

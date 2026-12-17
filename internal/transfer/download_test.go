@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,14 +18,77 @@ import (
 	"testing"
 	"time"
 
+	"github.com/calypr/git-drs/internal/lookup"
 	"github.com/calypr/git-drs/internal/remoteruntime"
+	"github.com/calypr/git-drs/internal/resolver"
+	"github.com/calypr/git-drs/internal/testutils"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
 	syclient "github.com/calypr/syfon/client"
 	sycommon "github.com/calypr/syfon/client/common"
 	sytransfer "github.com/calypr/syfon/client/transfer"
 	sydownload "github.com/calypr/syfon/client/transfer/download"
+	"github.com/stretchr/testify/require"
 )
+
+func TestTerraPointerRouting(t *testing.T) {
+	testutils.SetupTestGitRepo(t)
+	const data = "terra fixture"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(data)))
+	var discoveries, objects, downloads atomic.Int32
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ga4gh/drs/v1/service-info":
+			discoveries.Add(1)
+			fmt.Fprint(w, `{"drs":{"sha256Lookup":{"version":1,"protocol":"syfon-bulk-hashes"}}}`)
+		case "/file":
+			downloads.Add(1)
+			fmt.Fprint(w, data)
+		default:
+			t.Errorf("unexpected service request %s", r.URL)
+		}
+	}))
+	defer service.Close()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ga4gh/drs/v1/objects/A":
+			objects.Add(1)
+			fmt.Fprintf(w, `{"id":"A","size":%d,"checksums":[{"type":"sha256","checksum":%q}],"access_methods":[{"type":"https","access_url":{"url":"%s"}}]}`, len(data), digest, service.URL+"/file")
+		case "/ga4gh/drs/v1/objects/bundle":
+			fmt.Fprint(w, `{"id":"bundle","contents":[]}`)
+		case "/ga4gh/drs/v1/objects/stale":
+			w.WriteHeader(404)
+		default:
+			t.Errorf("unexpected metadata request %s", r.URL)
+		}
+	}))
+	defer server.Close()
+	terra, err := resolver.NewAnVILWithClient(server.URL, server.Client())
+	require.NoError(t, err)
+	g := &remoteruntime.GitContext{RemoteName: "anvil", Endpoint: service.URL, DRSPrefix: "drs.anv0"}
+	source := filepath.Join(t.TempDir(), "table.tsv")
+	table := "sha256\tdrs_uri\n" + digest + "\tdrs://drs.anv0:A\n" + strings.Repeat("a", 64) + "\tdrs://drs.anv0:bundle\n" + strings.Repeat("b", 64) + "\tdrs://drs.anv0:stale\n"
+	require.NoError(t, os.WriteFile(source, []byte(table), 0600))
+	require.NoError(t, lookup.Install(t.Context(), lookup.Scope{Remote: g.RemoteName, Endpoint: g.Endpoint, Prefix: g.DRSPrefix}, source))
+	dest := filepath.Join(t.TempDir(), "cache")
+	require.ErrorContains(t, DownloadPointer(t.Context(), g, terra, digest, dest, true), "placeholder")
+	require.Zero(t, discoveries.Load())
+	for key, want := range map[string]string{"a": "blob", "b": "stale", "c": "no mapping"} {
+		require.ErrorContains(t, DownloadPointer(t.Context(), g, terra, strings.Repeat(key, 64), dest, false), want)
+		require.NoFileExists(t, dest)
+	}
+	require.Zero(t, downloads.Load())
+	for _, oid := range []string{"//drs.anv0:A", digest} {
+		dest := filepath.Join(t.TempDir(), "cache")
+		require.NoError(t, DownloadPointer(t.Context(), g, terra, oid, dest, false))
+		got, err := os.ReadFile(dest)
+		require.NoError(t, err)
+		require.Equal(t, data, string(got))
+	}
+	require.EqualValues(t, 4, discoveries.Load())
+	require.EqualValues(t, 2, objects.Load())
+	require.EqualValues(t, 2, downloads.Load())
+}
 
 type downloadRoundTripFunc func(*http.Request) (*http.Response, error)
 

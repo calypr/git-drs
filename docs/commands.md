@@ -465,6 +465,34 @@ snapshot intact. Keep the source TSV outside the working tree. Linked
 worktrees share the snapshot under Git's common `drs/lookup` directory.
 Install separately in each clone and reinstall after a remote or scope change.
 
+#### Prepare a Terra inventory with custom headers
+
+The Python scripts in `tests/terra-sha256-table/` convert Terra exports to
+the `sha256` and `drs_uri` columns required by `git drs lookup install`.
+Run this example from the source repository root with a new project path.
+Pass the export twice when it contains precomputed SHA-256 values.
+
+```bash
+python3 -B tests/terra-sha256-table/setup.py "$project" \
+  --inventory export.tsv --checksums export.tsv
+```
+
+| Inventory value | Recognized headers | Setup override |
+| --- | --- | --- |
+| DRS URI | `file_ref`, `drs_uri`, `object_uri`, or `uri` as a fallback | `--uri-column` |
+| Relative path | `path`, `file_path` | `--path-column` |
+| Size in bytes | `size_in_bytes`, `size` | `--size-column` |
+| Base64 MD5 | `md5_hash`, `md5` | `--md5-column` |
+
+Automatic matching ignores case and surrounding whitespace. If multiple
+headers match, select the exact source header with the override. A dedicated
+DRS header takes precedence over `uri`, which may contain a GCS URL.
+
+For `--checksums`, both `setup.py` and `install_table.py` recognize the same
+URI headers and `sha256`, `sha-256` or `sha256_hash`. Use
+`--checksum-uri-column` and `--sha256-column` to select custom headers in
+that input. The scripts match rows by DRS URI.
+
 ### `git drs query <drs-id>`
 
 Query a DRS object by ID or checksum.
@@ -475,7 +503,9 @@ git drs query --checksum <sha256>
 ```
 
 Use `--remote <name>` to select a remote and `--pretty` for indented JSON.
-A checksum query prints one verified record. Multiple visible IDs now produce
+When the server supplies a matching SHA-256, the query prints one verified
+record. If the server omits SHA-256, the query exits successfully with a
+warning on stderr and no JSON on stdout. Multiple visible IDs produce
 an ambiguity error. Direct ID queries and URI pointers bypass digest discovery.
 
 **Upgrading Syfon remotes.** If the service does not advertise lookup and

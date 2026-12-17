@@ -8,7 +8,7 @@ If you use Terra, you may already have a table of files in your workspace.
 you need it.** This walkthrough reads a local TSV export. It leaves the
 Terra workspace and its files unchanged.
 
-Each row's `file_ref` is a Data Repository Service (DRS) URI such as
+In the included inventory, each row's `file_ref` is a Data Repository Service (DRS) URI such as
 `drs://drs.anv0:v2_…`. Setup writes a small text file called a **pointer**
 at the row's `path`. Git tracks the pointer. When you run `git drs pull`,
 git-drs asks Terra DRS Hub for access using your Google identity and puts
@@ -45,6 +45,30 @@ Use a persistent private location for `project` if you want to keep it. The
 project directory must be new. Choose one setup command below. Each accepts
 `--limit N` for the first N data rows or `--inventory FILE` for another export.
 
+## Select inventory columns
+
+`setup.py` recognizes these headers in any order, ignoring case and surrounding
+whitespace. Use an override with the exact source header to select a different
+column or resolve multiple matches.
+
+| Required value | Accepted headers | Override |
+| --- | --- | --- |
+| AnVIL DRS URI | `file_ref`, `drs_uri`, `object_uri`, fallback `uri` | `--uri-column` |
+| Relative destination | `path`, `file_path` | `--path-column` |
+| Size in bytes | `size_in_bytes`, `size` | `--size-column` |
+| Base64 MD5 | `md5_hash`, `md5` | `--md5-column` |
+
+The sample export contains both `file_ref` and a GCS `uri`. The scripts
+consider `uri` automatically only when no dedicated DRS header exists.
+The selected inventory column must contain `drs://drs.anv0:` references.
+For example, to use a custom inventory with four different headers, run
+
+```bash
+python3 -B setup.py "$project" --inventory export.tsv \
+  --uri-column reference --path-column destination \
+  --size-column bytes --md5-column md5sum
+```
+
 ## Try one file from Terra
 
 You need authorized AnVIL access and [Google Application Default Credentials](../../docs/anvil.md).
@@ -75,8 +99,12 @@ against the inventory, and computes SHA-256 over the original bytes.
 python3 -B setup.py "$project" --payloads /private/terra-files
 ```
 
-**With known hashes**, supply a trusted tab-separated file with headers
-`drs_uri` and `sha256`. The script joins by the exact `file_ref` URI, ignores
+**With known hashes**, supply a trusted tab-separated file with a DRS URI
+column and `sha256`, `sha-256` or `sha256_hash`. The same URI aliases apply.
+Both scripts accept `--checksum-uri-column` and `--sha256-column` to override
+the headers in `--checksums` independently of the inventory. You can pass
+the same file to `--inventory` and `--checksums` if it contains both sets
+of columns. The script joins by the exact DRS URI, ignores
 unselected references and requires a digest for every selected row. It accepts
 64 hex digits with an optional `sha256:` prefix. This mode trusts the supplied
 hashes without reading payloads.
@@ -85,7 +113,16 @@ hashes without reading payloads.
 python3 -B setup.py "$project" --checksums /private/checksums.tsv
 ```
 
-Both commands install the table offline. Once installation succeeds,
+If one export contains the inventory and precomputed hashes, pass that file
+to both options. For example, if the URI header is `reference` and the
+SHA-256 header is `digest`, select the URI for both inputs.
+
+```bash
+python3 -B setup.py "$project" --inventory export.tsv --checksums export.tsv \
+  --uri-column reference --checksum-uri-column reference --sha256-column digest
+```
+
+These commands install the table offline. Once installation succeeds,
 [test the lookup](#test-that-git-drs-uses-the-local-table).
 
 ## Inspect or resume
@@ -171,8 +208,8 @@ because the pointers already contain DRS URIs and files may be cached.
 
 **3. Optionally verify the object with Terra.** This is a separate check.
 Even if you calculated SHA-256 from the downloaded file, Terra may supply
-only other checksums. In that case the CLI finds the URI but exits with
-an error because it cannot independently verify the digest.
+only other checksums. In that case the CLI finds the URI, prints a warning
+on stderr and exits successfully with no JSON on stdout.
 
 ```bash
 IFS=$'\t' read -r digest uri < <(sed -n '2p' "$project/.git/drs/sha256.tsv")

@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/calypr/git-drs/internal/drsobject"
 	"github.com/calypr/git-drs/internal/remoteruntime"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
@@ -295,7 +296,12 @@ func TestLocalLookupErrors(t *testing.T) {
 	check(sumA, "ambiguous")
 	check(sumB, "no mapping")
 	require.Zero(t, requests.Load())
-	for id, want := range map[string]string{"stale": "stale", "denied": "403", "bundle": "blob", "different": "identifier", "wrong": "mismatch", "conflict": "conflicting", "missing": "verifiable", "outside": "scope"} {
+	install(row + "missing\n")
+	result, err := ResolveContent(t.Context(), g, nil, []string{sumA})
+	require.Empty(t, result)
+	require.ErrorIs(t, err, drsobject.ErrNoSHA256)
+	require.NotContains(t, err.Error(), "sensitive")
+	for id, want := range map[string]string{"stale": "stale", "denied": "403", "bundle": "blob", "different": "identifier", "wrong": "mismatch", "conflict": "conflicting", "outside": "scope"} {
 		install(row + id + "\n")
 		check(sumA, want)
 	}

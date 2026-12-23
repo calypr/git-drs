@@ -68,7 +68,11 @@ func printBrowseListings(cmd *cobra.Command, listings []browseListing) error {
 			wroteEntries = true
 		}
 		for _, entry := range listing.entries {
-			if _, err := fmt.Fprintln(cmd.OutOrStdout(), entry); err != nil {
+			if entry.status == "" {
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", entry.name); err != nil {
+					return err
+				}
+			} else if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", entry.status, entry.name); err != nil {
 				return err
 			}
 			wroteEntries = true

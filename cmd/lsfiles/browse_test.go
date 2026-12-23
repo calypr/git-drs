@@ -4,7 +4,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/calypr/git-drs/pkg/lfs"
 )
 
 func TestCollectBrowseListingsDefaultShowsVisibleFilesAndDirectories(t *testing.T) {
@@ -24,7 +27,7 @@ func TestCollectBrowseListingsDefaultShowsVisibleFilesAndDirectories(t *testing.
 	if len(listings) != 1 {
 		t.Fatalf("got %d listings, want 1", len(listings))
 	}
-	if got, want := listings[0].entries, []string{"subdir", "visible.txt"}; !slices.Equal(got, want) {
+	if got, want := browseEntryNames(listings[0].entries), []string{"subdir", "visible.txt"}; !slices.Equal(got, want) {
 		t.Fatalf("visible entries = %v, want %v", got, want)
 	}
 }
@@ -46,10 +49,10 @@ func TestCollectBrowseListingsPathOperands(t *testing.T) {
 	if len(listings) != 2 {
 		t.Fatalf("got %d listings, want 2", len(listings))
 	}
-	if got, want := listings[0].entries, []string{"inside.txt"}; !slices.Equal(got, want) {
+	if got, want := browseEntryNames(listings[0].entries), []string{"inside.txt"}; !slices.Equal(got, want) {
 		t.Fatalf("directory operand entries = %v, want %v", got, want)
 	}
-	if got, want := listings[1].entries, []string{file}; !slices.Equal(got, want) {
+	if got, want := browseEntryNames(listings[1].entries), []string{file}; !slices.Equal(got, want) {
 		t.Fatalf("file operand entry = %v, want %v", got, want)
 	}
 }
@@ -64,9 +67,49 @@ func TestCollectBrowseListingsExplicitBrokenSymlink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := listings[0].entries, []string{path}; !slices.Equal(got, want) {
+	if got, want := browseEntryNames(listings[0].entries), []string{path}; !slices.Equal(got, want) {
 		t.Fatalf("broken symlink operand = %v, want %v", got, want)
 	}
+}
+
+func TestBrowseFileStatusOutsideGitRepo(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "plain.txt")
+	writeBrowseFile(t, file, "content")
+
+	if got := browseFileStatus(file); got != statusUntracked {
+		t.Fatalf("status = %q, want %q", got, statusUntracked)
+	}
+}
+
+func TestBrowseFileStatusPointerAndLocalized(t *testing.T) {
+	dir := t.TempDir()
+	pointer := filepath.Join(dir, "pointer.bin")
+	writeBrowseFile(t, pointer, "version https://git-lfs.github.com/spec/v1\noid sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nsize 12345\n")
+	localized := filepath.Join(dir, "localized.bin")
+	writeBrowseFile(t, localized, "full object content")
+	large := filepath.Join(dir, "large.bin")
+	writeBrowseFile(t, large, strings.Repeat("x", 128<<10))
+
+	isTrackedFile = func(string) (bool, error) { return true, nil }
+	t.Cleanup(func() { isTrackedFile = lfs.IsLFSTracked })
+
+	if got := browseFileStatus(pointer); got != statusPointer {
+		t.Fatalf("pointer status = %q, want %q", got, statusPointer)
+	}
+	for _, path := range []string{localized, large} {
+		if got := browseFileStatus(path); got != statusLocalized {
+			t.Fatalf("localized status for %s = %q, want %q", path, got, statusLocalized)
+		}
+	}
+}
+
+func browseEntryNames(entries []browseEntry) []string {
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.name)
+	}
+	return names
 }
 
 func withWorkingDirectory(t *testing.T, dir string) {

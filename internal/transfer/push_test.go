@@ -153,6 +153,7 @@ func TestClonedPlaceholderKeepsRemoteMetadata(t *testing.T) {
 		AccessMethods:    &methods,
 	}
 	session := &batchSyncSession{
+		ctx:            t.Context(),
 		rt:             &pushRuntime{Scope: pushScope{Organization: "example", Project: "tutorial", Bucket: "target"}},
 		filesByOID:     map[string]lfs.LfsFileInfo{oid: {Oid: oid, Name: "data/file.dat", Size: 10, Placeholder: true}},
 		oids:           []string{oid},

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,9 +15,11 @@ import (
 	"strings"
 	"testing"
 
+	localdrsobject "github.com/calypr/git-drs/internal/drsobject"
 	"github.com/calypr/git-drs/internal/lfs"
 	"github.com/calypr/git-drs/internal/remoteruntime"
 	drsapi "github.com/calypr/syfon/apigen/drs"
+	internalapi "github.com/calypr/syfon/apigen/internalapi"
 	syclient "github.com/calypr/syfon/client"
 	sycommon "github.com/calypr/syfon/client/common"
 	sytransfer "github.com/calypr/syfon/client/transfer"
@@ -181,6 +184,162 @@ func TestFailedPayloadUploadIsRetriedAfterMetadataRegistration(t *testing.T) {
 	}
 }
 
+func TestPushChecksRegisteredPayloadWithoutPendingMarker(t *testing.T) {
+	const payload = "locally available upload"
+	const did = "existing-record"
+	const target = "s3://bucket/project/"
+	oid := fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
+	for _, status := range []string{"not_found", "present", "forbidden", "wrong size", "wrong checksum", "external", "absent locally"} {
+		t.Run(status, func(t *testing.T) {
+			scope := pushScope{Organization: "org", Project: "project", Bucket: "bucket", StoragePref: "project"}
+			root := t.TempDir()
+			remoteObject, err := localdrsobject.BuildWithPrefix("file.dat", oid, int64(len(payload)), did, scope.Bucket, scope.Organization, scope.Project, scope.StoragePref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status == "external" {
+				(*remoteObject.AccessMethods)[0].AccessUrl.Url = "s3://external-bucket/file.dat"
+			}
+			probeCalls := 0
+			client, err := syclient.New("http://example.test", syclient.WithHTTPClient(&http.Client{
+				Transport: pushRetryRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+					var response any
+					switch req.URL.Path {
+					case "/index/bulk/sha256/missing":
+						response = map[string]any{"checked": 1, "missing_sha256": []string{}}
+					case "/index/bulk/hashes":
+						response = map[string]any{"results": map[string][]internalapi.InternalRecord{
+							oid: {localdrsobject.ConvertToInternalRecord(remoteObject, scope.Organization, scope.Project)},
+						}}
+					case "/data/inspect/bulk":
+						probeCalls++
+						var probes internalapi.InternalInspectObjectsBulkRequest
+						if err := json.NewDecoder(req.Body).Decode(&probes); err != nil {
+							return nil, err
+						}
+						if len(probes.Items) != 1 || probes.Items[0].Id != oid || probes.Items[0].ObjectUrl != target+oid || probes.Items[0].ExpectedSha256 != oid || probes.Items[0].ExpectedSizeBytes == nil || *probes.Items[0].ExpectedSizeBytes != int64(len(payload)) {
+							t.Fatalf("unexpected payload probes: %+v", probes)
+						}
+						item := internalapi.InternalInspectObjectBulkItem{Id: oid, Status: status}
+						switch status {
+						case "absent locally":
+							item.Status = "not_found"
+						case "present", "wrong size", "wrong checksum":
+							item.Status, item.Exists = "present", true
+							sizeMatch := status != "wrong size"
+							item.SizeMatch = &sizeMatch
+							if status == "wrong checksum" {
+								sha256Match := false
+								item.Sha256Match = &sha256Match
+							}
+						}
+						response = internalapi.InternalInspectObjectBulkResponse{Items: []internalapi.InternalInspectObjectBulkItem{item}}
+					default:
+						return nil, fmt.Errorf("unexpected request: %s %s", req.Method, req.URL.Path)
+					}
+					body, err := json.Marshal(response)
+					if err != nil {
+						return nil, err
+					}
+					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(string(body))), Request: req}, nil
+				}),
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &batchSyncSession{
+				ctx: t.Context(),
+				rt: &pushRuntime{
+					API:            &remoteruntime.GitContext{Client: client, Endpoint: client.Address(), Organization: scope.Organization, ProjectId: scope.Project},
+					Scope:          scope,
+					ObjectsRoot:    filepath.Join(root, "lfs", "objects"),
+					DRSObjectsRoot: filepath.Join(root, "drs", "objects"),
+				},
+				oids:           []string{oid},
+				filesByOID:     map[string]lfs.LfsFileInfo{oid: {Name: filepath.Join(root, "pointer.dat"), Oid: oid, Size: int64(len(payload)), IsPointer: true}},
+				drsObjByOID:    make(map[string]*drsapi.DrsObject),
+				uploadRequired: make(map[string]bool),
+			}
+			if status != "absent locally" {
+				cache, err := lfs.ObjectPath(s.rt.ObjectsRoot, oid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Dir(cache), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(cache, []byte(payload), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.lookupMetadata(); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.ensureMetadataRegistered(); err != nil {
+				t.Fatal(err)
+			}
+			err = s.checkRegisteredPayloads()
+			if status == "forbidden" || status == "wrong size" || status == "wrong checksum" {
+				if err == nil {
+					t.Fatal("ambiguous or mismatching storage result was accepted")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			candidates, err := s.identifyUploadCandidates()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status == "not_found" {
+				if len(candidates) != 1 || candidates[0].obj.Id != did {
+					t.Fatalf("missing payload did not schedule the existing record: %+v", candidates)
+				}
+			} else if len(candidates) != 0 {
+				t.Fatalf("unexpected upload candidates: %+v", candidates)
+			}
+			if (probeCalls == 0) != (status == "external") || (s.skippedUnavailable == 1) != (status == "absent locally") {
+				t.Fatalf("probe calls = %d, unavailable payloads = %d", probeCalls, s.skippedUnavailable)
+			}
+		})
+	}
+}
+
+func TestUploadPlanStopsQueuedFilesAfterFirstFailure(t *testing.T) {
+	root := t.TempDir()
+	backend := &failFirstResolveUploadBackend{}
+	session := &batchSyncSession{
+		ctx: t.Context(),
+		rt: &pushRuntime{
+			Backend: backend, Logger: slog.Default(), DRSObjectsRoot: filepath.Join(root, "objects"),
+			Tuning: pushTuning{MultiPartThreshold: 1024, UploadConcurrency: 1},
+		},
+	}
+	var candidates []uploadCandidate
+	for _, payload := range []string{"first", "queued", "last"} {
+		oid := fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
+		src := filepath.Join(root, payload)
+		if err := os.WriteFile(src, []byte(payload), 0600); err != nil {
+			t.Fatal(err)
+		}
+		obj := &drsapi.DrsObject{Id: oid, Size: int64(len(payload)), Checksums: []drsapi.Checksum{{Type: "sha-256", Checksum: oid}}}
+		candidates = append(candidates, uploadCandidate{oid: oid, obj: obj, src: src, size: obj.Size, file: lfs.LfsFileInfo{Name: payload, Oid: oid}})
+	}
+	err := session.executeUploadPlan(candidates)
+	if err == nil || !strings.Contains(err.Error(), "upload first") || !strings.Contains(err.Error(), "simulated upload URL resolution failure") {
+		t.Fatalf("push error = %v, want the original failure for the first file", err)
+	}
+	if backend.resolveAttempts != 1 {
+		t.Fatalf("upload attempts = %d, want one", backend.resolveAttempts)
+	}
+	for _, c := range candidates[1:] {
+		if pending, err := hasPendingPushUpload(session.rt, c.oid); err != nil || pending {
+			t.Fatalf("queued file %s was started: pending=%v, err=%v", c.file.Name, pending, err)
+		}
+	}
+}
+
 type capturePushUploadBackend struct {
 	uploadMetadataBackend
 	resolveCalls int
@@ -237,7 +396,7 @@ func TestUploadFileForObjectRejectsCorruptCachedPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	source, canUpload, err := resolveUploadSourcePathAt(objectsRoot, oid, "data.bin", true)
+	source, canUpload, err := resolveUploadSourcePathAt(t.Context(), objectsRoot, oid, "data.bin", true)
 	if err != nil || !canUpload || source != cachePath {
 		t.Fatalf("push source = %q, canUpload=%v, err=%v; want corrupt cache path selected for validation", source, canUpload, err)
 	}

@@ -19,7 +19,7 @@ import (
 var (
 	transfers            = 1
 	upsert               bool
-	multiPartThreshold   = 5120
+	multiPartThreshold   = config.DefaultMultipartThresholdMiB
 	enableDataClientLogs bool
 )
 
@@ -193,7 +193,7 @@ func initGitConfig() error {
 func init() {
 	Cmd.Flags().IntVarP(&transfers, "transfers", "t", 1, "Number of concurrent transfers")
 	Cmd.Flags().BoolVarP(&upsert, "upsert", "u", false, "Enable upsert for DRS objects")
-	Cmd.Flags().IntVarP(&multiPartThreshold, "multipart-threshold", "m", 5120, "Multipart threshold in MB")
+	Cmd.Flags().IntVarP(&multiPartThreshold, "multipart-threshold", "m", config.DefaultMultipartThresholdMiB, "Multipart threshold in MiB")
 	Cmd.Flags().BoolVar(&enableDataClientLogs, "enable-data-client-logs", false, "Enable data-client internal logs")
 	Cmd.Flags().BoolVar(&noSkipSmudge, "no-skip-smudge", false, "Disable skipping smudge filter (force downloading file contents during checkout)")
 }

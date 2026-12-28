@@ -163,6 +163,20 @@ If the repo has never had a `git-drs` remote configured, run `git drs remote add
 
 ### Network timeout during push or download
 
+After an interrupted `git drs push`, retry from the checkout that contains
+the payloads. It keeps pending uploads and multipart checkpoints. A push
+also checks the S3 payload for registered objects at their managed storage
+keys so a retry from another checkout can recover when it has the bytes.
+
+New repositories use multipart uploads at 128 MiB. If your repository has
+an older threshold, update it before retrying a large upload over a slow
+connection:
+
+```bash
+git config --local drs.multipart-threshold 128
+git drs push
+```
+
 If you use SSH remotes, keepalives help:
 
 ```

@@ -281,16 +281,17 @@ func localClient(remoteName string, remote config.LocalRemote, logger *slog.Logg
 	drslog.DebugHTTPClient(client.HTTPClient())
 
 	return &GitContext{
-		Client:        client,
-		RemoteType:    config.LocalServerType,
-		Endpoint:      remote.BaseURL,
-		Organization:  remote.GetOrganization(),
-		ProjectId:     projectID,
-		BucketName:    bucketName,
-		StoragePrefix: storagePrefix,
-		Logger:        logger,
-		Credential:    cred,
-		Capabilities:  Capabilities{Resolve: true, Download: true, Upload: true, Register: true},
+		Client:             client,
+		RemoteType:         config.LocalServerType,
+		Endpoint:           remote.BaseURL,
+		Organization:       remote.GetOrganization(),
+		ProjectId:          projectID,
+		BucketName:         bucketName,
+		StoragePrefix:      storagePrefix,
+		MultiPartThreshold: gitrepo.GetGitConfigInt("drs.multipart-threshold", config.DefaultMultipartThresholdMiB) * 1024 * 1024,
+		Logger:             logger,
+		Credential:         cred,
+		Capabilities:       Capabilities{Resolve: true, Download: true, Upload: true, Register: true},
 	}, nil
 }
 
@@ -344,7 +345,7 @@ func newGitContext(profileConfig syconf.Credential, remote config.Gen3Remote, lo
 		Organization:       remote.GetOrganization(),
 		StoragePrefix:      scope.Prefix,
 		Upsert:             gitrepo.GetGitConfigBool("drs.upsert", false),
-		MultiPartThreshold: int64(gitrepo.GetGitConfigInt("drs.multipart-threshold", 5120)) * 1024 * 1024,
+		MultiPartThreshold: gitrepo.GetGitConfigInt("drs.multipart-threshold", config.DefaultMultipartThresholdMiB) * 1024 * 1024,
 		UploadConcurrency:  uploadConcurrency,
 		Logger:             logger,
 		Credential:         &profileConfig,

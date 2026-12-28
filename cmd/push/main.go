@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
 
 	"github.com/calypr/git-drs/internal/config"
@@ -39,7 +40,12 @@ var Cmd = &cobra.Command{
 	},
 	RunE: func(cmd *cobra.Command, args []string) (retErr error) {
 		myLogger := drslog.GetLogger()
-		ctx := context.Background()
+		ctx := cmd.Context()
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+		defer stop()
 		cfg, err := config.LoadConfig()
 		if err != nil {
 			myLogger.DebugContext(ctx, "load config failed", "error", err)
@@ -131,7 +137,7 @@ var Cmd = &cobra.Command{
 			return fmt.Errorf("git push failed for remote %q: %s", remote, msg)
 		}
 		if syncSummary.SkippedUnavailable > 0 {
-			fmt.Fprintf(os.Stdout, "DRS: %d historical object(s) had no local payload and were skipped\n", syncSummary.SkippedUnavailable)
+			fmt.Fprintf(os.Stdout, "DRS: %d object(s) had no local payload and were skipped\n", syncSummary.SkippedUnavailable)
 			fmt.Fprintln(os.Stdout, "DRS: synchronization acknowledgement was not advanced; skipped objects will be retried on the next push")
 		}
 		if err := pushSyncAcknowledgment(ctx, string(remote), state, syncSummary.SkippedUnavailable); err != nil {

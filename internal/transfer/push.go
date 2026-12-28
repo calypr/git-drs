@@ -10,12 +10,14 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/calypr/git-drs/internal/config"
 	localdrsobject "github.com/calypr/git-drs/internal/drsobject"
 	"github.com/calypr/git-drs/internal/lfs"
 	"github.com/calypr/git-drs/internal/lookup"
 	"github.com/calypr/git-drs/internal/remoteruntime"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
+	"github.com/calypr/syfon/client/apierror"
 	sycommon "github.com/calypr/syfon/client/common"
 	"github.com/calypr/syfon/client/hash"
 	"github.com/google/uuid"
@@ -56,6 +58,7 @@ type uploadCandidate struct {
 const metadataLookupBatchSize = 500
 const metadataExistenceBatchSize = 10000
 const metadataRegisterBatchSize = 250
+const payloadProbeBatchSize = 100
 
 func BatchSyncForPushWithSummary(cl *remoteruntime.GitContext, ctx context.Context, files map[string]lfs.LfsFileInfo, reporter UploadProgressReporter) (PushSyncSummary, error) {
 	session := &batchSyncSession{
@@ -85,6 +88,9 @@ func BatchSyncForPushWithSummary(cl *remoteruntime.GitContext, ctx context.Conte
 	}
 	session.debug("ensuring push metadata registered")
 	if err := session.ensureMetadataRegistered(); err != nil {
+		return PushSyncSummary{}, err
+	}
+	if err := session.checkRegisteredPayloads(); err != nil {
 		return PushSyncSummary{}, err
 	}
 
@@ -185,7 +191,7 @@ func (s *batchSyncSession) lookupMetadata() error {
 		if !s.presentInScope[oid] {
 			continue
 		}
-		if s.rt.Tuning.ForceUpload {
+		if s.rt.Tuning.ForceUpload || s.rt.Scope.Bucket != "" {
 			urlOIDs = append(urlOIDs, oid)
 			continue
 		}
@@ -201,6 +207,70 @@ func (s *batchSyncSession) lookupMetadata() error {
 		}
 		for _, oid := range batch {
 			s.existingByHash[oid] = objectsByHash[oid]
+		}
+	}
+	return nil
+}
+
+// Metadata registration precedes transfer, so a scoped DRS record may outlive
+// a failed push. Check the managed storage location before treating it as synced.
+func (s *batchSyncSession) checkRegisteredPayloads() error {
+	if s.rt.Tuning.ForceUpload || s.rt.Scope.Bucket == "" {
+		return nil
+	}
+	var probes []internalapi.InternalInspectObjectRequest
+	for _, oid := range s.oids {
+		file := s.filesByOID[oid]
+		if file.Placeholder || !s.presentInScope[oid] || s.uploadRequired[oid] {
+			continue
+		}
+		obj := s.drsObjByOID[oid]
+		target, scheme, err := localdrsobject.BuildAccessURL(s.rt.Scope.Bucket, s.rt.Scope.StoragePref, oid, "", "")
+		if err != nil {
+			return err
+		}
+		if scheme != "s3" || firstAccessURL(obj) != target {
+			continue
+		}
+		if obj.Id == "" {
+			return fmt.Errorf("missing scoped DRS record ID for oid %s", oid)
+		}
+		probes = append(probes, internalapi.InternalInspectObjectRequest{
+			Id: oid, ObjectUrl: target, ExpectedSizeBytes: &file.Size, ExpectedSha256: oid,
+		})
+	}
+	for start := 0; start < len(probes); start += payloadProbeBatchSize {
+		end := min(start+payloadProbeBatchSize, len(probes))
+		fmt.Fprintf(os.Stdout, "DRS: checking remote payloads %d-%d of %d\n", start+1, end, len(probes))
+		batch := probes[start:end]
+		resp, err := s.rt.API.Client.InternalAPI().InternalInspectObjectBulkWithResponse(s.ctx, internalapi.InternalInspectObjectsBulkRequest{Items: batch})
+		if err != nil {
+			return fmt.Errorf("check registered payloads: %w", err)
+		}
+		if resp.JSON200 == nil {
+			return fmt.Errorf("check registered payloads: %w", apierror.FromResponse(resp.HTTPResponse, resp.Body))
+		}
+		expected := make(map[string]bool, len(batch))
+		for _, probe := range batch {
+			expected[probe.Id] = true
+		}
+		for _, item := range resp.JSON200.Items {
+			if !expected[item.Id] {
+				return fmt.Errorf("unexpected payload inspection result for oid %q", item.Id)
+			}
+			delete(expected, item.Id)
+			switch {
+			case item.Status == "not_found" && !item.Exists:
+				s.uploadRequired[item.Id] = true
+			case item.Status == "present" && item.Exists && item.SizeMatch != nil && *item.SizeMatch &&
+				(item.Sha256Match == nil || *item.Sha256Match):
+				// Checksum metadata is optional on existing S3 objects.
+			default:
+				return fmt.Errorf("cannot verify registered payload %s: status=%s validation=%s %s", item.Id, item.Status, item.ValidationStatus, item.Error)
+			}
+		}
+		if len(expected) != 0 {
+			return fmt.Errorf("payload inspection omitted %d result(s)", len(expected))
 		}
 	}
 	return nil
@@ -255,6 +325,9 @@ func (s *batchSyncSession) ensureMetadataRegistered() error {
 	}
 
 	for idx, oid := range s.oids {
+		if err := s.ctx.Err(); err != nil {
+			return err
+		}
 		if idx > 0 && idx%500 == 0 {
 			s.debug("processing metadata object", "object", idx, "total", len(s.oids))
 		}
@@ -271,19 +344,22 @@ func (s *batchSyncSession) ensureMetadataRegistered() error {
 		recs := s.existingByHash[oid]
 		if s.presentInScope[oid] {
 			match, matchErr := lookup.FindMatchingRecord(recs, s.rt.Scope.Organization, s.rt.Scope.Project)
-			if s.rt.Tuning.ForceUpload && (matchErr != nil || match == nil) {
-				return fmt.Errorf("force upload requires the existing scoped record for oid %s", oid)
+			if matchErr != nil || match == nil {
+				if s.rt.Tuning.ForceUpload {
+					return fmt.Errorf("force upload requires the existing scoped record for oid %s", oid)
+				}
+				if s.rt.Scope.Bucket != "" {
+					return fmt.Errorf("cannot resolve the existing scoped record for oid %s", oid)
+				}
 			}
 			if matchErr == nil && match != nil {
 				s.drsObjByOID[oid] = match
-				localURL := firstAccessURL(obj)
 				if localObj, readErr := localdrsobject.ReadObject(s.rt.DRSObjectsRoot, oid); readErr == nil {
-					localURL = firstAccessURL(localObj)
-				}
-				if localURL != "" && localURL != firstAccessURL(match) {
-					obj.Id = match.Id
-					s.drsObjByOID[oid] = obj
-					registerMetadata(oid, obj)
+					if localURL := firstAccessURL(localObj); localURL != "" && localURL != firstAccessURL(match) {
+						obj.Id = match.Id
+						s.drsObjByOID[oid] = obj
+						registerMetadata(oid, obj)
+					}
 				}
 			}
 			s.uploadRequired[oid] = s.rt.Tuning.ForceUpload || pendingUpload
@@ -305,7 +381,10 @@ func (s *batchSyncSession) ensureMetadataRegistered() error {
 			// has the payload bytes. Do not create orphan metadata for historical
 			// pointers that the caller cannot upload.
 			file := s.filesByOID[oid]
-			_, hasPayload, payloadErr := resolveUploadSourcePathAt(s.rt.ObjectsRoot, oid, file.Name, file.IsPointer)
+			_, hasPayload, payloadErr := resolveUploadSourcePathAt(s.ctx, s.rt.ObjectsRoot, oid, file.Name, file.IsPointer)
+			if err := s.ctx.Err(); err != nil {
+				return err
+			}
 			if payloadErr != nil || !hasPayload {
 				s.skippedUnavailable++
 				s.debug("skipping pointer without local payload", "oid", oid)
@@ -644,7 +723,7 @@ func (s *batchSyncSession) identifyUploadCandidates() ([]uploadCandidate, error)
 		}
 
 		file := s.filesByOID[oid]
-		srcPath, canUpload, err := resolveUploadSourcePathAt(s.rt.ObjectsRoot, oid, file.Name, file.IsPointer)
+		srcPath, canUpload, err := resolveUploadSourcePathAt(s.ctx, s.rt.ObjectsRoot, oid, file.Name, file.IsPointer)
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve upload source for oid %s: %w", oid, err)
 		}
@@ -692,7 +771,7 @@ func localObjectHasResolvableAccessMethod(objectsRoot, oid string) bool {
 func (s *batchSyncSession) executeUploadPlan(candidates []uploadCandidate) error {
 	threshold := s.rt.Tuning.MultiPartThreshold
 	if threshold <= 0 {
-		threshold = 5 * 1024 * 1024 * 1024
+		threshold = config.DefaultMultipartThresholdMiB * 1024 * 1024
 	}
 	concurrency := s.rt.Tuning.UploadConcurrency
 	if concurrency <= 0 {
@@ -707,44 +786,56 @@ func (s *batchSyncSession) executeUploadPlan(candidates []uploadCandidate) error
 
 	if len(small) > 0 {
 		eg, egCtx := errgroup.WithContext(s.ctx)
-		eg.SetLimit(concurrency)
-		for _, c := range small {
-			c := c
+		queue := make(chan uploadCandidate)
+		for i := 0; i < min(concurrency, len(small)); i++ {
 			eg.Go(func() error {
-				if err := markPendingPushUpload(s.rt, c.oid); err != nil {
-					return fmt.Errorf("record pending upload for oid %s: %w", c.oid, err)
+				for c := range queue {
+					if err := s.uploadCandidate(egCtx, c); err != nil {
+						return err
+					}
 				}
-				s.reportUploadStarted(c)
-				uploadCtx := s.progressContextForCandidate(egCtx, c)
-				if err := uploadFileForCandidate(s.rt, uploadCtx, c); err != nil {
-					return err
-				}
-				if err := clearPendingPushUpload(s.rt, c.oid); err != nil {
-					return fmt.Errorf("clear pending upload for oid %s: %w", c.oid, err)
-				}
-				s.reportUploadCompleted(c)
 				return nil
 			})
 		}
+		eg.Go(func() error {
+			defer close(queue)
+			for _, c := range small {
+				select {
+				case <-egCtx.Done():
+					return egCtx.Err()
+				case queue <- c:
+				}
+			}
+			return nil
+		})
 		if err := eg.Wait(); err != nil {
 			return err
 		}
 	}
 
 	for _, c := range large {
-		if err := markPendingPushUpload(s.rt, c.oid); err != nil {
-			return fmt.Errorf("record pending upload for oid %s: %w", c.oid, err)
-		}
-		s.reportUploadStarted(c)
-		uploadCtx := s.progressContextForCandidate(s.ctx, c)
-		if err := uploadFileForCandidate(s.rt, uploadCtx, c); err != nil {
+		if err := s.uploadCandidate(s.ctx, c); err != nil {
 			return err
 		}
-		if err := clearPendingPushUpload(s.rt, c.oid); err != nil {
-			return fmt.Errorf("clear pending upload for oid %s: %w", c.oid, err)
-		}
-		s.reportUploadCompleted(c)
 	}
+	return nil
+}
+
+func (s *batchSyncSession) uploadCandidate(ctx context.Context, c uploadCandidate) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := markPendingPushUpload(s.rt, c.oid); err != nil {
+		return fmt.Errorf("record pending upload for oid %s: %w", c.oid, err)
+	}
+	s.reportUploadStarted(c)
+	if err := uploadFileForCandidate(s.rt, s.progressContextForCandidate(ctx, c), c); err != nil {
+		return fmt.Errorf("upload %s (oid %s): %w", c.file.Name, c.oid, err)
+	}
+	if err := clearPendingPushUpload(s.rt, c.oid); err != nil {
+		return fmt.Errorf("clear pending upload for oid %s: %w", c.oid, err)
+	}
+	s.reportUploadCompleted(c)
 	return nil
 }
 

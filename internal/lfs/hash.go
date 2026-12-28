@@ -1,6 +1,7 @@
 package lfs
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
@@ -36,6 +37,14 @@ func FileMatchesPointer(path string, pointerData []byte) (bool, error) {
 
 // FileMatchesSHA256 reports whether path contains the requested SHA-256 bytes.
 func FileMatchesSHA256(path, oid string) (bool, error) {
+	return FileMatchesSHA256Context(context.Background(), path, oid)
+}
+
+// FileMatchesSHA256Context stops hashing when ctx is canceled.
+func FileMatchesSHA256Context(ctx context.Context, path, oid string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	want := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(oid), "sha256:"))
 	if len(want) != sha256.Size*2 {
 		return false, nil
@@ -51,8 +60,20 @@ func FileMatchesSHA256(path, oid string) (bool, error) {
 	defer file.Close()
 
 	hasher := sha256.New()
-	if _, err := io.Copy(hasher, file); err != nil {
+	if _, err := io.Copy(hasher, cancellableHashReader{ctx: ctx, Reader: file}); err != nil {
 		return false, err
 	}
 	return hex.EncodeToString(hasher.Sum(nil)) == want, nil
+}
+
+type cancellableHashReader struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (r cancellableHashReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(p)
 }

@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/calypr/git-drs/internal/config"
 	localdrsobject "github.com/calypr/git-drs/internal/drsobject"
 	"github.com/calypr/git-drs/internal/lfs"
 	"github.com/calypr/git-drs/internal/remoteruntime"
@@ -211,14 +212,18 @@ func uploadKeyFromObject(obj *drsapi.DrsObject, bucket string, storagePrefix str
 }
 
 func resolveUploadSourcePath(oid string, worktreePath string, isPointer bool) (string, bool, error) {
-	objectsRoot, err := lfs.ResolveObjectsRoot(context.Background())
+	ctx := context.Background()
+	objectsRoot, err := lfs.ResolveObjectsRoot(ctx)
 	if err != nil {
 		return "", false, fmt.Errorf("resolve LFS objects root: %w", err)
 	}
-	return resolveUploadSourcePathAt(objectsRoot, oid, worktreePath, isPointer)
+	return resolveUploadSourcePathAt(ctx, objectsRoot, oid, worktreePath, isPointer)
 }
 
-func resolveUploadSourcePathAt(objectsRoot string, oid string, worktreePath string, isPointer bool) (string, bool, error) {
+func resolveUploadSourcePathAt(ctx context.Context, objectsRoot string, oid string, worktreePath string, isPointer bool) (string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
 	oid = localdrsobject.NormalizeOid(oid)
 	if oid == "" {
 		return "", false, fmt.Errorf("empty oid")
@@ -237,7 +242,11 @@ func resolveUploadSourcePathAt(objectsRoot string, oid string, worktreePath stri
 		// hydrated file instead of assuming every pointer path is pointer-form
 		// in the worktree.
 		if st, statErr := os.Stat(worktreePath); statErr == nil && !st.IsDir() {
-			if matches, hashErr := lfs.FileMatchesSHA256(worktreePath, oid); hashErr == nil && matches {
+			matches, hashErr := lfs.FileMatchesSHA256Context(ctx, worktreePath, oid)
+			if err := ctx.Err(); err != nil {
+				return "", false, err
+			}
+			if hashErr == nil && matches {
 				return worktreePath, true, nil
 			}
 		}
@@ -274,10 +283,13 @@ func uploadChecksumForCandidate(file lfs.LfsFileInfo, drsObject *drsapi.DrsObjec
 }
 
 func uploadFileForObjectWithSHA256(rt *pushRuntime, ctx context.Context, drsObject *drsapi.DrsObject, filePath, expectedSHA256 string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	hInfo := hash.ConvertDrsChecksumsToHashInfo(drsObject.Checksums)
 	rt.Logger.DebugContext(ctx, fmt.Sprintf("uploading file %s", hInfo.SHA256))
 	if expectedSHA256 != "" {
-		matches, err := lfs.FileMatchesSHA256(filePath, expectedSHA256)
+		matches, err := lfs.FileMatchesSHA256Context(ctx, filePath, expectedSHA256)
 		if err != nil {
 			return fmt.Errorf("verify upload source %s against SHA-256 %s: %w", filePath, expectedSHA256, err)
 		}
@@ -285,7 +297,7 @@ func uploadFileForObjectWithSHA256(rt *pushRuntime, ctx context.Context, drsObje
 			return fmt.Errorf("upload source %s does not match SHA-256 %s", filePath, expectedSHA256)
 		}
 	}
-	multiPartThreshold := int64(5 * 1024 * 1024 * 1024)
+	multiPartThreshold := int64(config.DefaultMultipartThresholdMiB * 1024 * 1024)
 	if rt.Tuning.MultiPartThreshold > 0 {
 		multiPartThreshold = rt.Tuning.MultiPartThreshold
 	}

@@ -138,6 +138,44 @@ func TestSmudgeContentDownloadsWhenCacheMiss(t *testing.T) {
 	}
 }
 
+func TestSmudgeRetainsInterruptedDownloadOutsideCanonicalCache(t *testing.T) {
+	const payload = "interrupted payload"
+	oid := checksumForTestContent(payload)
+	pointer := pointerForOID(oid, int64(len(payload)))
+	root := t.TempDir()
+	cache, err := lfs.ObjectPath(root, oid)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	interrupt := func(_ context.Context, _ string, destination string) error {
+		if err := os.WriteFile(destination, []byte(payload[:4]), 0o600); err != nil {
+			return err
+		}
+		return context.Canceled
+	}
+	var out bytes.Buffer
+	if err := SmudgeContentWithObjectsRoot(t.Context(), root, "file.bin", strings.NewReader(pointer), &out, nil, interrupt); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted smudge = %v", err)
+	}
+	if _, err := os.Stat(cache); !os.IsNotExist(err) {
+		t.Fatalf("incomplete download published in cache: %v", err)
+	}
+	resume := func(_ context.Context, _ string, destination string) error {
+		got, err := os.ReadFile(destination)
+		if err != nil || string(got) != payload[:4] {
+			return fmt.Errorf("partial bytes unavailable: %q, %v", got, err)
+		}
+		return os.WriteFile(destination, []byte(payload), 0o600)
+	}
+	if err := SmudgeContentWithObjectsRoot(t.Context(), root, "file.bin", strings.NewReader(pointer), &out, nil, resume); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(cache); err != nil || string(got) != payload || out.String() != payload {
+		t.Fatalf("published cache = %q, output = %q, error = %v", got, out.String(), err)
+	}
+}
+
 func TestSmudgeContentReplacesCorruptCache(t *testing.T) {
 	const payload = "correct-payload"
 	oid := checksumForTestContent(payload)

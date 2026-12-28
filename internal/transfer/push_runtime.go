@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/url"
 	"os"
@@ -104,6 +105,20 @@ func pendingPushUploadPath(rt *pushRuntime, oid string) (string, error) {
 	}, "\x00")
 	sum := sha256.Sum256([]byte(identity))
 	return filepath.Join(filepath.Dir(rt.DRSObjectsRoot), "push-pending", hex.EncodeToString(sum[:])), nil
+}
+
+func uploadedPushReceiptPath(rt *pushRuntime, oid string, file lfs.LfsFileInfo, obj *drsapi.DrsObject) (string, error) {
+	checksum := uploadChecksumForCandidate(file, obj)
+	if checksum == "" {
+		return "", nil
+	}
+	pending, err := pendingPushUploadPath(rt, oid)
+	if err != nil {
+		return "", err
+	}
+	target := uploadKeyFromObject(obj, rt.Scope.Bucket, rt.Scope.StoragePref)
+	identity := fmt.Sprintf("%s\x00%s\x00%d\x00%s", target, checksum, file.Size, obj.Id)
+	return fmt.Sprintf("%s.uploaded-%x", pending, sha256.Sum256([]byte(identity))), nil
 }
 
 func hasPendingPushUpload(rt *pushRuntime, oid string) (bool, error) {
@@ -240,7 +255,7 @@ func resolveUploadSourcePathAt(ctx context.Context, objectsRoot string, oid stri
 		cacheErr = fmt.Errorf("stat LFS object %s: %w", lfsObjPath, statErr)
 	} else if st.IsDir() {
 		cacheErr = fmt.Errorf("LFS object %s is a directory", lfsObjPath)
-	} else if st.Size() > 0 {
+	} else if st.Size() > 0 || oid == fmt.Sprintf("%x", sha256.Sum256(nil)) {
 		return lfsObjPath, true, nil
 	} else {
 		cacheErr = fmt.Errorf("LFS object %s is empty", lfsObjPath)
@@ -290,14 +305,38 @@ func uploadFileForCandidate(rt *pushRuntime, ctx context.Context, candidate uplo
 	return uploadFileForObjectWithSHA256(rt, ctx, candidate, uploadChecksumForCandidate(candidate.file, candidate.obj))
 }
 
-// Preserve the Syfon backend's optional multipart capabilities while routing
-// its retry and checkpoint diagnostics to the log for this file.
-type loggedPushBackend struct {
+// The SDK rewinds the body before each retry. Sign inside Upload so each
+// attempt gets fresh authorization. Embedding preserves multipart capabilities.
+type signingPushBackend struct {
 	*syservices.DataService
-	log *logs.Gen3Logger
+	guid, bucket string
+	unregistered bool
+	metadata     sycommon.FileMetadata
+	log          *logs.Gen3Logger
 }
 
-func (b loggedPushBackend) Logger() sytransfer.TransferLogger { return b.log }
+func (b signingPushBackend) Logger() sytransfer.TransferLogger { return b.log }
+
+func (b signingPushBackend) ResolveUploadURL(_ context.Context, _, key string, _ sycommon.FileMetadata, _ string) (string, error) {
+	return key, nil
+}
+
+func (b signingPushBackend) InitMultipartUploadWithMetadata(ctx context.Context, _, key, bucket string, metadata sycommon.FileMetadata) (string, string, error) {
+	if b.unregistered {
+		// A project-scoped path selects the bucket target without looking up a
+		// DRS ID. A leading slash also selects this route for bare object keys.
+		return b.DataService.InitMultipartUploadWithMetadata(ctx, "", "/"+strings.TrimLeft(key, "/"), bucket, metadata)
+	}
+	return b.DataService.InitMultipartUploadWithMetadata(ctx, b.guid, key, bucket, metadata)
+}
+
+func (b signingPushBackend) Upload(ctx context.Context, key string, body io.Reader, size int64) error {
+	target, err := b.DataService.ResolveUploadURL(ctx, b.guid, key, b.metadata, b.bucket)
+	if err != nil {
+		return fmt.Errorf("resolve upload URL: %w", err)
+	}
+	return b.DataService.Upload(ctx, target, body, size)
+}
 
 func uploadChecksumForCandidate(file lfs.LfsFileInfo, drsObject *drsapi.DrsObject) string {
 	want := objectSHA256(drsObject)
@@ -356,10 +395,29 @@ func uploadFileForObjectWithSHA256(rt *pushRuntime, ctx context.Context, candida
 		return fmt.Errorf("upload backend is required")
 	}
 	log.InfoContext(ctx, "upload transfer starting", "bytes", fileSize, "multipart", forceMultipart || fileSize >= sycommon.FileSizeLimit)
+	metadata := scopedUploadMetadata(rt)
+	checkpointID := drsObject.Id
 	if data, ok := backend.(*syservices.DataService); ok {
-		backend = loggedPushBackend{DataService: data, log: logs.NewGen3Logger(log.With("component", "syfon upload"))}
+		if candidate.unregistered && (strings.TrimSpace(rt.Scope.Organization) == "" || strings.TrimSpace(rt.Scope.Bucket) == "" || objectKey == "") {
+			return fmt.Errorf("upload before DRS registration requires a scoped bucket and object key for %s", candidate.oid)
+		}
+		if forceMultipart || fileSize >= sycommon.FileSizeLimit {
+			pending, err := pendingPushUploadPath(rt, candidate.oid)
+			if err != nil {
+				return err
+			}
+			checkpointID = fmt.Sprintf("git-drs-%x", sha256.Sum256([]byte(pending+"\x00"+drsObject.Id)))
+		}
+		backend = signingPushBackend{
+			DataService:  data,
+			log:          logs.NewGen3Logger(log.With("component", "syfon upload")),
+			guid:         drsObject.Id,
+			bucket:       rt.Scope.Bucket,
+			unregistered: candidate.unregistered,
+			metadata:     metadata,
+		}
 	}
-	if err := syupload.Upload(ctx, backend, filePath, objectKey, drsObject.Id, rt.Scope.Bucket, scopedUploadMetadata(rt), false, forceMultipart); err != nil {
+	if err := syupload.Upload(ctx, backend, filePath, objectKey, checkpointID, rt.Scope.Bucket, metadata, false, forceMultipart); err != nil {
 		return fmt.Errorf("upload error: %w", err)
 	}
 	return nil

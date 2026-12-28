@@ -31,7 +31,6 @@ var runCommand = func(ctx context.Context, name string, args ...string) ([]byte,
 var gitPushURLPattern = regexp.MustCompile(`(?i)(?:https?|ssh|git)://[^\s'"<>]+`)
 var gitPushAuthHeaderPattern = regexp.MustCompile(`(?i)((?:proxy-)?authorization\s*:\s*(?:basic|bearer)\s+)[^\s,;]+`)
 
-var gitOutputFn = gitOutput
 var getReachablePointerFilesForRefFn = lfs.GetReachablePointerFilesForRef
 
 var Cmd = &cobra.Command{
@@ -99,7 +98,7 @@ var Cmd = &cobra.Command{
 		log = log.With("organization", drsClient.Organization, "project", drsClient.ProjectId, "bucket", drsClient.BucketName)
 		drsClient.ForceUpload = pushForceUpload
 		stage = "resolve Git refs"
-		state, err := resolveSyncRefState(ctx, string(remote))
+		state, err := resolveSyncRefState(ctx, string(remote), drsClient)
 		if err != nil {
 			return fmt.Errorf("failed to resolve pushed refs: %w", err)
 		}
@@ -132,8 +131,7 @@ var Cmd = &cobra.Command{
 		stage = "synchronize DRS objects"
 		log.InfoContext(ctx, "synchronizing DRS objects", "pointers", len(lfsFiles), "objects", uniqueOIDs)
 		ctx = drslog.WithHTTPLogger(ctx, log)
-		syncSummary, err := internaltransfer.BatchSyncForPushWithSummary(drsClient, ctx, lfsFiles, progress)
-		if err != nil {
+		if err := internaltransfer.BatchSyncForPush(drsClient, ctx, lfsFiles, progress); err != nil {
 			if finishErr := progress.Finish(); finishErr != nil {
 				return fmt.Errorf("failed batch register/upload workflow: %w (progress finalize error: %v)", err, finishErr)
 			}
@@ -150,35 +148,13 @@ var Cmd = &cobra.Command{
 			fmt.Fprintln(os.Stdout, "DRS: no payload uploads required")
 		}
 
-		pushArgs := []string{"push"}
-		if !pushWithHooks {
-			pushArgs = append(pushArgs, "--no-verify")
-		}
-		pushArgs = append(pushArgs, string(remote), pushRefspec(state))
-		stage = "push Git ref"
-		log.InfoContext(ctx, "pushing Git ref", "had_uploads", progress.HadUploads(), "skipped_unavailable", syncSummary.SkippedUnavailable)
-		out, err := runCommand(ctx, "git", pushArgs...)
-		if err != nil {
-			msg := strings.TrimSpace(redactGitPushOutput(string(out)))
-			if msg == "" {
-				msg = err.Error()
-			}
-			return fmt.Errorf("git push failed at stage %q for remote %q: %s: %w", stage, remote, msg, err)
-		}
-		if syncSummary.SkippedUnavailable > 0 {
-			fmt.Fprintf(os.Stdout, "DRS: %d object(s) had no local payload and were skipped\n", syncSummary.SkippedUnavailable)
-			fmt.Fprintln(os.Stdout, "DRS: synchronization acknowledgement was not advanced; skipped objects will be retried on the next push")
-		}
-		stage = "push synchronization acknowledgment"
-		if err := pushSyncAcknowledgment(ctx, string(remote), state, syncSummary.SkippedUnavailable); err != nil {
+		stage = "publish Git refs"
+		log.InfoContext(ctx, "publishing Git refs", "had_uploads", progress.HadUploads())
+		if err := publishSyncRefs(ctx, string(remote), state, pushWithHooks); err != nil {
 			return err
 		}
-		if syncSummary.SkippedUnavailable == 0 {
-			fmt.Fprintf(os.Stdout, "DRS: synchronized %s at %s\n", state.RemoteRef, state.TargetOID)
-			log.InfoContext(ctx, "DRS push completed", "elapsed", time.Since(start))
-		} else {
-			log.WarnContext(ctx, "Git push completed with DRS payloads missing", "skipped_unavailable", syncSummary.SkippedUnavailable, "elapsed", time.Since(start))
-		}
+		fmt.Fprintf(os.Stdout, "DRS: synchronized %s at %s\n", state.RemoteRef, state.TargetOID)
+		log.InfoContext(ctx, "DRS push completed", "elapsed", time.Since(start))
 		return nil
 	},
 }

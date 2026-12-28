@@ -159,9 +159,10 @@ func TestClonedPlaceholderKeepsRemoteMetadata(t *testing.T) {
 		oids:           []string{oid},
 		drsObjByOID:    make(map[string]*drsapi.DrsObject),
 		existingByHash: map[string][]drsapi.DrsObject{oid: {match}},
+		presentInScope: make(map[string]bool),
 		uploadRequired: make(map[string]bool),
 	}
-	if err := session.ensureMetadataRegistered(); err != nil {
+	if _, err := session.planMetadataRegistration(); err != nil {
 		t.Fatal(err)
 	}
 	if got := session.drsObjByOID[oid]; got == nil || got.Id != match.Id || firstAccessURL(got) != firstAccessURL(&match) {
@@ -290,7 +291,7 @@ func TestForceUploadKeepsExistingScopedDID(t *testing.T) {
 	if err := session.lookupMetadata(); err != nil {
 		t.Fatal(err)
 	}
-	if err := session.ensureMetadataRegistered(); err != nil {
+	if _, err := session.planMetadataRegistration(); err != nil {
 		t.Fatal(err)
 	}
 	if lookupCalls != 1 {
@@ -318,7 +319,7 @@ func TestForceUploadRejectsMissingScopedRecord(t *testing.T) {
 		presentInScope: map[string]bool{oid: true},
 		uploadRequired: make(map[string]bool),
 	}
-	if err := session.ensureMetadataRegistered(); err == nil || !strings.Contains(err.Error(), "existing scoped record") {
+	if _, err := session.planMetadataRegistration(); err == nil || !strings.Contains(err.Error(), "existing scoped record") {
 		t.Fatalf("force upload error = %v, want missing scoped record error", err)
 	}
 }

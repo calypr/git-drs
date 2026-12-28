@@ -25,6 +25,8 @@ import (
 
 	"github.com/calypr/git-drs/internal/drslog"
 	"github.com/calypr/git-drs/internal/drsobject"
+	"github.com/calypr/git-drs/internal/retry"
+	"github.com/calypr/syfon/client/apierror"
 	"github.com/go-git/go-billy/v5/osfs"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
@@ -75,6 +77,7 @@ func DownloadToCache(ctx context.Context, r Resolver, drsURI, destination string
 		return err
 	}
 	var access *ResolvedAccess
+	var accessID string
 	var accessErrors []string
 	if hub, ok := r.(*TerraHubResolver); ok {
 		if err := hub.addDownloadMethods(ctx, drsURI, obj); err != nil {
@@ -113,6 +116,7 @@ func DownloadToCache(ctx context.Context, r Resolver, drsURI, destination string
 			}
 		}
 		if access != nil {
+			accessID = strings.TrimSpace(method.AccessID)
 			break
 		}
 	}
@@ -135,7 +139,26 @@ func DownloadToCache(ctx context.Context, r Resolver, drsURI, destination string
 		}
 		return fmt.Errorf("AnVIL DRS object has no supported HTTP(S) access method; access_methods=[%s]; access_errors=[%s]%s", strings.Join(methods, ", "), strings.Join(accessErrors, "; "), context)
 	}
-	return downloadResolvedToCache(ctx, http.DefaultClient, obj, access, destination)
+	client := *http.DefaultClient
+	client.Transport = drslog.ObserveHTTPTransport(client.Transport)
+	_, err = retry.Read(ctx, func() (struct{}, error) {
+		err := downloadResolvedToCache(ctx, &client, obj, access, destination)
+		var response *apierror.APIError
+		if accessID == "" || !errors.As(err, &response) ||
+			(response.Status != http.StatusUnauthorized && response.Status != http.StatusForbidden) {
+			return struct{}{}, err
+		}
+		fresh, err := r.GetAccess(ctx, drsURI, accessID)
+		if err != nil {
+			return struct{}{}, fmt.Errorf("refresh AnVIL download access: %w", err)
+		}
+		if fresh == nil || !isHTTPAccessURL(fresh.URL) {
+			return struct{}{}, fmt.Errorf("AnVIL access refresh returned no usable HTTP(S) URL")
+		}
+		access = fresh
+		return struct{}{}, downloadResolvedToCache(ctx, &client, obj, access, destination)
+	})
+	return err
 }
 
 func downloadResolvedToCache(ctx context.Context, client *http.Client, obj *ResolvedObject, access *ResolvedAccess, destination string) error {
@@ -187,7 +210,11 @@ func downloadResolvedToCache(ctx context.Context, client *http.Client, obj *Reso
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("AnVIL data download failed")
+		var requestError *url.Error
+		if errors.As(err, &requestError) {
+			err = requestError.Err
+		}
+		return fmt.Errorf("AnVIL data download failed: %w", err)
 	}
 	defer resp.Body.Close()
 	if offset > 0 && resp.StatusCode == http.StatusOK {
@@ -209,7 +236,9 @@ func downloadResolvedToCache(ctx context.Context, client *http.Client, obj *Reso
 		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("AnVIL data download returned HTTP %d", resp.StatusCode)
+		return fmt.Errorf("AnVIL data download returned HTTP %d: %w", resp.StatusCode, &apierror.APIError{
+			Status: resp.StatusCode, Headers: resp.Header,
+		})
 	}
 	if offset == 0 && resp.StatusCode == http.StatusPartialContent {
 		return fmt.Errorf("AnVIL data download returned a partial response without a range request")
@@ -226,7 +255,10 @@ func downloadResolvedToCache(ctx context.Context, client *http.Client, obj *Reso
 		if statErr != nil {
 			return statErr
 		}
-		if info.Size() != obj.Size {
+		if info.Size() < obj.Size {
+			return fmt.Errorf("AnVIL data download incomplete at %d of %d bytes: %w", info.Size(), obj.Size, io.ErrUnexpectedEOF)
+		}
+		if info.Size() > obj.Size {
 			return fmt.Errorf("AnVIL data size mismatch: expected %d, got %d", obj.Size, info.Size())
 		}
 	}
@@ -262,6 +294,9 @@ func downloadResolvedToCache(ctx context.Context, client *http.Client, obj *Reso
 		}
 	}
 	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return os.Rename(partialPath, destination)

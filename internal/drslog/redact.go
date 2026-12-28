@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strings"
 )
 
 const redacted = "[REDACTED]"
@@ -45,6 +46,12 @@ func replaceLogAttr(groups []string, attr slog.Attr) slog.Attr {
 	if credentialField.MatchString(attr.Key) {
 		attr.Value = slog.StringValue(redacted)
 		return attr
+	}
+	if attr.Key == "error" || attr.Key == "source_error" {
+		text := fmt.Sprint(attr.Value.Any())
+		if prefix, _, found := strings.Cut(text, " body="); found {
+			attr.Value = slog.StringValue(prefix)
+		}
 	}
 	switch attr.Value.Kind() {
 	case slog.KindString:

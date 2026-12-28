@@ -123,7 +123,7 @@ func makeSmudgeHandlerWithRoot(drsCtx *remoteruntime.GitContext, terraResolver r
 				if terraResolver != nil {
 					return resolver.DownloadToCache(callCtx, terraResolver, normalizeDRSOID(oid), cachePath)
 				}
-				return internaltransfer.DownloadToCachePath(callCtx, drsCtx, oid, cachePath)
+				return internaltransfer.DownloadToCachePath(internaltransfer.WithResumableDownload(callCtx), drsCtx, oid, cachePath)
 			}
 		}
 		return internalfilter.SmudgeContentWithObjectsRoot(ctx, objectsRoot, req.Pathname, ptr, dst, logger, downloadFn)

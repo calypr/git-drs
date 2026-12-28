@@ -285,17 +285,18 @@ func TestVerifyGlobusDownloadDetectsPlaceholderChecksum(t *testing.T) {
 	}
 }
 
-func TestDownloadGlobusResolvedRemovesPartialTransfer(t *testing.T) {
+func TestDownloadGlobusResolvedPreservesExistingDestinationOnFailure(t *testing.T) {
 	dstPath := filepath.Join(t.TempDir(), "object")
-	if err := os.WriteFile(dstPath, []byte("partial"), 0o644); err != nil {
+	if err := os.WriteFile(dstPath, []byte("previous cache"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	if err := downloadGlobusResolved(context.Background(), nil, "invalid", dstPath, "oid", &drsapi.DrsObject{}); err == nil {
 		t.Fatal("expected transfer failure")
 	}
-	if _, err := os.Stat(dstPath); !os.IsNotExist(err) {
-		t.Fatalf("partial destination remains: %v", err)
+	got, err := os.ReadFile(dstPath)
+	if err != nil || string(got) != "previous cache" {
+		t.Fatalf("existing destination changed: %q, %v", got, err)
 	}
 }
 

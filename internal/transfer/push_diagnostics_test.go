@@ -95,8 +95,8 @@ func TestUnavailablePointerIsLoggedAndRemainsRetryable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("identify upload candidates: %v", err)
 	}
-	if len(candidates) != 0 || session.skippedUnavailable != 1 {
-		t.Fatalf("candidates=%d skipped=%d; want no upload and one retryable skip", len(candidates), session.skippedUnavailable)
+	if len(candidates) != 0 || len(session.unavailable) != 1 {
+		t.Fatalf("candidates=%d skipped=%d; want no upload and one retryable skip", len(candidates), len(session.unavailable))
 	}
 	content, err := os.ReadFile(logPath)
 	if err != nil {
@@ -106,57 +106,6 @@ func TestUnavailablePointerIsLoggedAndRemainsRetryable(t *testing.T) {
 	for _, want := range []string{"skipping upload without local payload", "stage=\"resolve local payload\"", "oid=" + oid, "file=" + worktreePath, "not a directory"} {
 		if !strings.Contains(log, want) {
 			t.Errorf("payload diagnostic missing %q in:\n%s", want, log)
-		}
-	}
-}
-
-func TestMetadataRegistrationSkipLogsUnavailablePointer(t *testing.T) {
-	sum := sha256.Sum256(nil)
-	oid := hex.EncodeToString(sum[:])
-	root := t.TempDir()
-	blockedParent := filepath.Join(root, "blocked-parent")
-	if err := os.WriteFile(blockedParent, []byte("not a directory"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	worktreePath := filepath.Join(blockedParent, "payload.bin")
-	logPath := filepath.Join(root, "git-drs.log")
-	logger, err := drslog.NewLogger(logPath, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = drslog.Close() })
-
-	session := &batchSyncSession{
-		ctx: context.Background(),
-		rt: &pushRuntime{
-			Logger:         logger,
-			ObjectsRoot:    filepath.Join(root, "lfs", "objects"),
-			DRSObjectsRoot: filepath.Join(root, "drs", "objects"),
-		},
-		oids: []string{oid},
-		filesByOID: map[string]lfs.LfsFileInfo{
-			oid: {Name: worktreePath, Oid: oid, Size: 12, IsPointer: true},
-		},
-		drsObjByOID:    map[string]*drsapi.DrsObject{},
-		existingByHash: map[string][]drsapi.DrsObject{},
-		presentInScope: map[string]bool{},
-		uploadRequired: map[string]bool{},
-	}
-
-	if err := session.ensureMetadataRegistered(); err != nil {
-		t.Fatalf("ensure metadata registered: %v", err)
-	}
-	if session.skippedUnavailable != 1 {
-		t.Fatalf("unavailable payloads skipped = %d, want 1", session.skippedUnavailable)
-	}
-	content, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	log := string(content)
-	for _, want := range []string{"skipping metadata registration without local payload", "oid=" + oid, "file=" + worktreePath, "not a directory"} {
-		if !strings.Contains(log, want) {
-			t.Errorf("metadata diagnostic missing %q in:\n%s", want, log)
 		}
 	}
 }

@@ -223,7 +223,7 @@ func DownloadResolvedToPathWithAccess(ctx context.Context, drsCtx *remoteruntime
 		expectedSize: obj.Size,
 		identity:     resolvedDownloadIdentity(oid, obj),
 	}
-	if isResumableDownload(ctx) {
+	if isResumableDownload(ctx) && sycommon.GetProgress(ctx) != nil {
 		if err := migratePullCheckpoint(dstPath, src.identity, obj.Size); err != nil {
 			return err
 		}
@@ -293,15 +293,14 @@ func downloadGlobusResolved(ctx context.Context, drsCtx *remoteruntime.GitContex
 	if obj == nil {
 		return fmt.Errorf("resolved DRS object is required")
 	}
-	if err := transferGlobusToCachePath(ctx, drsCtx, accessURL, dstPath, cacheRoots...); err != nil {
-		_ = os.Remove(dstPath)
-		return err
+	download := GlobusDownload{OID: oid, CachePath: dstPath, Object: obj, AccessURL: accessURL}
+	if len(cacheRoots) > 0 {
+		download.ObjectsRoot = cacheRoots[0]
 	}
-	if err := verifyGlobusDownload(dstPath, oid, obj, false); err != nil {
-		_ = os.Remove(dstPath)
-		return err
+	if len(cacheRoots) > 1 {
+		download.RepositoryRoot = cacheRoots[1]
 	}
-	return nil
+	return DownloadGlobusBatch(ctx, drsCtx, []GlobusDownload{download})
 }
 
 func verifyGlobusDownload(dstPath, oid string, obj *drsapi.DrsObject, placeholder bool) error {

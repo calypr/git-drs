@@ -37,6 +37,17 @@ On failure, the upload plan records how many files and bytes completed and
 how many files remain. The final push error identifies the phase that failed,
 including Git ref publication and the synchronization acknowledgment.
 
+Failed Syfon and storage HTTP attempts appear in the repository log even
+when a later retry succeeds. Entries include the method, URL without query
+parameters, elapsed time, HTTP status or network error, and server request
+IDs when available. During a push, the file OID links HTTP attempts to the
+upload retry messages. A truncated response also records how many bytes the
+client read before the error.
+
+Set `drs.loglevel` to `debug` to see successful HTTP attempts and when each
+attempt started. These entries omit headers and bodies. Use `GIT_DRS_DEBUG`
+for the separate request and response dumps described below.
+
 ## Set the log level
 
 The default level is `info`. Set a level for this repository:

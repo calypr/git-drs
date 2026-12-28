@@ -278,7 +278,7 @@ func localClient(remoteName string, remote config.LocalRemote, logger *slog.Logg
 	if err != nil {
 		return nil, err
 	}
-	drslog.DebugHTTPClient(client.HTTPClient())
+	drslog.ObserveHTTPClient(client.HTTPClient())
 
 	return &GitContext{
 		Client:             client,
@@ -308,7 +308,7 @@ func newGitContext(profileConfig syconf.Credential, remote config.Gen3Remote, lo
 	if err != nil {
 		return nil, err
 	}
-	drslog.DebugHTTPClient(client.HTTPClient())
+	drslog.ObserveHTTPClient(client.HTTPClient())
 
 	scope, err := gitrepo.ResolveBucketScope(
 		remote.GetOrganization(),

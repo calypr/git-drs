@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/calypr/git-drs/internal/config"
@@ -14,16 +16,20 @@ import (
 	"github.com/calypr/git-drs/internal/lfs"
 	"github.com/calypr/git-drs/internal/remoteruntime"
 	internaltransfer "github.com/calypr/git-drs/internal/transfer"
+	"github.com/calypr/syfon/client/signedurl"
 	"github.com/spf13/cobra"
 )
 
 var pushWithHooks bool
 var pushForceUpload bool
 
-var runCommand = func(name string, args ...string) ([]byte, error) {
-	cmd := exec.Command(name, args...)
+var runCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
 	return cmd.CombinedOutput()
 }
+
+var gitPushURLPattern = regexp.MustCompile(`(?i)(?:https?|ssh|git)://[^\s'"<>]+`)
+var gitPushAuthHeaderPattern = regexp.MustCompile(`(?i)((?:proxy-)?authorization\s*:\s*(?:basic|bearer)\s+)[^\s,;]+`)
 
 var gitOutputFn = gitOutput
 var getReachablePointerFilesForRefFn = lfs.GetReachablePointerFilesForRef
@@ -35,6 +41,9 @@ var Cmd = &cobra.Command{
 	Args: func(cmd *cobra.Command, args []string) error {
 		if len(args) > 1 {
 			cmd.SilenceUsage = false
+			if log := drslog.RepositoryLogger(drslog.GetLogger()); log != nil {
+				log.Error("invalid push arguments", "stage", "validate arguments", "received", len(args), "maximum", 1)
+			}
 			return fmt.Errorf("error: accepts at most 1 argument (remote name), received %d\n\nUsage: %s\n\nSee 'git drs push --help' for more details", len(args), cmd.UseLine())
 		}
 		return nil
@@ -45,7 +54,7 @@ var Cmd = &cobra.Command{
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		log := drslog.RepositoryLogger(myLogger)
 		start := time.Now()
@@ -53,7 +62,7 @@ var Cmd = &cobra.Command{
 		log.InfoContext(ctx, "DRS push started", "force_upload", pushForceUpload)
 		defer func() {
 			if retErr != nil {
-				log.ErrorContext(ctx, "DRS push failed", "stage", stage, "elapsed", time.Since(start), "error", retErr)
+				log.ErrorContext(ctx, "DRS push failed", "stage", stage, "elapsed", time.Since(start), "error", redactGitPushOutput(retErr.Error()))
 			}
 		}()
 		cfg, err := config.LoadConfig()
@@ -122,6 +131,7 @@ var Cmd = &cobra.Command{
 		progress := internaltransfer.NewUploadProgressRenderer(os.Stderr)
 		stage = "synchronize DRS objects"
 		log.InfoContext(ctx, "synchronizing DRS objects", "pointers", len(lfsFiles), "objects", uniqueOIDs)
+		ctx = drslog.WithHTTPLogger(ctx, log)
 		syncSummary, err := internaltransfer.BatchSyncForPushWithSummary(drsClient, ctx, lfsFiles, progress)
 		if err != nil {
 			if finishErr := progress.Finish(); finishErr != nil {
@@ -147,13 +157,13 @@ var Cmd = &cobra.Command{
 		pushArgs = append(pushArgs, string(remote), pushRefspec(state))
 		stage = "push Git ref"
 		log.InfoContext(ctx, "pushing Git ref", "had_uploads", progress.HadUploads(), "skipped_unavailable", syncSummary.SkippedUnavailable)
-		out, err := runCommand("git", pushArgs...)
+		out, err := runCommand(ctx, "git", pushArgs...)
 		if err != nil {
-			msg := strings.TrimSpace(string(out))
+			msg := strings.TrimSpace(redactGitPushOutput(string(out)))
 			if msg == "" {
 				msg = err.Error()
 			}
-			return fmt.Errorf("git push failed for remote %q: %s", remote, msg)
+			return fmt.Errorf("git push failed at stage %q for remote %q: %s: %w", stage, remote, msg, err)
 		}
 		if syncSummary.SkippedUnavailable > 0 {
 			fmt.Fprintf(os.Stdout, "DRS: %d object(s) had no local payload and were skipped\n", syncSummary.SkippedUnavailable)
@@ -178,8 +188,19 @@ func pushRefspec(state syncRefState) string {
 }
 
 func init() {
+	Cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		if log := drslog.RepositoryLogger(drslog.GetLogger()); log != nil {
+			log.Error("invalid push flag", "stage", "parse flags", "cause", redactGitPushOutput(err.Error()))
+		}
+		return err
+	})
 	Cmd.Flags().BoolVar(&pushWithHooks, "with-hooks", false, "Run git push with local hooks enabled")
 	Cmd.Flags().BoolVar(&pushForceUpload, "force-upload", false, "Upload payload bytes even when a matching downloadable object already exists remotely")
+}
+
+func redactGitPushOutput(output string) string {
+	output = gitPushAuthHeaderPattern.ReplaceAllString(output, "${1}[REDACTED]")
+	return gitPushURLPattern.ReplaceAllStringFunc(output, signedurl.Redact)
 }
 
 func countUniqueOIDs(files map[string]lfs.LfsFileInfo) int {

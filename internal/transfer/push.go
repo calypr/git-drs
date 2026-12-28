@@ -394,7 +394,10 @@ func (s *batchSyncSession) ensureMetadataRegistered() error {
 			}
 			if payloadErr != nil || !hasPayload {
 				s.skippedUnavailable++
-				s.debug("skipping pointer without local payload", "oid", oid)
+				if log := drslog.RepositoryLogger(s.rt.Logger); log != nil {
+					log.WarnContext(s.ctx, "skipping metadata registration without local payload",
+						"stage", "resolve local payload", "oid", oid, "file", file.Name, "source_error", payloadErr)
+				}
 				continue
 			}
 			registerMetadata(oid, obj)
@@ -471,7 +474,7 @@ func (s *batchSyncSession) ensureMetadataRegistered() error {
 		})
 	}
 
-	s.rt.Logger.InfoContext(s.ctx, "registering missing metadata", "records", len(toRegister))
+	drslog.RepositoryLogger(s.rt.Logger).InfoContext(s.ctx, "registering missing metadata", "records", len(toRegister))
 	for start := 0; start < len(toRegister); start += metadataRegisterBatchSize {
 		end := start + metadataRegisterBatchSize
 		if end > len(toRegister) {
@@ -731,12 +734,18 @@ func (s *batchSyncSession) identifyUploadCandidates() ([]uploadCandidate, error)
 
 		file := s.filesByOID[oid]
 		srcPath, canUpload, err := resolveUploadSourcePathAt(s.ctx, s.rt.ObjectsRoot, oid, file.Name, file.IsPointer)
-		if err != nil {
+		if ctxErr := s.ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if err != nil && (!file.IsPointer || canUpload) {
 			return nil, fmt.Errorf("failed to resolve upload source for oid %s: %w", oid, err)
 		}
 		if !canUpload {
 			s.skippedUnavailable++
-			s.debug("skipping upload without local payload", "oid", oid, "pointer", file.Name)
+			if log := drslog.RepositoryLogger(s.rt.Logger); log != nil {
+				log.WarnContext(s.ctx, "skipping upload without local payload",
+					"stage", "resolve local payload", "oid", oid, "file", file.Name, "source_error", err)
+			}
 			continue
 		}
 
@@ -884,6 +893,7 @@ func (s *batchSyncSession) uploadCandidate(ctx context.Context, c uploadCandidat
 			nextProgressLog = now.Add(30 * time.Second)
 		}
 	})
+	uploadCtx = drslog.WithHTTPLogAttrs(uploadCtx, "path", c.file.Name, "did", c.obj.Id)
 	if err := uploadFileForCandidate(s.rt, uploadCtx, c); err != nil {
 		return fmt.Errorf("upload %s (oid %s): %w", c.file.Name, c.oid, err)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -22,6 +23,8 @@ import (
 	sycommon "github.com/calypr/syfon/client/common"
 	conf "github.com/calypr/syfon/client/config"
 	"github.com/calypr/syfon/client/hash"
+	"github.com/calypr/syfon/client/logs"
+	syservices "github.com/calypr/syfon/client/services"
 	sytransfer "github.com/calypr/syfon/client/transfer"
 	syupload "github.com/calypr/syfon/client/transfer/upload"
 )
@@ -230,28 +233,47 @@ func resolveUploadSourcePathAt(ctx context.Context, objectsRoot string, oid stri
 		return "", false, fmt.Errorf("empty oid")
 	}
 
-	lfsObjPath, err := lfs.ObjectPath(objectsRoot, oid)
-	if err == nil {
-		if st, statErr := os.Stat(lfsObjPath); statErr == nil && !st.IsDir() && st.Size() > 0 {
-			return lfsObjPath, true, nil
-		}
+	lfsObjPath, cacheErr := lfs.ObjectPath(objectsRoot, oid)
+	if cacheErr != nil {
+		cacheErr = fmt.Errorf("resolve LFS object path: %w", cacheErr)
+	} else if st, statErr := os.Stat(lfsObjPath); statErr != nil {
+		cacheErr = fmt.Errorf("stat LFS object %s: %w", lfsObjPath, statErr)
+	} else if st.IsDir() {
+		cacheErr = fmt.Errorf("LFS object %s is a directory", lfsObjPath)
+	} else if st.Size() > 0 {
+		return lfsObjPath, true, nil
+	} else {
+		cacheErr = fmt.Errorf("LFS object %s is empty", lfsObjPath)
 	}
 
 	if isPointer {
+		var sourceErrors []error
+		if cacheErr != nil {
+			sourceErrors = append(sourceErrors, cacheErr)
+		}
 		// Historical inventory identifies the committed pointer blob, but the
 		// current worktree may already be hydrated with the payload. Verify the
 		// hydrated file instead of assuming every pointer path is pointer-form
 		// in the worktree.
-		if st, statErr := os.Stat(worktreePath); statErr == nil && !st.IsDir() {
+		st, statErr := os.Stat(worktreePath)
+		if statErr != nil {
+			sourceErrors = append(sourceErrors, fmt.Errorf("stat worktree path %s: %w", worktreePath, statErr))
+		} else if st.IsDir() {
+			sourceErrors = append(sourceErrors, fmt.Errorf("worktree path %s is a directory", worktreePath))
+		} else {
 			matches, hashErr := lfs.FileMatchesSHA256Context(ctx, worktreePath, oid)
 			if err := ctx.Err(); err != nil {
 				return "", false, err
 			}
-			if hashErr == nil && matches {
+			if hashErr != nil {
+				sourceErrors = append(sourceErrors, fmt.Errorf("validate worktree payload %s against SHA-256 %s: %w", worktreePath, oid, hashErr))
+			} else if matches {
 				return worktreePath, true, nil
+			} else {
+				sourceErrors = append(sourceErrors, fmt.Errorf("worktree payload %s does not match SHA-256 %s", worktreePath, oid))
 			}
 		}
-		return "", false, nil
+		return "", false, fmt.Errorf("no valid local payload for oid %s: %w", oid, errors.Join(sourceErrors...))
 	}
 
 	st, statErr := os.Stat(worktreePath)
@@ -265,8 +287,17 @@ func resolveUploadSourcePathAt(ctx context.Context, objectsRoot string, oid stri
 }
 
 func uploadFileForCandidate(rt *pushRuntime, ctx context.Context, candidate uploadCandidate) error {
-	return uploadFileForObjectWithSHA256(rt, ctx, candidate.obj, candidate.src, uploadChecksumForCandidate(candidate.file, candidate.obj))
+	return uploadFileForObjectWithSHA256(rt, ctx, candidate, uploadChecksumForCandidate(candidate.file, candidate.obj))
 }
+
+// Preserve the Syfon backend's optional multipart capabilities while routing
+// its retry and checkpoint diagnostics to the log for this file.
+type loggedPushBackend struct {
+	*syservices.DataService
+	log *logs.Gen3Logger
+}
+
+func (b loggedPushBackend) Logger() sytransfer.TransferLogger { return b.log }
 
 func uploadChecksumForCandidate(file lfs.LfsFileInfo, drsObject *drsapi.DrsObject) string {
 	want := objectSHA256(drsObject)
@@ -283,13 +314,14 @@ func uploadChecksumForCandidate(file lfs.LfsFileInfo, drsObject *drsapi.DrsObjec
 	return want
 }
 
-func uploadFileForObjectWithSHA256(rt *pushRuntime, ctx context.Context, drsObject *drsapi.DrsObject, filePath, expectedSHA256 string) error {
+func uploadFileForObjectWithSHA256(rt *pushRuntime, ctx context.Context, candidate uploadCandidate, expectedSHA256 string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	hInfo := hash.ConvertDrsChecksumsToHashInfo(drsObject.Checksums)
-	rt.Logger.DebugContext(ctx, fmt.Sprintf("uploading file %s", hInfo.SHA256))
+	drsObject, filePath := candidate.obj, candidate.src
+	log := drslog.RepositoryLogger(rt.Logger).With("oid", candidate.oid, "did", drsObject.Id, "path", candidate.file.Name)
 	if expectedSHA256 != "" {
+		log.DebugContext(ctx, "verifying upload source", "source", filePath, "expected_sha256", expectedSHA256)
 		matches, err := lfs.FileMatchesSHA256Context(ctx, filePath, expectedSHA256)
 		if err != nil {
 			return fmt.Errorf("verify upload source %s against SHA-256 %s: %w", filePath, expectedSHA256, err)
@@ -318,30 +350,16 @@ func uploadFileForObjectWithSHA256(rt *pushRuntime, ctx context.Context, drsObje
 	}
 
 	objectKey := uploadKeyFromObject(drsObject, rt.Scope.Bucket, rt.Scope.StoragePref)
-	rt.Logger.DebugContext(ctx, "uploading via data-client orchestrator",
-		"size", fileSize,
-		"path", filePath,
-		"threshold", multiPartThreshold,
-	)
 	forceMultipart := fileSize >= multiPartThreshold
-	rt.Logger.DebugContext(ctx, "uploading via syfon transfer engine",
-		"did", drsObject.Id,
-		"size", fileSize,
-		"threshold", multiPartThreshold,
-		"forceMultipart", forceMultipart,
-	)
-	if rt.Backend == nil {
+	backend := rt.Backend
+	if backend == nil {
 		return fmt.Errorf("upload backend is required")
 	}
-	drslog.RepositoryLogger(rt.Logger).InfoContext(ctx, "upload transfer starting",
-		"oid", sycommon.GetOid(ctx), "did", drsObject.Id, "bytes", fileSize, "multipart", forceMultipart || fileSize >= sycommon.FileSizeLimit)
-	if forceMultipart {
-		if err := syupload.Upload(ctx, rt.Backend, filePath, objectKey, drsObject.Id, rt.Scope.Bucket, scopedUploadMetadata(rt), false, true); err != nil {
-			return fmt.Errorf("upload error: %w", err)
-		}
-		return nil
+	log.InfoContext(ctx, "upload transfer starting", "bytes", fileSize, "multipart", forceMultipart || fileSize >= sycommon.FileSizeLimit)
+	if data, ok := backend.(*syservices.DataService); ok {
+		backend = loggedPushBackend{DataService: data, log: logs.NewGen3Logger(log.With("component", "syfon upload"))}
 	}
-	if err := syupload.Upload(ctx, rt.Backend, filePath, objectKey, drsObject.Id, rt.Scope.Bucket, scopedUploadMetadata(rt), false, false); err != nil {
+	if err := syupload.Upload(ctx, backend, filePath, objectKey, drsObject.Id, rt.Scope.Bucket, scopedUploadMetadata(rt), false, forceMultipart); err != nil {
 		return fmt.Errorf("upload error: %w", err)
 	}
 	return nil

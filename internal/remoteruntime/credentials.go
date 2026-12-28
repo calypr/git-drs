@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/calypr/git-drs/internal/drslog"
 	syconf "github.com/calypr/syfon/client/config"
 	syrequest "github.com/calypr/syfon/client/request"
 )
@@ -32,7 +33,7 @@ func EnsureValidCredential(ctx context.Context, cred *syconf.Credential, logger 
 	}
 
 	transport := &syrequest.AuthTransport{
-		Base: http.DefaultTransport,
+		Base: drslog.ObserveHTTPTransport(http.DefaultTransport),
 		Cred: cred,
 		Mode: syrequest.AuthModeBearer,
 	}

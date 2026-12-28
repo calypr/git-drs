@@ -144,26 +144,28 @@ func markPendingPushUpload(rt *pushRuntime, oid string) error {
 	if err != nil {
 		return err
 	}
+	return writePushMarker(path)
+}
+
+func writePushMarker(path string) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	marker, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if os.IsExist(err) {
-		marker, err = os.OpenFile(path, os.O_RDWR, 0o600)
-	}
+	marker, err := os.CreateTemp(dir, ".git-drs-push-*")
 	if err != nil {
 		return err
 	}
-	if _, err := marker.WriteString("pending\n"); err != nil {
-		_ = marker.Close()
-		return err
-	}
+	temporary := marker.Name()
+	defer os.Remove(temporary)
 	if err := marker.Sync(); err != nil {
 		_ = marker.Close()
 		return err
 	}
 	if err := marker.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temporary, path); err != nil {
 		return err
 	}
 	return syncPushMarkerDirectory(dir)

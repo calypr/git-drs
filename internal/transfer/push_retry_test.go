@@ -48,6 +48,81 @@ func (b *failFirstResolveUploadBackend) Upload(ctx context.Context, target strin
 	return b.uploadMetadataBackend.Upload(ctx, target, body, size)
 }
 
+type receiptBarrierBackend struct {
+	uploadMetadataBackend
+	started chan struct{}
+	release chan struct{}
+}
+
+func (*receiptBarrierBackend) ResolveUploadURL(context.Context, string, string, sycommon.FileMetadata, string) (string, error) {
+	return "https://upload.example/single", nil
+}
+
+func (b *receiptBarrierBackend) Upload(ctx context.Context, _ string, body io.Reader, _ int64) error {
+	if _, err := io.Copy(io.Discard, body); err != nil {
+		return err
+	}
+	b.started <- struct{}{}
+	select {
+	case <-b.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestConcurrentSuccessfulUploadsBothPublishReceipt(t *testing.T) {
+	const payload = "receipt race"
+	root := t.TempDir()
+	source := writeUploadTestFile(t, payload)
+	oid := fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
+	file := lfs.LfsFileInfo{Oid: oid, Name: source, Size: int64(len(payload))}
+	backend := &receiptBarrierBackend{started: make(chan struct{}, 2), release: make(chan struct{})}
+	rt := &pushRuntime{
+		Backend:        backend,
+		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+		DRSObjectsRoot: filepath.Join(root, "drs", "objects"),
+		Scope:          pushScope{Organization: "org", Project: "project", Bucket: "bucket"},
+	}
+	obj, err := scopedDRSObjectForPush(rt, oid, source, file.Size, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := uploadedPushReceiptPath(rt, oid, file, obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := uploadCandidate{oid: oid, obj: obj, file: file, size: file.Size, src: source, receipt: receipt}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			session := &batchSyncSession{ctx: ctx, rt: rt}
+			results <- session.uploadCandidate(ctx, candidate, false)
+		}()
+	}
+	for range 2 {
+		select {
+		case <-backend.started:
+		case err := <-results:
+			t.Fatalf("upload stopped before the barrier: %v", err)
+		}
+	}
+	close(backend.release)
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Errorf("successful upload failed to publish its receipt: %v", err)
+		}
+	}
+	if _, err := os.Stat(receipt); err != nil {
+		t.Fatalf("uploaded receipt missing: %v", err)
+	}
+	if pending, err := hasPendingPushUpload(rt, oid); pending || err != nil {
+		t.Fatalf("pending marker after success = %t, %v", pending, err)
+	}
+}
+
 func TestMetadataRegistrationResumesAfterSuccessfulUpload(t *testing.T) {
 	const payload = "cached-payload"
 	sum := sha256.Sum256([]byte(payload))
@@ -129,8 +204,15 @@ func TestMetadataRegistrationResumesAfterSuccessfulUpload(t *testing.T) {
 		}
 	}
 
+	syncBatch := func(session *batchSyncSession) error {
+		presence, err := session.lookupScopedPresence()
+		if err != nil {
+			return err
+		}
+		return session.syncObjects([]string{oid}, presence)
+	}
 	first := newSession()
-	if err := first.syncObjects([]string{oid}); err == nil || !strings.Contains(err.Error(), "simulated upload URL resolution failure") {
+	if err := syncBatch(first); err == nil || !strings.Contains(err.Error(), "simulated upload URL resolution failure") {
 		t.Fatalf("first upload error = %v, want upload URL resolution failure", err)
 	}
 	if registrationCalls != 0 {
@@ -144,13 +226,13 @@ func TestMetadataRegistrationResumesAfterSuccessfulUpload(t *testing.T) {
 		t.Fatalf("failed upload removed pending marker: %v", err)
 	}
 
-	if err := newSession().syncObjects([]string{oid}); err == nil || !strings.Contains(err.Error(), "bulk register failed") {
+	if err := syncBatch(newSession()); err == nil || !strings.Contains(err.Error(), "bulk register failed") {
 		t.Fatalf("metadata error = %v, want registration failure", err)
 	}
 	if err := os.Remove(cachePath); err != nil {
 		t.Fatal(err)
 	}
-	if err := newSession().syncObjects([]string{oid}); err != nil {
+	if err := syncBatch(newSession()); err != nil {
 		t.Fatalf("metadata retry failed: %v", err)
 	}
 	if registrationCalls != 2 {

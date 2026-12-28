@@ -71,8 +71,6 @@ func BatchSyncForPush(cl *remoteruntime.GitContext, ctx context.Context, files m
 		rt:             newPushRuntime(cl),
 		reporter:       reporter,
 		drsObjByOID:    make(map[string]*drsapi.DrsObject),
-		existingByHash: make(map[string][]drsapi.DrsObject),
-		presentInScope: make(map[string]bool),
 		uploadRequired: make(map[string]bool),
 	}
 	if len(files) == 0 {
@@ -90,11 +88,15 @@ func BatchSyncForPush(cl *remoteruntime.GitContext, ctx context.Context, files m
 	log := drslog.RepositoryLogger(session.rt.Logger)
 	log.InfoContext(ctx, "checking push metadata", "objects", len(session.oids))
 	oids := session.oids
+	scopedPresence, err := session.lookupScopedPresence()
+	if err != nil {
+		return err
+	}
 	total := len(oids)
 	for start := 0; start < total; start += metadataRegisterBatchSize {
 		end := min(start+metadataRegisterBatchSize, total)
 		fmt.Fprintf(os.Stdout, "DRS: synchronizing objects %d-%d of %d\n", start+1, end, total)
-		if err := session.syncObjects(oids[start:end]); err != nil {
+		if err := session.syncObjects(oids[start:end], scopedPresence); err != nil {
 			return err
 		}
 	}
@@ -107,11 +109,11 @@ func BatchSyncForPush(cl *remoteruntime.GitContext, ctx context.Context, files m
 	return nil
 }
 
-func (s *batchSyncSession) syncObjects(oids []string) error {
+func (s *batchSyncSession) syncObjects(oids []string, scopedPresence map[string]bool) error {
 	s.oids = oids
 	clear(s.drsObjByOID)
 	clear(s.uploadRequired)
-	if err := s.lookupMetadata(); err != nil {
+	if err := s.lookupMetadata(scopedPresence); err != nil {
 		return err
 	}
 	registrations, err := s.planMetadataRegistration()
@@ -191,13 +193,12 @@ func (s *batchSyncSession) normalizeFiles(files map[string]lfs.LfsFileInfo) {
 	sort.Strings(s.oids)
 }
 
-func (s *batchSyncSession) lookupMetadata() error {
-	s.existingByHash = make(map[string][]drsapi.DrsObject, len(s.oids))
-	s.presentInScope = make(map[string]bool, len(s.oids))
+func (s *batchSyncSession) lookupScopedPresence() (map[string]bool, error) {
 	if strings.TrimSpace(s.rt.Scope.Organization) == "" || strings.TrimSpace(s.rt.Scope.Project) == "" {
 		s.debug("bulk missing sha256 check requires an organization and project; using legacy metadata lookup")
-		return s.lookupMetadataLegacy()
+		return nil, nil
 	}
+	present := make(map[string]bool, len(s.oids))
 	batches := chunkStrings(s.oids, metadataExistenceBatchSize)
 	for idx, batch := range batches {
 		fmt.Fprintf(os.Stdout, "DRS: checking remote metadata existence batch %d/%d (%d object(s))\n", idx+1, len(batches), len(batch))
@@ -207,9 +208,9 @@ func (s *batchSyncSession) lookupMetadata() error {
 			if errors.Is(err, lookup.ErrBulkMissingSHA256Unsupported) {
 				fmt.Fprintln(os.Stdout, "DRS: remote Syfon does not support bulk SHA-256 existence checks; falling back to legacy metadata lookup")
 				s.debug("bulk missing sha256 endpoint unsupported; using legacy metadata lookup")
-				return s.lookupMetadataLegacy()
+				return nil, nil
 			}
-			return fmt.Errorf("batch metadata existence check failed: %w", err)
+			return nil, fmt.Errorf("batch metadata existence check failed: %w", err)
 		}
 		missingSet := make(map[string]struct{}, len(missing))
 		for _, oid := range missing {
@@ -217,8 +218,20 @@ func (s *batchSyncSession) lookupMetadata() error {
 		}
 		for _, oid := range batch {
 			_, isMissing := missingSet[oid]
-			s.presentInScope[oid] = !isMissing
+			present[oid] = !isMissing
 		}
+	}
+	return present, nil
+}
+
+func (s *batchSyncSession) lookupMetadata(scopedPresence map[string]bool) error {
+	s.existingByHash = make(map[string][]drsapi.DrsObject, len(s.oids))
+	s.presentInScope = make(map[string]bool, len(s.oids))
+	if scopedPresence == nil {
+		return s.lookupMetadataLegacy()
+	}
+	for _, oid := range s.oids {
+		s.presentInScope[oid] = scopedPresence[oid]
 	}
 
 	missingOIDs := make([]string, 0)
@@ -246,7 +259,11 @@ func (s *batchSyncSession) lookupMetadata() error {
 		if !s.presentInScope[oid] {
 			continue
 		}
-		if s.rt.Tuning.ForceUpload || s.rt.Scope.Bucket != "" {
+		pending, err := hasPendingPushUpload(s.rt, oid)
+		if err != nil {
+			return fmt.Errorf("check pending upload for oid %s: %w", oid, err)
+		}
+		if s.rt.Tuning.ForceUpload || pending {
 			urlOIDs = append(urlOIDs, oid)
 			continue
 		}
@@ -268,7 +285,6 @@ func (s *batchSyncSession) lookupMetadata() error {
 }
 
 func (s *batchSyncSession) lookupMetadataLegacy() error {
-	s.existingByHash = make(map[string][]drsapi.DrsObject, len(s.oids))
 	batches := chunkStrings(s.oids, metadataLookupBatchSize)
 	for idx, batch := range batches {
 		fmt.Fprintf(os.Stdout, "DRS: checking remote metadata batch %d/%d (%d checksum(s), one Syfon request)\n", idx+1, len(batches), len(batch))
@@ -320,6 +336,10 @@ func (s *batchSyncSession) planMetadataRegistration() ([]pushRegistration, error
 		if idx > 0 && idx%500 == 0 {
 			s.debug("processing metadata object", "object", idx, "total", len(s.oids))
 		}
+		recs, lookedUp := s.existingByHash[oid]
+		if s.presentInScope[oid] && !lookedUp && !s.rt.Tuning.ForceUpload {
+			continue
+		}
 		pendingUpload, err := hasPendingPushUpload(s.rt, oid)
 		if err != nil {
 			return nil, fmt.Errorf("check pending upload for oid %s: %w", oid, err)
@@ -330,25 +350,20 @@ func (s *batchSyncSession) planMetadataRegistration() ([]pushRegistration, error
 		}
 		s.drsObjByOID[oid] = obj
 
-		recs := s.existingByHash[oid]
 		if s.presentInScope[oid] {
 			match, matchErr := lookup.FindMatchingRecord(recs, s.rt.Scope.Organization, s.rt.Scope.Project)
 			if matchErr != nil || match == nil {
 				if s.rt.Tuning.ForceUpload {
 					return nil, fmt.Errorf("force upload requires the existing scoped record for oid %s", oid)
 				}
-				if s.rt.Scope.Bucket != "" {
-					return nil, fmt.Errorf("cannot resolve the existing scoped record for oid %s", oid)
-				}
+				return nil, fmt.Errorf("cannot resolve the existing scoped record for oid %s", oid)
 			}
-			if matchErr == nil && match != nil {
-				s.drsObjByOID[oid] = match
-				if localObj, readErr := localdrsobject.ReadObject(s.rt.DRSObjectsRoot, oid); readErr == nil {
-					if localURL := firstAccessURL(localObj); localURL != "" && localURL != firstAccessURL(match) {
-						obj.Id = match.Id
-						s.drsObjByOID[oid] = obj
-						register(oid, obj)
-					}
+			s.drsObjByOID[oid] = match
+			if localObj, readErr := localdrsobject.ReadObject(s.rt.DRSObjectsRoot, oid); readErr == nil {
+				if localURL := firstAccessURL(localObj); localURL != "" && localURL != firstAccessURL(match) {
+					obj.Id = match.Id
+					s.drsObjByOID[oid] = obj
+					register(oid, obj)
 				}
 			}
 			s.uploadRequired[oid] = s.rt.Tuning.ForceUpload || pendingUpload
@@ -866,17 +881,11 @@ func (s *batchSyncSession) uploadCandidate(ctx context.Context, c uploadCandidat
 		return fmt.Errorf("upload %s (oid %s): %w", c.file.Name, c.oid, err)
 	}
 	if c.receipt != "" {
-		pending, err := pendingPushUploadPath(s.rt, c.oid)
-		if err != nil {
-			return err
-		}
-		if err := os.Rename(pending, c.receipt); err != nil {
+		if err := writePushMarker(c.receipt); err != nil {
 			return fmt.Errorf("record upload receipt for oid %s: %w", c.oid, err)
 		}
-		if err := syncPushMarkerDirectory(filepath.Dir(pending)); err != nil {
-			return err
-		}
-	} else if err := clearPendingPushUpload(s.rt, c.oid); err != nil {
+	}
+	if err := clearPendingPushUpload(s.rt, c.oid); err != nil {
 		return fmt.Errorf("clear pending upload for oid %s: %w", c.oid, err)
 	}
 	s.reportUploadCompleted(c)

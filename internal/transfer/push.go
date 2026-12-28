@@ -9,8 +9,12 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/calypr/git-drs/internal/config"
+	"github.com/calypr/git-drs/internal/drslog"
 	localdrsobject "github.com/calypr/git-drs/internal/drsobject"
 	"github.com/calypr/git-drs/internal/lfs"
 	"github.com/calypr/git-drs/internal/lookup"
@@ -82,7 +86,8 @@ func BatchSyncForPushWithSummary(cl *remoteruntime.GitContext, ctx context.Conte
 
 	session.debug("normalizing push files")
 	session.normalizeFiles(files)
-	session.debug("looking up push metadata", "objects", len(session.oids))
+	log := drslog.RepositoryLogger(session.rt.Logger)
+	log.InfoContext(ctx, "checking push metadata", "objects", len(session.oids))
 	if err := session.lookupMetadata(); err != nil {
 		return PushSyncSummary{}, err
 	}
@@ -90,6 +95,7 @@ func BatchSyncForPushWithSummary(cl *remoteruntime.GitContext, ctx context.Conte
 	if err := session.ensureMetadataRegistered(); err != nil {
 		return PushSyncSummary{}, err
 	}
+	log.InfoContext(ctx, "checking registered payloads")
 	if err := session.checkRegisteredPayloads(); err != nil {
 		return PushSyncSummary{}, err
 	}
@@ -101,6 +107,7 @@ func BatchSyncForPushWithSummary(cl *remoteruntime.GitContext, ctx context.Conte
 	}
 	session.debug("identified upload candidates", "objects", len(candidates))
 	if len(candidates) == 0 {
+		log.InfoContext(ctx, "no payload uploads scheduled", "skipped_unavailable", session.skippedUnavailable)
 		return PushSyncSummary{SkippedUnavailable: session.skippedUnavailable}, nil
 	}
 
@@ -768,7 +775,7 @@ func localObjectHasResolvableAccessMethod(objectsRoot, oid string) bool {
 	return err == nil && hasResolvableAccessMethod(obj)
 }
 
-func (s *batchSyncSession) executeUploadPlan(candidates []uploadCandidate) error {
+func (s *batchSyncSession) executeUploadPlan(candidates []uploadCandidate) (retErr error) {
 	threshold := s.rt.Tuning.MultiPartThreshold
 	if threshold <= 0 {
 		threshold = config.DefaultMultipartThresholdMiB * 1024 * 1024
@@ -779,9 +786,31 @@ func (s *batchSyncSession) executeUploadPlan(candidates []uploadCandidate) error
 	}
 
 	small, large := splitCandidatesByThreshold(candidates, threshold)
-	s.rt.Logger.InfoContext(s.ctx, "upload plan prepared", "total", len(candidates), "parallel_small", len(small), "sequential_large", len(large))
+	log := drslog.RepositoryLogger(s.rt.Logger)
+	plan := buildUploadPlanSummary(candidates)
+	start := time.Now()
+	var completedFiles, completedBytes atomic.Int64
+	log.InfoContext(s.ctx, "upload plan prepared", "total", plan.TotalFiles, "bytes", plan.TotalBytes,
+		"parallel_small", len(small), "sequential_large", len(large), "concurrency", concurrency, "multipart_threshold_bytes", threshold)
+	defer func() {
+		fields := []any{"total", plan.TotalFiles, "completed", completedFiles.Load(),
+			"remaining", int64(plan.TotalFiles) - completedFiles.Load(), "completed_bytes", completedBytes.Load(), "elapsed", time.Since(start)}
+		if retErr != nil {
+			log.ErrorContext(s.ctx, "upload plan failed", append(fields, "error", retErr)...)
+			return
+		}
+		log.InfoContext(s.ctx, "upload plan completed", fields...)
+	}()
+	upload := func(ctx context.Context, c uploadCandidate, multipart bool) error {
+		if err := s.uploadCandidate(ctx, c, multipart); err != nil {
+			return err
+		}
+		completedFiles.Add(1)
+		completedBytes.Add(c.size)
+		return nil
+	}
 	if s.reporter != nil {
-		s.reporter.OnUploadPlan(buildUploadPlanSummary(candidates))
+		s.reporter.OnUploadPlan(plan)
 	}
 
 	if len(small) > 0 {
@@ -790,7 +819,7 @@ func (s *batchSyncSession) executeUploadPlan(candidates []uploadCandidate) error
 		for i := 0; i < min(concurrency, len(small)); i++ {
 			eg.Go(func() error {
 				for c := range queue {
-					if err := s.uploadCandidate(egCtx, c); err != nil {
+					if err := upload(egCtx, c, false); err != nil {
 						return err
 					}
 				}
@@ -814,22 +843,48 @@ func (s *batchSyncSession) executeUploadPlan(candidates []uploadCandidate) error
 	}
 
 	for _, c := range large {
-		if err := s.uploadCandidate(s.ctx, c); err != nil {
+		if err := upload(s.ctx, c, true); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *batchSyncSession) uploadCandidate(ctx context.Context, c uploadCandidate) error {
+func (s *batchSyncSession) uploadCandidate(ctx context.Context, c uploadCandidate, multipart bool) (retErr error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	log := drslog.RepositoryLogger(s.rt.Logger).With("path", c.file.Name, "oid", c.oid, "did", c.obj.Id,
+		"bytes", c.size, "multipart", multipart || c.size >= sycommon.FileSizeLimit)
+	start := time.Now()
+	var mu sync.Mutex
+	var nextProgressLog time.Time
+	var bytesProcessed int64
+	log.InfoContext(ctx, "upload started")
+	defer func() {
+		if retErr != nil {
+			mu.Lock()
+			processed := bytesProcessed
+			mu.Unlock()
+			log.WarnContext(ctx, "upload failed", "bytes_processed", processed, "elapsed", time.Since(start), "error", retErr)
+			return
+		}
+		log.InfoContext(ctx, "upload completed", "elapsed", time.Since(start))
+	}()
 	if err := markPendingPushUpload(s.rt, c.oid); err != nil {
 		return fmt.Errorf("record pending upload for oid %s: %w", c.oid, err)
 	}
 	s.reportUploadStarted(c)
-	if err := uploadFileForCandidate(s.rt, s.progressContextForCandidate(ctx, c), c); err != nil {
+	uploadCtx := s.progressContextForCandidate(ctx, c, func(ev sycommon.ProgressEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		bytesProcessed = max(bytesProcessed, ev.BytesSoFar)
+		if now := time.Now(); bytesProcessed > 0 && !now.Before(nextProgressLog) {
+			log.InfoContext(ctx, "upload progress", "bytes_processed", bytesProcessed, "elapsed", now.Sub(start))
+			nextProgressLog = now.Add(30 * time.Second)
+		}
+	})
+	if err := uploadFileForCandidate(s.rt, uploadCtx, c); err != nil {
 		return fmt.Errorf("upload %s (oid %s): %w", c.file.Name, c.oid, err)
 	}
 	if err := clearPendingPushUpload(s.rt, c.oid); err != nil {
@@ -857,23 +912,23 @@ func buildUploadPlanSummary(candidates []uploadCandidate) UploadPlanSummary {
 	}
 }
 
-func (s *batchSyncSession) progressContextForCandidate(ctx context.Context, c uploadCandidate) context.Context {
-	if s.reporter == nil {
-		return ctx
-	}
+func (s *batchSyncSession) progressContextForCandidate(ctx context.Context, c uploadCandidate, logProgress func(sycommon.ProgressEvent)) context.Context {
 	ctx = sycommon.WithOid(ctx, c.oid)
 	return sycommon.WithProgress(ctx, func(ev sycommon.ProgressEvent) error {
 		if ev.Event != "progress" {
 			return nil
 		}
-		s.reporter.OnUploadProgress(UploadProgressEvent{
-			OID:            c.oid,
-			Path:           c.file.Name,
-			BytesSoFar:     ev.BytesSoFar,
-			BytesSinceLast: ev.BytesSinceLast,
-			TotalBytes:     c.size,
-			Phase:          UploadProgressUploading,
-		})
+		logProgress(ev)
+		if s.reporter != nil {
+			s.reporter.OnUploadProgress(UploadProgressEvent{
+				OID:            c.oid,
+				Path:           c.file.Name,
+				BytesSoFar:     ev.BytesSoFar,
+				BytesSinceLast: ev.BytesSinceLast,
+				TotalBytes:     c.size,
+				Phase:          UploadProgressUploading,
+			})
+		}
 		return nil
 	})
 }

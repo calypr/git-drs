@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -114,13 +115,14 @@ func TestFailedPayloadUploadIsRetriedAfterMetadataRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	backend := &failFirstResolveUploadBackend{}
+	var log bytes.Buffer
 	newSession := func() *batchSyncSession {
 		return &batchSyncSession{
 			ctx: context.Background(),
 			rt: &pushRuntime{
 				API:            &remoteruntime.GitContext{Client: apiClient, Endpoint: "http://example.test", Organization: "org", ProjectId: "project"},
 				Backend:        backend,
-				Logger:         slog.Default(),
+				Logger:         slog.New(slog.NewTextHandler(&log, nil)),
 				Scope:          pushScope{Organization: "org", Project: "project"},
 				Tuning:         pushTuning{MultiPartThreshold: 1024, UploadConcurrency: 1},
 				ObjectsRoot:    objectsRoot,
@@ -181,6 +183,18 @@ func TestFailedPayloadUploadIsRetriedAfterMetadataRegistration(t *testing.T) {
 	}
 	if _, err := os.Stat(markerPath); !os.IsNotExist(err) {
 		t.Fatalf("successful retry left pending marker, stat error = %v", err)
+	}
+	for _, want := range []string{
+		`msg="upload started"`, `path=data/payload.bin`, "oid=" + oid,
+		`msg="upload transfer starting"`,
+		`msg="upload failed"`, "simulated upload URL resolution failure", "bytes_processed=0",
+		`msg="upload plan failed" total=1 completed=0 remaining=1 completed_bytes=0`,
+		`msg="upload progress"`, "bytes_processed=14", `msg="upload completed"`,
+		`msg="upload plan completed" total=1 completed=1 remaining=0 completed_bytes=14`,
+	} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("missing default log entry %q in:\n%s", want, log.String())
+		}
 	}
 }
 

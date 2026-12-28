@@ -113,6 +113,10 @@ func TestInfoFileDoesNotWriteToConsole(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = Close() })
 	InfoFile("Skipping unsupported access method", "url_scheme", "gs")
+	repositoryLogger := RepositoryLogger(logger)
+	repositoryLogger.Info("upload started")
+	repositoryLogger.Debug("filtered repository debug entry")
+	repositoryLogger.Warn("upload failed", "error", "token=example-secret")
 	logger.Info("ordinary console message")
 	if err := Close(); err != nil {
 		t.Fatal(err)
@@ -122,8 +126,14 @@ func TestInfoFileDoesNotWriteToConsole(t *testing.T) {
 	if err != nil || !bytes.Contains(contents, []byte("Skipping unsupported access method")) || !bytes.Contains(contents, []byte("url_scheme=gs")) || bytes.Contains(contents, []byte("after close")) {
 		t.Fatalf("file-only entry missing or written after close: %s, %v", contents, err)
 	}
+	if !bytes.Contains(contents, []byte("upload started")) || !bytes.Contains(contents, []byte("upload failed")) ||
+		bytes.Contains(contents, []byte("filtered repository debug entry")) || bytes.Contains(contents, []byte("example-secret")) {
+		t.Fatalf("unexpected repository diagnostics: %s", contents)
+	}
 	contents, err = os.ReadFile(stderrPath)
-	if err != nil || bytes.Contains(contents, []byte("Skipping unsupported access method")) || !bytes.Contains(contents, []byte("ordinary console message")) {
+	if err != nil || bytes.Contains(contents, []byte("Skipping unsupported access method")) ||
+		bytes.Contains(contents, []byte("upload started")) || bytes.Contains(contents, []byte("upload failed")) ||
+		!bytes.Contains(contents, []byte("ordinary console message")) {
 		t.Fatalf("stderr routing changed: %s, %v", contents, err)
 	}
 	contents, err = os.ReadFile(stdoutPath)

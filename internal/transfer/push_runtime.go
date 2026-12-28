@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/calypr/git-drs/internal/config"
+	"github.com/calypr/git-drs/internal/drslog"
 	localdrsobject "github.com/calypr/git-drs/internal/drsobject"
 	"github.com/calypr/git-drs/internal/lfs"
 	"github.com/calypr/git-drs/internal/remoteruntime"
@@ -332,6 +333,8 @@ func uploadFileForObjectWithSHA256(rt *pushRuntime, ctx context.Context, drsObje
 	if rt.Backend == nil {
 		return fmt.Errorf("upload backend is required")
 	}
+	drslog.RepositoryLogger(rt.Logger).InfoContext(ctx, "upload transfer starting",
+		"oid", sycommon.GetOid(ctx), "did", drsObject.Id, "bytes", fileSize, "multipart", forceMultipart || fileSize >= sycommon.FileSizeLimit)
 	if forceMultipart {
 		if err := syupload.Upload(ctx, rt.Backend, filePath, objectKey, drsObject.Id, rt.Scope.Bucket, scopedUploadMetadata(rt), false, true); err != nil {
 			return fmt.Errorf("upload error: %w", err)

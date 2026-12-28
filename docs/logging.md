@@ -25,6 +25,18 @@ Each linked worktree has its own log. Ordinary CLI log messages also go to
 stderr. HTTP diagnostics and messages about skipped unsupported access methods
 go only to the log file.
 
+## Diagnose a push
+
+At the default `info` level, the repository log records push stages and
+per-file upload starts, progress, and outcomes. Use the file path, SHA-256
+OID, DRS ID, and timestamps to correlate events with Syfon. Progress reports
+bytes processed by the client. The completion entry confirms that the upload
+returned successfully and its pending marker was cleared.
+
+On failure, the upload plan records how many files and bytes completed and
+how many files remain. The final push error identifies the phase that failed,
+including Git ref publication and the synchronization acknowledgment.
+
 ## Set the log level
 
 The default level is `info`. Set a level for this repository:

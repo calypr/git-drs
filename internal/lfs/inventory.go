@@ -32,6 +32,7 @@ type LfsFileInfo struct {
 }
 
 const MaxPointerFileBytes int64 = 64 << 10
+const placeholderPointerMarker = "ext-0-gitdrsplaceholder sha256:"
 
 func IsLFSTracked(path string) (bool, error) {
 	if path == "" {
@@ -112,6 +113,27 @@ func GetReachablePointerFilesForRefInRepository(ctx context.Context, repositoryR
 		return nil, err
 	}
 	return files, nil
+}
+
+func AddReachablePlaceholders(ctx context.Context, ref string, files map[string]LfsFileInfo) error {
+	repoDir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	paths, err := grepRefPaths(ctx, repoDir, ref, placeholderPointerMarker)
+	if err != nil {
+		return fmt.Errorf("git grep failed for %s: %w", ref, err)
+	}
+	candidates := make(map[string]LfsFileInfo, len(paths))
+	if err := addFilesFromPaths(ctx, repoDir, ref, paths, candidates); err != nil {
+		return err
+	}
+	for path, file := range candidates {
+		if file.Placeholder {
+			files[path] = file
+		}
+	}
+	return nil
 }
 
 // GetTrackedLfsFiles scans the current checkout and returns files that are LFS
@@ -251,7 +273,7 @@ func GetTrackedLfsFileAt(ctx context.Context, repoDir, path string) (LfsFileInfo
 }
 
 func addFilesFromRef(ctx context.Context, repoDir, ref string, lfsFileMap map[string]LfsFileInfo) error {
-	paths, err := grepPointerPaths(ctx, repoDir, ref)
+	paths, err := grepRefPaths(ctx, repoDir, ref, "https://git-lfs.github.com/spec/v1", "https://calypr.github.io/spec/v1")
 	if err != nil {
 		return fmt.Errorf("git grep failed for %s: %w", ref, err)
 	}
@@ -510,8 +532,13 @@ func readIndexPointerInfo(ctx context.Context, repoDir, path string) (LfsFileInf
 	}, true
 }
 
-func grepPointerPaths(ctx context.Context, repoDir, ref string) ([]string, error) {
-	cmd := exec.CommandContext(ctx, "git", "grep", "-z", "-l", "-e", "https://git-lfs.github.com/spec/v1", "-e", "https://calypr.github.io/spec/v1", ref, "--")
+func grepRefPaths(ctx context.Context, repoDir, ref string, patterns ...string) ([]string, error) {
+	args := []string{"grep", "-z", "-l", "-F"}
+	for _, pattern := range patterns {
+		args = append(args, "-e", pattern)
+	}
+	args = append(args, ref, "--")
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = repoDir
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -607,8 +634,8 @@ func parseLFSPointer(content string) (lfsPointer, bool) {
 				return lfsPointer{}, false
 			}
 		}
-		if strings.HasPrefix(line, "ext-0-gitdrsplaceholder sha256:") {
-			placeholderOID = strings.TrimPrefix(line, "ext-0-gitdrsplaceholder sha256:")
+		if value, ok := strings.CutPrefix(line, placeholderPointerMarker); ok {
+			placeholderOID = value
 		}
 	}
 

@@ -31,8 +31,6 @@ var runCommand = func(ctx context.Context, name string, args ...string) ([]byte,
 var gitPushURLPattern = regexp.MustCompile(`(?i)(?:https?|ssh|git)://[^\s'"<>]+`)
 var gitPushAuthHeaderPattern = regexp.MustCompile(`(?i)((?:proxy-)?authorization\s*:\s*(?:basic|bearer)\s+)[^\s,;]+`)
 
-var getReachablePointerFilesForRefFn = lfs.GetReachablePointerFilesForRef
-
 var Cmd = &cobra.Command{
 	Use:   "push [remote-name]",
 	Short: "Upload/register DRS objects and push Git refs",
@@ -114,11 +112,9 @@ var Cmd = &cobra.Command{
 			return fmt.Errorf("failed to discover LFS files to push: %w", err)
 		}
 		if state.AckOID != "" && !pushForceUpload {
-			currentFiles, err := getReachablePointerFilesForRefFn(state.TargetOID, myLogger)
-			if err != nil {
+			if err := lfs.AddReachablePlaceholders(ctx, state.TargetOID, lfsFiles); err != nil {
 				return fmt.Errorf("failed to discover placeholder files to push: %w", err)
 			}
-			includeReachablePlaceholders(lfsFiles, currentFiles)
 		}
 		uniqueOIDs := countUniqueOIDs(lfsFiles)
 		if state.AckOID == "" {
@@ -189,14 +185,6 @@ func countUniqueOIDs(files map[string]lfs.LfsFileInfo) int {
 		seen[oid] = struct{}{}
 	}
 	return len(seen)
-}
-
-func includeReachablePlaceholders(files, current map[string]lfs.LfsFileInfo) {
-	for path, info := range current {
-		if info.Placeholder {
-			files[path] = info
-		}
-	}
 }
 
 func gitOutput(ctx context.Context, args ...string) (string, error) {

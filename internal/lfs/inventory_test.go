@@ -96,6 +96,37 @@ func TestParsePlaceholderPointer(t *testing.T) {
 	}
 }
 
+func TestAddReachablePlaceholdersKeepsUnchangedPlaceholderPaths(t *testing.T) {
+	repo := t.TempDir()
+	gitTestCommand(t, repo, "init", "-q")
+	gitTestCommand(t, repo, "config", "user.email", "test@example.com")
+	gitTestCommand(t, repo, "config", "user.name", "test")
+	oid := strings.Repeat("a", 64)
+	pointer := "version https://git-lfs.github.com/spec/v1\r\noid sha256:" + oid + "\r\nsize 7\r\n"
+	for path, content := range map[string]string{
+		"placeholder with spaces.bin": pointer + "  " + placeholderPointerMarker + oid + "\r\n",
+		"ordinary.bin":                pointer,
+		"mismatched.bin":              pointer + placeholderPointerMarker + strings.Repeat("b", 64) + "\r\n",
+		"readme.txt":                  "example: " + placeholderPointerMarker + oid,
+	} {
+		if err := os.WriteFile(filepath.Join(repo, path), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitTestCommand(t, repo, "add", ".")
+	gitTestCommand(t, repo, "commit", "-qm", "add pointers")
+	t.Chdir(repo)
+
+	files := map[string]LfsFileInfo{"already selected.bin": {Oid: strings.Repeat("c", 64)}}
+	if err := AddReachablePlaceholders(context.Background(), "HEAD", files); err != nil {
+		t.Fatal(err)
+	}
+	placeholder := files["placeholder with spaces.bin"]
+	if len(files) != 2 || !placeholder.Placeholder || placeholder.Oid != oid || placeholder.Size != 7 || files["already selected.bin"].Oid == "" {
+		t.Fatalf("unexpected push inventory: %+v", files)
+	}
+}
+
 func TestParseLFSPointerRejectsUnknownSHA256Version(t *testing.T) {
 	oid := strings.Repeat("a", 64)
 	if _, ok := parseLFSPointer("version https://example.invalid/spec/v1\noid sha256:" + oid + "\nsize 7\n"); ok {

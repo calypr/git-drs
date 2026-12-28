@@ -10,9 +10,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/calypr/git-drs/internal/lfs"
-	"github.com/go-git/go-billy/v5/osfs"
+	"github.com/gofrs/flock"
 )
 
 type SmudgeDownloadFunc func(ctx context.Context, oid, cachePath string) error
@@ -105,12 +106,9 @@ func smudgeContentBytes(ctx context.Context, objectsRoot, pathname string, ptrBy
 	}
 
 	stagePath := cachePath + ".git-drs-smudge"
-	lock, err := osfs.New(filepath.Dir(stagePath)).OpenFile(filepath.Base(stagePath)+".lock", os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return fmt.Errorf("smudge: open cache lock: %w", err)
-	}
+	lock := flock.New(stagePath + ".lock")
 	defer lock.Close()
-	if err := lock.Lock(); err != nil {
+	if _, err := lock.TryLockContext(ctx, 100*time.Millisecond); err != nil {
 		return fmt.Errorf("smudge: acquire cache lock: %w", err)
 	}
 	if err := ctx.Err(); err != nil {

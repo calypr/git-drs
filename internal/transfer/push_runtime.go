@@ -27,7 +27,7 @@ import (
 	"github.com/calypr/syfon/client/logs"
 	syservices "github.com/calypr/syfon/client/services"
 	sytransfer "github.com/calypr/syfon/client/transfer"
-	syupload "github.com/calypr/syfon/client/transfer/upload"
+	"github.com/calypr/syfon/client/transfer/engine"
 )
 
 type pushScope struct {
@@ -312,7 +312,7 @@ func uploadFileForCandidate(rt *pushRuntime, ctx context.Context, candidate uplo
 type signingPushBackend struct {
 	*syservices.DataService
 	guid, bucket string
-	unregistered bool
+	useScopedKey bool
 	metadata     sycommon.FileMetadata
 	log          *logs.Gen3Logger
 }
@@ -324,7 +324,7 @@ func (b signingPushBackend) ResolveUploadURL(_ context.Context, _, key string, _
 }
 
 func (b signingPushBackend) InitMultipartUploadWithMetadata(ctx context.Context, _, key, bucket string, metadata sycommon.FileMetadata) (string, string, error) {
-	if b.unregistered {
+	if b.useScopedKey {
 		// A project-scoped path selects the bucket target without looking up a
 		// DRS ID. A leading slash also selects this route for bare object keys.
 		return b.DataService.InitMultipartUploadWithMetadata(ctx, "", "/"+strings.TrimLeft(key, "/"), bucket, metadata)
@@ -399,28 +399,57 @@ func uploadFileForObjectWithSHA256(rt *pushRuntime, ctx context.Context, candida
 	log.InfoContext(ctx, "upload transfer starting", "bytes", fileSize, "multipart", forceMultipart || fileSize >= sycommon.FileSizeLimit)
 	metadata := scopedUploadMetadata(rt)
 	checkpointID := drsObject.Id
+	expectedLocation := ""
+	useScopedKey := candidate.unregistered
+	if candidate.retarget && (forceMultipart || fileSize >= sycommon.FileSizeLimit) {
+		location, method, err := localdrsobject.BuildAccessURL(rt.Scope.Bucket, "", objectKey, "", "")
+		if err != nil {
+			return fmt.Errorf("resolve new multipart upload target: %w", err)
+		}
+		if method != "s3" || location != firstAccessURL(drsObject) {
+			return fmt.Errorf("multipart upload target for oid %s is outside the configured S3 bucket and key", candidate.oid)
+		}
+		useScopedKey = true
+		expectedLocation = location
+	}
 	if data, ok := backend.(*syservices.DataService); ok {
-		if candidate.unregistered && (strings.TrimSpace(rt.Scope.Organization) == "" || strings.TrimSpace(rt.Scope.Bucket) == "" || objectKey == "") {
-			return fmt.Errorf("upload before DRS registration requires a scoped bucket and object key for %s", candidate.oid)
+		if useScopedKey && (strings.TrimSpace(rt.Scope.Organization) == "" || strings.TrimSpace(rt.Scope.Bucket) == "" || objectKey == "") {
+			return fmt.Errorf("upload to a new storage location requires a scoped bucket and object key for %s", candidate.oid)
 		}
 		if forceMultipart || fileSize >= sycommon.FileSizeLimit {
 			pending, err := pendingPushUploadPath(rt, candidate.oid)
 			if err != nil {
 				return err
 			}
-			checkpointID = fmt.Sprintf("git-drs-%x", sha256.Sum256([]byte(pending+"\x00"+drsObject.Id)))
+			identity := pending + "\x00" + drsObject.Id
+			if expectedLocation != "" {
+				identity += "\x00target-v2\x00" + expectedLocation
+			}
+			checkpointID = fmt.Sprintf("git-drs-%x", sha256.Sum256([]byte(identity)))
 		}
 		backend = signingPushBackend{
 			DataService:  data,
 			log:          logs.NewGen3Logger(log.With("component", "syfon upload")),
 			guid:         drsObject.Id,
 			bucket:       rt.Scope.Bucket,
-			unregistered: candidate.unregistered,
+			useScopedKey: useScopedKey,
 			metadata:     metadata,
 		}
 	}
-	if err := syupload.Upload(ctx, backend, filePath, objectKey, checkpointID, rt.Scope.Bucket, metadata, false, forceMultipart); err != nil {
+	uploader := engine.GenericUploader{Backend: backend}
+	location, err := uploader.UploadWithLocation(ctx, sytransfer.TransferRequest{
+		SourcePath:     filePath,
+		ObjectKey:      objectKey,
+		GUID:           checkpointID,
+		Bucket:         rt.Scope.Bucket,
+		Metadata:       metadata,
+		ForceMultipart: forceMultipart,
+	})
+	if err != nil {
 		return fmt.Errorf("upload error: %w", err)
+	}
+	if expectedLocation != "" && location != expectedLocation {
+		return fmt.Errorf("multipart completion did not confirm the new storage location %s for oid %s", expectedLocation, candidate.oid)
 	}
 	return nil
 }

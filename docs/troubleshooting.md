@@ -163,10 +163,20 @@ If the repo has never had a `git-drs` remote configured, run `git drs remote add
 
 ### Network timeout during push or download
 
-After an interrupted `git drs push`, retry from the checkout that contains
-the payloads. It keeps pending uploads and multipart checkpoints. A push
-also checks the S3 payload for registered objects at their managed storage
-keys so a retry from another checkout can recover when it has the bytes.
+After an interrupted `git drs push`, rerun the same command from the same
+checkout and remote. Multipart uploads skip completed parts while the local
+checkpoint and remote upload session are still available. Interrupted single
+PUTs restart from the beginning of the file.
+
+If an upload completed and the client saved its local receipt, the next push
+can retry Syfon registration without resending the file. Git publication
+happens after every batch succeeds.
+
+For a dangling Syfon record left by an earlier push, use the separate Gecko
+storage audit and cleanup procedure. Keep the Git pointer and recover the
+original bytes for files you want to restore. Check the branch's synchronization
+acknowledgment before relying on a retry, since a normal push limits its scan to
+newly reachable pointers.
 
 New repositories use multipart uploads at 128 MiB. If your repository has
 an older threshold, update it before retrying a large upload over a slow

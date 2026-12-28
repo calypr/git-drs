@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/calypr/git-drs/internal/gitrepo"
 	"github.com/calypr/git-drs/internal/lfs"
@@ -173,6 +174,54 @@ func TestSmudgeRetainsInterruptedDownloadOutsideCanonicalCache(t *testing.T) {
 	}
 	if got, err := os.ReadFile(cache); err != nil || string(got) != payload || out.String() != payload {
 		t.Fatalf("published cache = %q, output = %q, error = %v", got, out.String(), err)
+	}
+}
+
+func TestSmudgeCancelsWhileWaitingForCacheLock(t *testing.T) {
+	const payload = "payload"
+	pointer := pointerForOID(checksumForTestContent(payload), int64(len(payload)))
+	root := t.TempDir()
+	started, release := make(chan struct{}), make(chan struct{})
+	owner := make(chan error, 1)
+	go func() {
+		owner <- SmudgeContentWithObjectsRoot(t.Context(), root, "file.bin", strings.NewReader(pointer), io.Discard, nil,
+			func(_ context.Context, _, _ string) error {
+				close(started)
+				<-release
+				return io.ErrUnexpectedEOF
+			})
+	}()
+	defer func() {
+		close(release)
+		<-owner
+	}()
+	select {
+	case <-started:
+	case err := <-owner:
+		owner <- err
+		t.Fatalf("first smudge returned before acquiring the lock: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	waiter := make(chan error, 1)
+	go func() {
+		waiter <- SmudgeContentWithObjectsRoot(ctx, root, "file.bin", strings.NewReader(pointer), io.Discard, nil,
+			func(context.Context, string, string) error { return errors.New("second smudge started a download") })
+	}()
+	select {
+	case err := <-waiter:
+		t.Fatalf("second smudge returned before cancellation: %v", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case err := <-waiter:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("second smudge returned %v, want cancellation", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("second smudge is still waiting for the cache lock")
 	}
 }
 

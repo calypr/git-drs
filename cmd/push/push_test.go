@@ -14,7 +14,9 @@ import (
 	"testing"
 
 	"github.com/calypr/git-drs/internal/config"
+	"github.com/calypr/git-drs/internal/drsobject"
 	"github.com/calypr/git-drs/internal/testutils"
+	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -73,20 +75,29 @@ func TestPushRun_ReadOnlyTerraRemoteExplainsWhatWasNotPushed(t *testing.T) {
 }
 
 func TestPushPublishesBucketThenSyfonThenGit(t *testing.T) {
-	for _, mode := range []string{"single", "multipart"} {
+	for _, mode := range []string{"single", "multipart", "retarget", "wrong completion target"} {
 		t.Run(mode, func(t *testing.T) {
-			testPushPublicationOrder(t, mode == "multipart")
+			testPushPublicationOrder(t, mode)
 		})
 	}
 }
 
-func testPushPublicationOrder(t *testing.T, multipart bool) {
+func testPushPublicationOrder(t *testing.T, mode string) {
 	t.Helper()
+	multipart := mode != "single"
+	retarget := mode == "retarget" || mode == "wrong completion target"
 	payload := "expected object"
 	if multipart {
 		payload = strings.Repeat("p", 1<<20)
 	}
 	oid := fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
+	targetKey := oid
+	if retarget {
+		targetKey = "new-key"
+		oldForce := pushForceUpload
+		pushForceUpload = true
+		t.Cleanup(func() { pushForceUpload = oldForce })
+	}
 	remote := t.TempDir()
 	var uploads, registrations atomic.Int32
 	var bucketComplete atomic.Bool
@@ -94,9 +105,17 @@ func testPushPublicationOrder(t *testing.T, multipart bool) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.URL.Path == "/index/bulk/sha256/missing":
-			fmt.Fprintf(w, `{"checked":1,"missing_sha256":[%q]}`, oid)
+			if retarget {
+				fmt.Fprint(w, `{"checked":1,"missing_sha256":[]}`)
+			} else {
+				fmt.Fprintf(w, `{"checked":1,"missing_sha256":[%q]}`, oid)
+			}
 		case r.URL.Path == "/index/bulk/hashes":
-			fmt.Fprint(w, `{"results":{}}`)
+			if retarget {
+				fmt.Fprintf(w, `{"results":{%q:[{"did":"existing-did","size":%d,"hashes":{"sha256":%q},"controlled_access":["/organization/org/project/proj"],"access_methods":[{"type":"s3","access_url":{"url":"s3://bucket/old-key"}}]}]}}`, oid, len(payload), oid)
+			} else {
+				fmt.Fprint(w, `{"results":{}}`)
+			}
 		case strings.HasPrefix(r.URL.Path, "/data/upload/") && !multipart:
 			assert.Equal(t, oid, r.URL.Query().Get("key"))
 			assert.Equal(t, "org", r.URL.Query().Get("organization"))
@@ -110,7 +129,7 @@ func testPushPublicationOrder(t *testing.T, multipart bool) {
 				return
 			}
 			assert.Empty(t, request["guid"])
-			assert.Equal(t, "/"+oid, request["key"])
+			assert.Equal(t, "/"+targetKey, request["key"])
 			assert.Equal(t, "org", request["organization"])
 			assert.Equal(t, "proj", request["project"])
 			fmt.Fprint(w, `{"uploadId":"test-upload","guid":"server-guid"}`)
@@ -119,7 +138,11 @@ func testPushPublicationOrder(t *testing.T, multipart bool) {
 		case r.URL.Path == "/data/multipart/complete" && multipart:
 			assert.EqualValues(t, 1, uploads.Load())
 			bucketComplete.Store(true)
-			fmt.Fprintf(w, `{"objectUrl":"s3://bucket/%s"}`, oid)
+			key := targetKey
+			if mode == "wrong completion target" {
+				key = "old-key"
+			}
+			fmt.Fprintf(w, `{"object_url":"s3://bucket/%s"}`, key)
 		case r.URL.Path == "/bucket-upload":
 			got, err := io.ReadAll(r.Body)
 			if r.Method != http.MethodPut || err != nil || string(got) != payload {
@@ -137,7 +160,7 @@ func testPushPublicationOrder(t *testing.T, multipart bool) {
 			assert.True(t, bucketComplete.Load(), "Syfon registered metadata before the bucket upload completed")
 			_, err := os.Stat(filepath.Join(remote, "refs", "heads", "main"))
 			assert.True(t, os.IsNotExist(err), "Git branch is already published")
-			if registrations.Add(1) == 1 {
+			if registrations.Add(1) == 1 && !retarget {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				fmt.Fprint(w, `{"detail":"temporary registration outage"}`)
 				return
@@ -177,16 +200,37 @@ func testPushPublicationOrder(t *testing.T, multipart bool) {
 	runPushGit(t, repo, "push", "--no-verify", "origin", "HEAD:refs/git-drs/synced/heads/main")
 	legacyRefs := runPushGit(t, repo, "ls-remote", "origin")
 
-	err := Cmd.RunE(Cmd, []string{"origin"})
-	require.ErrorContains(t, err, "required payload")
-	assert.ErrorContains(t, err, oid)
-	assert.ErrorContains(t, err, "data.bin")
-	assert.EqualValues(t, 0, registrations.Load())
-	assert.Equal(t, legacyRefs, runPushGit(t, repo, "ls-remote", "origin"))
+	if !retarget {
+		err := Cmd.RunE(Cmd, []string{"origin"})
+		require.ErrorContains(t, err, "required payload")
+		assert.ErrorContains(t, err, oid)
+		assert.ErrorContains(t, err, "data.bin")
+		assert.EqualValues(t, 0, registrations.Load())
+		assert.Equal(t, legacyRefs, runPushGit(t, repo, "ls-remote", "origin"))
+	}
 
 	cache := filepath.Join(repo, ".git", "lfs", "objects", oid[:2], oid[2:4], oid)
 	require.NoError(t, os.MkdirAll(filepath.Dir(cache), 0o755))
 	require.NoError(t, os.WriteFile(cache, []byte(payload), 0600))
+	if retarget {
+		methods := []drsapi.AccessMethod{{Type: "s3", AccessUrl: &drsapi.AccessURL{Url: "s3://bucket/" + targetKey}}}
+		require.NoError(t, drsobject.WriteObject(filepath.Join(repo, ".git", "drs", "lfs", "objects"), &drsapi.DrsObject{
+			Id: "existing-did", Size: int64(len(payload)), AccessMethods: &methods,
+			Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: oid}},
+		}, oid))
+		err := Cmd.RunE(Cmd, []string{"origin"})
+		if mode == "wrong completion target" {
+			require.ErrorContains(t, err, "multipart completion did not confirm")
+			assert.EqualValues(t, 0, registrations.Load())
+			assert.Equal(t, legacyRefs, runPushGit(t, repo, "ls-remote", "origin"))
+		} else {
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, registrations.Load())
+			assert.Contains(t, runPushGit(t, repo, "ls-remote", "origin"), "refs/heads/main")
+		}
+		assert.EqualValues(t, 1, uploads.Load())
+		return
+	}
 	require.ErrorContains(t, Cmd.RunE(Cmd, []string{"origin"}), "bulk register failed")
 	assert.EqualValues(t, 1, uploads.Load())
 	assert.Equal(t, legacyRefs, runPushGit(t, repo, "ls-remote", "origin"))

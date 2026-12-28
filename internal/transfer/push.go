@@ -53,6 +53,7 @@ type uploadCandidate struct {
 	size         int64
 	src          string
 	unregistered bool
+	retarget     bool
 	receipt      string
 }
 
@@ -121,10 +122,18 @@ func (s *batchSyncSession) syncObjects(oids []string, scopedPresence map[string]
 		return err
 	}
 	receipts := make(map[string]string, len(registrations))
+	retargeted := make(map[string]bool)
 	for _, registration := range registrations {
 		oid := registration.oid
 		if !s.uploadRequired[oid] {
 			continue
+		}
+		if s.presentInScope[oid] {
+			existing, err := lookup.FindMatchingRecord(s.existingByHash[oid], s.rt.Scope.Organization, s.rt.Scope.Project)
+			if err != nil {
+				return fmt.Errorf("resolve current upload target for oid %s: %w", oid, err)
+			}
+			retargeted[oid] = firstAccessURL(existing) != firstAccessURL(s.drsObjByOID[oid])
 		}
 		receipt, err := uploadedPushReceiptPath(s.rt, oid, s.filesByOID[oid], s.drsObjByOID[oid])
 		if err != nil {
@@ -132,6 +141,9 @@ func (s *batchSyncSession) syncObjects(oids []string, scopedPresence map[string]
 		}
 		if receipt == "" {
 			continue
+		}
+		if retargeted[oid] {
+			receipt += ".target-v2"
 		}
 		receipts[oid] = receipt
 		if _, err := os.Stat(receipt); err == nil && !s.rt.Tuning.ForceUpload {
@@ -148,6 +160,7 @@ func (s *batchSyncSession) syncObjects(oids []string, scopedPresence map[string]
 	}
 	for i := range candidates {
 		candidates[i].receipt = receipts[candidates[i].oid]
+		candidates[i].retarget = retargeted[candidates[i].oid]
 	}
 	if len(candidates) > 0 {
 		if err := s.executeUploadPlan(candidates); err != nil {

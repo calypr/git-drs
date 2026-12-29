@@ -103,15 +103,11 @@ func Sync(cl *remoteruntime.GitContext, ctx context.Context, files map[string]lf
 	log := drslog.RepositoryLogger(session.rt.Logger)
 	log.InfoContext(ctx, "checking push metadata", "objects", len(session.oids))
 	oids := session.oids
-	scopedPresence, err := session.lookupScopedPresence()
-	if err != nil {
-		return err
-	}
 	total := len(oids)
 	for start := 0; start < total; start += metadataRegisterBatchSize {
 		end := min(start+metadataRegisterBatchSize, total)
 		fmt.Fprintf(os.Stdout, "DRS: synchronizing objects %d-%d of %d\n", start+1, end, total)
-		if err := session.syncObjects(oids[start:end], scopedPresence); err != nil {
+		if err := session.syncObjects(oids[start:end]); err != nil {
 			return err
 		}
 	}
@@ -124,10 +120,14 @@ func Sync(cl *remoteruntime.GitContext, ctx context.Context, files map[string]lf
 	return nil
 }
 
-func (s *batchSyncSession) syncObjects(oids []string, scopedPresence map[string]bool) error {
+func (s *batchSyncSession) syncObjects(oids []string) error {
 	s.oids = oids
 	clear(s.drsObjByOID)
 	clear(s.uploadRequired)
+	scopedPresence, err := s.lookupScopedPresence()
+	if err != nil {
+		return err
+	}
 	if err := s.lookupMetadata(scopedPresence); err != nil {
 		return err
 	}
@@ -254,10 +254,10 @@ func (s *batchSyncSession) lookupScopedPresence() (map[string]bool, error) {
 		}
 		missingSet := make(map[string]struct{}, len(missing))
 		for _, oid := range missing {
-			missingSet[localdrsobject.NormalizeOid(oid)] = struct{}{}
+			missingSet[strings.ToLower(localdrsobject.NormalizeOid(oid))] = struct{}{}
 		}
 		for _, oid := range batch {
-			_, isMissing := missingSet[oid]
+			_, isMissing := missingSet[strings.ToLower(localdrsobject.NormalizeOid(oid))]
 			present[oid] = !isMissing
 		}
 	}
@@ -515,17 +515,26 @@ func (s *batchSyncSession) registerMetadata(registrations []pushRegistration) er
 		if registered.JSON201.Records == nil || len(*registered.JSON201.Records) != len(batch) {
 			return fmt.Errorf("bulk register failed for batch %d-%d: incomplete record response", start+1, end)
 		}
-		for i := range *registered.JSON201.Records {
-			rec := (*registered.JSON201.Records)[i]
-			oid := ""
-			if rec.Hashes != nil {
-				oid = localdrsobject.NormalizeOid((*rec.Hashes)["sha256"])
+		matched := make([]bool, len(batch))
+		for _, rec := range *registered.JSON201.Records {
+			matchIndex := -1
+			for i, requested := range batch {
+				if !matched[i] && sameRegistrationIdentity(requested, rec) {
+					matchIndex = i
+					break
+				}
 			}
-			if oid == "" {
-				continue
+			if matchIndex < 0 {
+				return fmt.Errorf("bulk register failed for batch %d-%d: response included an unrequested or mismatched record", start+1, end)
 			}
-			if obj := s.drsObjByOID[oid]; obj != nil && strings.TrimSpace(obj.Id) == "" {
+			matched[matchIndex] = true
+			if obj := s.drsObjByOID[registrations[start+matchIndex].oid]; obj != nil && strings.TrimSpace(obj.Id) == "" {
 				obj.Id = strings.TrimSpace(rec.Did)
+			}
+		}
+		for _, wasMatched := range matched {
+			if !wasMatched {
+				return fmt.Errorf("bulk register failed for batch %d-%d: response did not confirm every requested record", start+1, end)
 			}
 		}
 		if s.reporter != nil {
@@ -544,6 +553,31 @@ func (s *batchSyncSession) registerMetadata(registrations []pushRegistration) er
 		})
 	}
 	return nil
+}
+
+func sameRegistrationIdentity(requested, registered internalapi.InternalRecord) bool {
+	if requested.Hashes == nil || len(*requested.Hashes) == 0 {
+		return false
+	}
+	if !sameOptionalString(requested.Organization, registered.Organization) || !sameOptionalString(requested.Project, registered.Project) {
+		return false
+	}
+	if registered.Hashes == nil {
+		return false
+	}
+	for checksumType, checksum := range *requested.Hashes {
+		if (*registered.Hashes)[checksumType] != checksum {
+			return false
+		}
+	}
+	return true
+}
+
+func sameOptionalString(requested, registered *string) bool {
+	if requested == nil {
+		return registered == nil
+	}
+	return registered != nil && *requested == *registered
 }
 
 func (s *batchSyncSession) metadataRecordForOID(oid string, obj *drsapi.DrsObject) internalapi.InternalRecord {

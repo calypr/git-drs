@@ -272,3 +272,35 @@ func TestMissingSHA256ForScopeReportsUnsupportedServer(t *testing.T) {
 		t.Fatalf("expected unsupported endpoint error, got %v", err)
 	}
 }
+
+func TestMissingSHA256ForScopeRejectsIncompleteOrUnrequestedResults(t *testing.T) {
+	requested := []string{strings.Repeat("a", 64), strings.Repeat("b", 64)}
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{name: "incomplete checked count", body: `{"checked":0,"missing_sha256":[]}`, want: "checked 0"},
+		{name: "unrequested missing checksum", body: `{"checked":2,"missing_sha256":["` + strings.Repeat("c", 64) + `"]}`, want: "unrequested checksum"},
+		{name: "missing subset omitted", body: `{"checked":2}`, want: "omitted missing_sha256"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			httpClient := &http.Client{Transport: lookupRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(tc.body)),
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Request:    r,
+				}, nil
+			})}
+			client, err := syclient.New("http://example.test", syclient.WithHTTPClient(httpClient))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = MissingSHA256ForScope(context.Background(), &remoteruntime.GitContext{Client: client, Organization: "org", ProjectId: "project"}, requested)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("MissingSHA256ForScope error = %v, want text %q", err, tc.want)
+			}
+		})
+	}
+}

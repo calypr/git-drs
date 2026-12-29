@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -176,7 +178,7 @@ func TestClonedPlaceholderKeepsRemoteMetadata(t *testing.T) {
 	}
 }
 
-func TestPushChecksAlreadyRegisteredObjectsInOneRequestAcrossUploadBatches(t *testing.T) {
+func TestPushChecksAlreadyRegisteredObjectsAlongsideUploadBatches(t *testing.T) {
 	testutils.SetupTestGitRepo(t)
 	files := make(map[string]lfs.LfsFileInfo)
 	for i := 1; i <= metadataRegisterBatchSize+1; i++ {
@@ -184,6 +186,7 @@ func TestPushChecksAlreadyRegisteredObjectsInOneRequestAcrossUploadBatches(t *te
 		files[oid] = lfs.LfsFileInfo{Oid: oid, Name: oid, Size: 1, IsPointer: true}
 	}
 	var requests []string
+	var checkedCounts []int
 	client, err := syclient.New("http://example.test", syclient.WithHTTPClient(&http.Client{
 		Transport: pushRetryRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 			requests = append(requests, r.URL.Path)
@@ -197,6 +200,7 @@ func TestPushChecksAlreadyRegisteredObjectsInOneRequestAcrossUploadBatches(t *te
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 				return nil, err
 			}
+			checkedCounts = append(checkedCounts, len(request.Sha256))
 			fmt.Fprintf(response, `{"checked":%d,"missing_sha256":[]}`, len(request.Sha256))
 			return response.Result(), nil
 		}),
@@ -208,8 +212,205 @@ func TestPushChecksAlreadyRegisteredObjectsInOneRequestAcrossUploadBatches(t *te
 	if err := Sync(drs, t.Context(), files, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(requests, []string{"/index/bulk/sha256/missing"}) {
-		t.Fatalf("metadata requests = %v, want one scoped existence request", requests)
+	if !reflect.DeepEqual(requests, []string{"/index/bulk/sha256/missing", "/index/bulk/sha256/missing"}) {
+		t.Fatalf("metadata requests = %v, want one scoped existence request per upload batch", requests)
+	}
+	if !reflect.DeepEqual(checkedCounts, []int{metadataRegisterBatchSize, 1}) {
+		t.Fatalf("scoped existence request sizes = %v, want %d and 1", checkedCounts, metadataRegisterBatchSize)
+	}
+}
+
+func TestPushCompletesEarlierBatchBeforeLaterPresenceFailure(t *testing.T) {
+	testutils.SetupTestGitRepo(t)
+	files := make(map[string]lfs.LfsFileInfo)
+	for i := 1; i <= metadataRegisterBatchSize+1; i++ {
+		oid := fmt.Sprintf("%064x", i)
+		files[oid] = lfs.LfsFileInfo{Oid: oid, Name: oid, Size: 1, IsPointer: true}
+		if i > metadataRegisterBatchSize {
+			continue
+		}
+		methods := []drsapi.AccessMethod{{Type: drsapi.AccessMethodTypeS3, AccessUrl: &drsapi.AccessURL{Url: "s3://source-bucket/" + oid}}}
+		obj := &drsapi.DrsObject{
+			Id:            "did-" + oid,
+			Checksums:     []drsapi.Checksum{{Type: "sha256", Checksum: oid}},
+			AccessMethods: &methods,
+		}
+		if err := localdrsobject.WriteObject(gitrepo.DRSObjectsPath, obj, oid); err != nil {
+			t.Fatalf("write local add-url object: %v", err)
+		}
+	}
+
+	presenceCalls := 0
+	registrationCalls := 0
+	registeredCount := 0
+	client, err := syclient.New("http://example.test", syclient.WithHTTPClient(&http.Client{
+		Transport: pushRetryRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			response := httptest.NewRecorder()
+			response.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/index/bulk/sha256/missing":
+				presenceCalls++
+				var request internalapi.BulkMissingSHA256Request
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					return nil, err
+				}
+				if presenceCalls == 1 {
+					if len(request.Sha256) != metadataRegisterBatchSize {
+						t.Errorf("first presence request size = %d, want %d", len(request.Sha256), metadataRegisterBatchSize)
+					}
+					if err := json.NewEncoder(response).Encode(struct {
+						Checked int      `json:"checked"`
+						Missing []string `json:"missing_sha256"`
+					}{Checked: len(request.Sha256), Missing: request.Sha256}); err != nil {
+						return nil, err
+					}
+				} else {
+					response.WriteHeader(http.StatusBadRequest)
+					_, _ = response.Write([]byte(`{"detail":"late presence failure"}`))
+				}
+			case "/index/bulk/hashes":
+				_, _ = response.Write([]byte(`{"results":{}}`))
+			case "/index/bulk":
+				registrationCalls++
+				var request internalapi.BulkCreateRequest
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					return nil, err
+				}
+				registeredCount = len(request.Records)
+				response.WriteHeader(http.StatusCreated)
+				if err := json.NewEncoder(response).Encode(struct {
+					Records []internalapi.InternalRecord `json:"records"`
+				}{Records: request.Records}); err != nil {
+					return nil, err
+				}
+			default:
+				return nil, fmt.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			}
+			return response.Result(), nil
+		}),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	drs := &remoteruntime.GitContext{Client: client, Organization: "org", ProjectId: "target", BucketName: "bucket", Logger: drslog.NewNoOpLogger()}
+	err = Sync(drs, t.Context(), files, nil)
+	if err == nil || !strings.Contains(err.Error(), "batch metadata existence check failed") {
+		t.Fatalf("Sync error = %v, want late presence failure", err)
+	}
+	if presenceCalls != 2 {
+		t.Fatalf("presence requests = %d, want first completed batch and failing second batch", presenceCalls)
+	}
+	if registrationCalls != 1 || registeredCount != metadataRegisterBatchSize {
+		t.Fatalf("registrations = %d requests / %d records, want one completed %d-record batch", registrationCalls, registeredCount, metadataRegisterBatchSize)
+	}
+}
+
+func TestRegistrationResponseMustConfirmRequestedIdentityAndPreservesReceipt(t *testing.T) {
+	const (
+		oid       = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		wrongHash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+	root := t.TempDir()
+	objectsRoot := filepath.Join(root, "drs", "objects")
+	methods := []drsapi.AccessMethod{{Type: drsapi.AccessMethodTypeS3, AccessUrl: &drsapi.AccessURL{Url: "s3://source-bucket/object"}}}
+	localObject := &drsapi.DrsObject{
+		Id:            "requested-did",
+		Size:          5,
+		Checksums:     []drsapi.Checksum{{Type: "sha256", Checksum: oid}},
+		AccessMethods: &methods,
+	}
+	if err := localdrsobject.WriteObject(objectsRoot, localObject, oid); err != nil {
+		t.Fatal(err)
+	}
+
+	var receipt string
+	client, err := syclient.New("http://example.test", syclient.WithHTTPClient(&http.Client{
+		Transport: pushRetryRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			response := httptest.NewRecorder()
+			response.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/index/bulk/sha256/missing":
+				_, _ = response.Write([]byte(`{"checked":1,"missing_sha256":["` + oid + `"]}`))
+			case "/index/bulk/hashes":
+				_, _ = response.Write([]byte(`{"results":{}}`))
+			case "/index/bulk":
+				var request internalapi.BulkCreateRequest
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					return nil, err
+				}
+				if len(request.Records) != 1 || request.Records[0].Hashes == nil {
+					return nil, fmt.Errorf("unexpected registration request: %+v", request)
+				}
+				(*request.Records[0].Hashes)["sha256"] = wrongHash
+				response.WriteHeader(http.StatusCreated)
+				if err := json.NewEncoder(response).Encode(struct {
+					Records []internalapi.InternalRecord `json:"records"`
+				}{Records: request.Records}); err != nil {
+					return nil, err
+				}
+			default:
+				return nil, fmt.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			}
+			return response.Result(), nil
+		}),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := &pushRuntime{
+		API:            &remoteruntime.GitContext{Client: client, Organization: "org", ProjectId: "project"},
+		Logger:         drslog.NewNoOpLogger(),
+		Scope:          pushScope{Organization: "org", Project: "project", Bucket: "bucket"},
+		ObjectsRoot:    filepath.Join(root, "lfs", "objects"),
+		DRSObjectsRoot: objectsRoot,
+	}
+	file := lfs.LfsFileInfo{Oid: oid, Name: "data/payload.bin", Size: 5, IsPointer: true}
+	if err := markPendingPushUpload(rt, oid); err != nil {
+		t.Fatal(err)
+	}
+	obj, err := scopedDRSObjectForPush(rt, oid, file.Name, file.Size, localObject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err = uploadedPushReceiptPath(rt, oid, file, obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(receipt), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(receipt, []byte("uploaded"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	session := &batchSyncSession{
+		ctx:            t.Context(),
+		rt:             rt,
+		filesByOID:     map[string]pushFile{oid: {info: file, paths: []string{file.Name}}},
+		drsObjByOID:    make(map[string]*drsapi.DrsObject),
+		existingByHash: make(map[string][]drsapi.DrsObject),
+		uploadRequired: make(map[string]bool),
+	}
+	if err := session.syncObjects([]string{oid}); err == nil || !strings.Contains(err.Error(), "unrequested or mismatched record") {
+		t.Fatalf("syncObjects error = %v, want ambiguous registration identity error", err)
+	}
+	if _, err := os.Stat(receipt); err != nil {
+		t.Fatalf("ambiguous registration removed upload receipt: %v", err)
+	}
+}
+
+func TestRegistrationIdentityAllowsCanonicalDIDForRequestedHashAndScope(t *testing.T) {
+	oid := strings.Repeat("a", 64)
+	organization, project := "org", "project"
+	hashes := internalapi.HashInfo{"sha256": oid}
+	requested := internalapi.InternalRecord{Did: "requested-did", Organization: &organization, Project: &project, Hashes: &hashes}
+	registered := internalapi.InternalRecord{Did: "canonical-did", Organization: &organization, Project: &project, Hashes: &hashes}
+	if !sameRegistrationIdentity(requested, registered) {
+		t.Fatal("matching requested hash and scope did not accept canonical DID")
+	}
+	wrongScope := "other-project"
+	registered.Project = &wrongScope
+	if sameRegistrationIdentity(requested, registered) {
+		t.Fatal("registration identity accepted a different project")
 	}
 }
 

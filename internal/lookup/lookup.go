@@ -71,8 +71,49 @@ func MissingSHA256ForScope(ctx context.Context, drsCtx *remoteruntime.GitContext
 			}
 			return nil, apiErr
 		}
-		return resp.JSON200.MissingSha256, nil
+		return validateMissingSHA256Response(checksums, resp.JSON200)
 	})
+}
+
+func validateMissingSHA256Response(requested []string, response *internalapi.BulkMissingSHA256Response) ([]string, error) {
+	if response == nil {
+		return nil, fmt.Errorf("bulk missing sha256 response is empty")
+	}
+	if response.MissingSha256 == nil {
+		return nil, fmt.Errorf("bulk missing sha256 response omitted missing_sha256")
+	}
+	requestedSet := make(map[string]struct{}, len(requested))
+	for _, checksum := range requested {
+		normalized := normalizePresenceChecksum(checksum)
+		if normalized == "" {
+			return nil, fmt.Errorf("bulk missing sha256 request contains an invalid checksum")
+		}
+		requestedSet[normalized] = struct{}{}
+	}
+	if response.Checked != int32(len(requestedSet)) {
+		return nil, fmt.Errorf("bulk missing sha256 response checked %d checksum(s), requested %d distinct checksum(s)", response.Checked, len(requestedSet))
+	}
+
+	missingSet := make(map[string]struct{}, len(response.MissingSha256))
+	missing := make([]string, 0, len(response.MissingSha256))
+	for _, checksum := range response.MissingSha256 {
+		normalized := normalizePresenceChecksum(checksum)
+		if _, requested := requestedSet[normalized]; normalized == "" || !requested {
+			return nil, fmt.Errorf("bulk missing sha256 response included unrequested checksum %q", checksum)
+		}
+		if _, duplicate := missingSet[normalized]; duplicate {
+			return nil, fmt.Errorf("bulk missing sha256 response repeated checksum %q", checksum)
+		}
+		missingSet[normalized] = struct{}{}
+		missing = append(missing, normalized)
+	}
+	return missing, nil
+}
+
+func normalizePresenceChecksum(checksum string) string {
+	checksum = strings.ToLower(strings.TrimSpace(checksum))
+	checksum = strings.TrimPrefix(checksum, "sha256:")
+	return strings.TrimSpace(checksum)
 }
 
 func ObjectsByHash(ctx context.Context, drsCtx *remoteruntime.GitContext, checksum string) ([]drsapi.DrsObject, error) {

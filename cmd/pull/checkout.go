@@ -14,6 +14,7 @@ import (
 
 	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 	gitpointer "github.com/calypr/git-drs/pkg/lfs/pointer"
 
 	"github.com/calypr/git-drs/pkg/git/filter"
@@ -53,7 +54,7 @@ func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress 
 		if strings.TrimSpace(f.Name) == "" || strings.TrimSpace(f.Oid) == "" {
 			continue
 		}
-		srcPath, err := lfs.ObjectPath(objectsRoot, f.Oid)
+		srcPath, err := cache.ObjectPath(objectsRoot, f.Oid)
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve cached object for %s: %w", f.Oid, err)
 		}
@@ -200,7 +201,7 @@ func verifiedHydratedWorktreeReceipts(ctx context.Context, worktreeRoot string, 
 		if err != nil || !before.Mode().IsRegular() || before.Size() != file.Size {
 			continue
 		}
-		matches, err := lfs.FileMatchesSHA256Context(ctx, worktreePath, expected)
+		matches, err := cache.FileMatchesSHA256Context(ctx, worktreePath, expected)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}

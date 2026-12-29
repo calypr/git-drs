@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/lookup"
 	"github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/lfs"
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
@@ -114,7 +115,7 @@ func (s *batchSyncSession) syncObjects(oids []string) error {
 			continue
 		}
 		if s.presentInScope[oid] {
-			existing, err := drs.FindMatchingRecord(s.existingByHash[oid], s.rt.Scope.Organization, s.rt.Scope.Project)
+			existing, err := lookup.FindMatchingRecord(s.existingByHash[oid], s.rt.Scope.Organization, s.rt.Scope.Project)
 			if err != nil {
 				return fmt.Errorf("resolve current upload target for oid %s: %w", oid, err)
 			}

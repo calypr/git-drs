@@ -21,7 +21,7 @@ import (
 	"time"
 
 	"github.com/calypr/git-drs/pkg/git"
-	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
 
 	"github.com/calypr/git-drs/pkg/drs"
@@ -68,7 +68,37 @@ func TestPullSignsEachBatchBeforeDownloadingIt(t *testing.T) {
 	var lookups, downloadsBeforeLookup, signing, downloadsBeforeSigning []int
 	signed := make(map[string]bool)
 	downloaded := make(map[string]int)
+	firstPairStarted := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasPrefix(req.URL.Path, "/data/") && req.Method == http.MethodGet {
+			id := strings.TrimPrefix(req.URL.Path, "/data/")
+			mu.Lock()
+			if !signed[id] || payloads[id] == "" {
+				mu.Unlock()
+				t.Errorf("download without a matching signed URL: %s", id)
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			downloaded[id]++
+			started := len(downloaded)
+			if started == 2 && downloaded[id] == 1 {
+				close(firstPairStarted)
+			}
+			mu.Unlock()
+			if started == 1 {
+				select {
+				case <-firstPairStarted:
+				case <-req.Context().Done():
+					return
+				case <-time.After(5 * time.Second):
+					t.Error("second small download did not start while the first was active")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+			}
+			_, _ = fmt.Fprint(w, payloads[id])
+			return
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
@@ -107,15 +137,6 @@ func TestPullSignsEachBatchBeforeDownloadingIt(t *testing.T) {
 				})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"resolved_drs_object_access_urls": urls})
-		case strings.HasPrefix(req.URL.Path, "/data/") && req.Method == http.MethodGet:
-			id := strings.TrimPrefix(req.URL.Path, "/data/")
-			if !signed[id] || payloads[id] == "" {
-				t.Errorf("download without a matching signed URL: %s", id)
-				w.WriteHeader(http.StatusForbidden)
-				return
-			}
-			downloaded[id]++
-			_, _ = fmt.Fprint(w, payloads[id])
 		default:
 			t.Errorf("unexpected request: %s %s", req.Method, req.URL.Path)
 			http.NotFound(w, req)
@@ -268,7 +289,7 @@ func TestPullReusesVerifiedWorktreeAfterCachePrunedWithoutRemote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cachePath, err := lfs.ObjectPath(git.LFSObjectsPath, oid)
+	cachePath, err := cache.ObjectPath(git.LFSObjectsPath, oid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,7 +345,7 @@ func TestPullWaitsForCacheWriterAndReusesItsDownload(t *testing.T) {
 	payload := []byte("download from another process")
 	oid := fmt.Sprintf("%x", sha256.Sum256(payload))
 	batch := []pendingPullDownload{{file: pointerFile{Oid: oid, Size: int64(len(payload))}, cachePath: path}}
-	lock, err := lfs.LockDownload(t.Context(), path)
+	lock, err := cache.LockDownload(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}

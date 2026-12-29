@@ -11,12 +11,15 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/calypr/syfon/client/hash"
+	"github.com/gofrs/flock"
 )
 
 func pendingPushUploadPath(rt *pushRuntime, oid string) (string, error) {
@@ -137,7 +140,7 @@ func syncPushMarkerDirectory(path string) error {
 
 func uploadSourcePaths(ctx context.Context, objectsRoot, worktreeRoot, oid string, size int64, worktreePaths []string) ([]string, error) {
 	oid = record.NormalizeOid(oid)
-	cachePath, cacheErr := lfs.ObjectPath(objectsRoot, oid)
+	cachePath, cacheErr := cache.ObjectPath(objectsRoot, oid)
 	paths := make([]string, 0, len(worktreePaths)+1)
 	var failures []error
 	if cacheErr != nil {
@@ -187,6 +190,68 @@ func (r contextUploadReader) Read(p []byte) (int, error) {
 		return 0, err
 	}
 	return r.r.Read(p)
+}
+
+type verifiedUploadSnapshot struct {
+	path     string
+	checksum string
+	lock     *flock.Flock
+}
+
+func prepareUploadSnapshot(ctx context.Context, rt *pushRuntime, candidate uploadCandidate) (_ *verifiedUploadSnapshot, retErr error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	drsObject := candidate.obj
+	if drsObject == nil {
+		return nil, fmt.Errorf("DRS object is required for upload oid %s", candidate.oid)
+	}
+	if rt.Backend == nil {
+		return nil, fmt.Errorf("upload backend is required")
+	}
+	if !candidate.file.Placeholder {
+		pointerOID := record.NormalizeOid(candidate.file.Oid)
+		declaredSHA256 := objectSHA256(drsObject)
+		if len(pointerOID) == sha256.Size*2 && declaredSHA256 != "" && declaredSHA256 != pointerOID {
+			return nil, fmt.Errorf("DRS metadata SHA-256 %s conflicts with tracked payload SHA-256 %s for oid %s", declaredSHA256, pointerOID, candidate.oid)
+		}
+	}
+	expectedSHA256 := uploadChecksumForCandidate(candidate.file, drsObject)
+	snapshotPath, err := verifiedUploadSnapshotPath(rt, candidate, expectedSHA256)
+	if err != nil {
+		return nil, err
+	}
+	lockPath, err := verifiedUploadSnapshotLockPath(snapshotPath)
+	if err != nil {
+		return nil, err
+	}
+	lockDir := filepath.Dir(lockPath)
+	if err := os.MkdirAll(lockDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create verified upload staging directory: %w", err)
+	}
+	if err := os.Chmod(lockDir, 0o700); err != nil {
+		return nil, fmt.Errorf("secure verified upload staging directory: %w", err)
+	}
+	stageLock := flock.New(lockPath)
+	locked, err := stageLock.TryLockContext(ctx, 100*time.Millisecond)
+	if err != nil {
+		_ = stageLock.Close()
+		return nil, fmt.Errorf("lock verified upload snapshot: %w", err)
+	}
+	if !locked {
+		_ = stageLock.Close()
+		return nil, fmt.Errorf("lock verified upload snapshot: %w", ctx.Err())
+	}
+	defer func() {
+		if retErr != nil {
+			_ = stageLock.Close()
+		}
+	}()
+	checksum := hash.NormalizeChecksum(expectedSHA256)
+	if err := stageVerifiedUploadSource(ctx, candidate.sources, snapshotPath, checksum, drsObject.Size); err != nil {
+		return nil, err
+	}
+	return &verifiedUploadSnapshot{path: snapshotPath, checksum: checksum, lock: stageLock}, nil
 }
 
 func verifiedUploadSnapshotPath(rt *pushRuntime, candidate uploadCandidate, expectedSHA256 string) (string, error) {
@@ -239,7 +304,7 @@ func verifyUploadSnapshot(ctx context.Context, path, checksum string, size int64
 	if checksum == "" {
 		return true, nil
 	}
-	matches, err := lfs.FileMatchesSHA256Context(ctx, path, checksum)
+	matches, err := cache.FileMatchesSHA256Context(ctx, path, checksum)
 	if err != nil {
 		return false, err
 	}
@@ -374,11 +439,7 @@ func verifiedUploadSnapshotLockPath(snapshot string) (string, error) {
 	return filepath.Join(filepath.Dir(snapshot), ".locks", name[:2]+".lock"), nil
 }
 
-func removeVerifiedUploadSnapshot(rt *pushRuntime, candidate uploadCandidate, expectedSHA256 string) error {
-	path, err := verifiedUploadSnapshotPath(rt, candidate, expectedSHA256)
-	if err != nil {
-		return err
-	}
+func removeVerifiedUploadSnapshot(path string) error {
 	if err := os.Remove(path); os.IsNotExist(err) {
 		return nil
 	} else if err != nil {

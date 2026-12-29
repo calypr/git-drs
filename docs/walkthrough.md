@@ -235,7 +235,8 @@ with repository helpers; provider clients handle remote APIs.
 | [`../cmd/remote/add`](../cmd/remote/add/) | Provider selection, credentials, and repository bootstrap |
 | [`../pkg/drs`](../pkg/drs/) | Persisted settings and live provider clients |
 | [`../pkg/git/filter`](../pkg/git/filter/) | Clean, smudge, and filter-process protocol |
-| [Pointer formats](../pkg/lfs/pointer/) / [LFS cache and inventory](../pkg/lfs/) | Pointer parsing, payload cache, and ref, history, index, and worktree scans |
+| [Pointer formats](../pkg/lfs/pointer/) / [LFS inventory](../pkg/lfs/) | Pointer parsing and ref, history, index, and worktree scans |
+| [LFS payload cache](../pkg/lfs/cache/) | Local object paths, payload verification, and download locks |
 | [`../pkg/drs/record`](../pkg/drs/record/) | Local DRS metadata persistence |
 | [`../cmd/push`](../cmd/push/) / [`../pkg/transfer/upload`](../pkg/transfer/upload/) | Managed synchronization and uploads |
 | [`../cmd/pull`](../cmd/pull/) / [`../pkg/transfer/download`](../pkg/transfer/download/) | Hydration orchestration and downloads |

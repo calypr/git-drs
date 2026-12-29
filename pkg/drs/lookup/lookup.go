@@ -1,4 +1,4 @@
-package drs
+package lookup
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/drs/record"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/calypr/syfon/apigen/errorapi"
@@ -53,7 +54,7 @@ func MissingSHA256ForScope(ctx context.Context, client *syclient.Client, organiz
 		return []string{}, nil
 	}
 
-	return RetryRead(ctx, func() ([]string, error) {
+	return drs.RetryRead(ctx, func() ([]string, error) {
 		resp, err := client.InternalAPI().InternalBulkMissingSHA256WithResponse(ctx, internalapi.BulkMissingSHA256Request{
 			Organization: organization,
 			Project:      project,
@@ -201,7 +202,7 @@ func ObjectsByHashes(ctx context.Context, client *syclient.Client, checksums []s
 }
 
 func bulkHashLookup(ctx context.Context, client *syclient.Client, hashes []string) (*internalapi.InternalBulkHashesResp, error) {
-	return RetryRead(ctx, func() (*internalapi.InternalBulkHashesResp, error) {
+	return drs.RetryRead(ctx, func() (*internalapi.InternalBulkHashesResp, error) {
 		resp, err := client.InternalAPI().InternalBulkHashesWithResponse(ctx, internalapi.BulkHashesRequest{Hashes: hashes})
 		if err != nil {
 			return nil, err

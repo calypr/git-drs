@@ -3,6 +3,7 @@ package pull
 import (
 	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
 
 	"context"
@@ -32,7 +33,6 @@ import (
 	"github.com/calypr/git-drs/pkg/drs/terra"
 	"github.com/calypr/git-drs/pkg/transfer/download"
 	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
-	drsapi "github.com/calypr/syfon/apigen/drs"
 	sycommon "github.com/calypr/syfon/client/common"
 	"github.com/calypr/syfon/client/hash"
 	"github.com/spf13/cobra"
@@ -76,6 +76,13 @@ var Cmd = &cobra.Command{
 		return nil
 	},
 	RunE: func(cmd *cobra.Command, args []string) (retErr error) {
+		jobs, err := cmd.Flags().GetInt("jobs")
+		if err != nil {
+			return err
+		}
+		if jobs < 1 || jobs > download.MaxHTTPConcurrency {
+			return fmt.Errorf("--jobs must be between 1 and %d", download.MaxHTTPConcurrency)
+		}
 		logg := logger.GetLogger()
 		ctx := cmd.Context()
 		if ctx == nil {
@@ -147,7 +154,7 @@ var Cmd = &cobra.Command{
 			return nil
 		}
 
-		objectsRoot, err := lfs.ResolveObjectsRoot(ctx)
+		objectsRoot, err := cache.ResolveObjectsRoot(ctx)
 		if err != nil {
 			return fmt.Errorf("failed to resolve LFS objects root: %w", err)
 		}
@@ -230,6 +237,7 @@ var Cmd = &cobra.Command{
 			}
 			downloadOptions = download.NewOptions(cfg.Remotes[remote], objectsRoot, worktreeRoot)
 			downloadOptions.CommandAccessMethod = accessMethod
+			downloadOptions.HTTPConcurrency = jobs
 			if !drsCtx.CanDownload() || !drsCtx.CanResolve() {
 				return fmt.Errorf("remote %q does not support resolving and downloading DRS objects", remote)
 			}
@@ -346,7 +354,7 @@ func planPullSources(ctx context.Context, worktreeRoot, objectsRoot string, poin
 		if err := ctx.Err(); err != nil {
 			return plan, err
 		}
-		cachePath, err := lfs.ObjectPath(objectsRoot, file.Oid)
+		cachePath, err := cache.ObjectPath(objectsRoot, file.Oid)
 		if err != nil {
 			return plan, fmt.Errorf("failed to resolve LFS object path for %s: %w", file.Oid, err)
 		}
@@ -739,102 +747,10 @@ func calculateFileSHA256WithProgress(path string, onProgress func(int64)) (strin
 	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
-func objectSHA256(obj *drsapi.DrsObject) string {
-	if obj == nil {
-		return ""
-	}
-	for _, checksum := range obj.Checksums {
-		checksumType := strings.ToLower(strings.TrimSpace(checksum.Type))
-		if checksumType != "sha256" && checksumType != "sha-256" {
-			continue
-		}
-		sha256 := strings.ToLower(hash.NormalizeChecksum(checksum.Checksum))
-		if len(sha256) == 64 && strings.Trim(sha256, "0123456789abcdef") == "" {
-			return sha256
-		}
-	}
-	return ""
-}
-
-func savePlaceholderChecksums(ctx context.Context, drsCtx *drs.Connection, files []pointerFile, downloads map[string]pullDownloadResult, objectsRoot, drsObjectsRoot string) error {
-	saved := make(map[string]string)
-	for i := range files {
-		file := &files[i]
-		if !file.Placeholder {
-			continue
-		}
-		if actual, ok := saved[file.Oid]; ok {
-			file.SHA256 = actual
-			continue
-		}
-		cachePath, err := lfs.ObjectPath(objectsRoot, file.Oid)
-		if err != nil {
-			return err
-		}
-		actual := file.SHA256
-		if actual == "" {
-			actual, err = calculateFileSHA256(cachePath)
-			if err != nil {
-				return fmt.Errorf("calculate sha256 for placeholder oid %s: %w", file.Oid, err)
-			}
-		}
-		file.SHA256 = actual
-		saved[file.Oid] = actual
-
-		var obj drsapi.DrsObject
-		local, localErr := drsrecord.ReadObject(drsObjectsRoot, file.Oid)
-		if localErr == nil {
-			obj = *local
-		}
-		var prefetched drsapi.DrsObject
-		record := downloads[file.Oid].record
-		remoteFound := record != nil
-		if remoteFound {
-			prefetched = *record
-		}
-		if !remoteFound && objectSHA256(&obj) == "" && drsCtx != nil && drsCtx.Client != nil {
-			records, err := drs.ObjectsByHashForScope(ctx, drsCtx.Client, drsCtx.Organization, drsCtx.ProjectId, file.Oid)
-			if err != nil {
-				return fmt.Errorf("resolve placeholder oid %s before saving sha256: %w", file.Oid, err)
-			}
-			if len(records) == 0 {
-				return fmt.Errorf("resolve placeholder oid %s before saving sha256: no matching Syfon record", file.Oid)
-			}
-			prefetched, remoteFound = records[0], true
-		}
-		if localErr != nil {
-			if !remoteFound {
-				return fmt.Errorf("resolve placeholder oid %s before saving sha256: metadata unavailable", file.Oid)
-			}
-			obj = prefetched
-		}
-		if expected := objectSHA256(&obj); expected != "" && !strings.EqualFold(expected, actual) {
-			return fmt.Errorf("downloaded placeholder oid %s has sha256 %s, expected %s", file.Oid, actual, expected)
-		}
-		if remoteFound {
-			if expected := objectSHA256(&prefetched); expected != "" && !strings.EqualFold(expected, actual) {
-				return fmt.Errorf("downloaded placeholder oid %s has sha256 %s, expected %s", file.Oid, actual, expected)
-			}
-		}
-		checksums := make([]drsapi.Checksum, 0, len(obj.Checksums)+1)
-		for _, checksum := range obj.Checksums {
-			checksumType := strings.ToLower(strings.TrimSpace(checksum.Type))
-			if checksumType != "sha256" && checksumType != "sha-256" {
-				checksums = append(checksums, checksum)
-			}
-		}
-		obj.Checksums = append(checksums, drsapi.Checksum{Type: "sha256", Checksum: actual})
-		if err := drsrecord.WriteObject(drsObjectsRoot, &obj, file.Oid); err != nil {
-			return fmt.Errorf("save sha256 for placeholder oid %s: %w", file.Oid, err)
-		}
-		rememberVerifiedPath(cachePath, *file)
-	}
-	return nil
-}
-
 func init() {
 	Cmd.Flags().StringArrayVarP(&includePatterns, "include", "I", nil, "include file, directory, or glob pattern(s)")
 	Cmd.Flags().BoolVarP(&recursive, "recursive", "r", false, "include subdirectories of selected directories")
 	Cmd.Flags().BoolVar(&dryRun, "dry-run", false, "list matching pointer files without downloading them")
+	Cmd.Flags().Int("jobs", 2, "maximum concurrent HTTP downloads for files up to 32 MiB (1-4)")
 	Cmd.Flags().StringVar(&accessMethod, "access-method", "", "require one access method type (for example: globus or https)")
 }

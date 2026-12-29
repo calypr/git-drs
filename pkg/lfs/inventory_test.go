@@ -298,6 +298,9 @@ func TestTrackedLfsInventoryBatchesHydratedIndexMissesAndPreservesPaths(t *testi
 	if strings.Contains(string(trace), "built-in: git show :") {
 		t.Fatalf("bulk inventory forked git show per index miss:\n%s", trace)
 	}
+	if !strings.Contains(string(trace), ":(literal)data/file[1].bin") {
+		t.Fatalf("small index selection did not use a literal pathspec:\n%s", trace)
+	}
 	if got := strings.Count(string(trace), "built-in: git cat-file"); got != 2 {
 		t.Fatalf("index pointer reads used %d cat-file processes, want 2 batched processes", got)
 	}

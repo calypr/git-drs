@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/calypr/git-drs/pkg/git"
-	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 	gitpointer "github.com/calypr/git-drs/pkg/lfs/pointer"
 )
 
@@ -145,7 +145,7 @@ func TestSmudgeRetainsInterruptedDownloadOutsideCanonicalCache(t *testing.T) {
 	oid := checksumForTestContent(payload)
 	pointer := pointerForOID(oid, int64(len(payload)))
 	root := t.TempDir()
-	cache, err := lfs.ObjectPath(root, oid)
+	cachePath, err := cache.ObjectPath(root, oid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestSmudgeRetainsInterruptedDownloadOutsideCanonicalCache(t *testing.T) {
 	if err := SmudgeContentWithObjectsRoot(t.Context(), root, "file.bin", strings.NewReader(pointer), &out, nil, interrupt); !errors.Is(err, context.Canceled) {
 		t.Fatalf("interrupted smudge = %v", err)
 	}
-	if _, err := os.Stat(cache); !os.IsNotExist(err) {
+	if _, err := os.Stat(cachePath); !os.IsNotExist(err) {
 		t.Fatalf("incomplete download published in cache: %v", err)
 	}
 	resume := func(_ context.Context, _ string, destination string) error {
@@ -173,7 +173,7 @@ func TestSmudgeRetainsInterruptedDownloadOutsideCanonicalCache(t *testing.T) {
 	if err := SmudgeContentWithObjectsRoot(t.Context(), root, "file.bin", strings.NewReader(pointer), &out, nil, resume); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(cache); err != nil || string(got) != payload || out.String() != payload {
+	if got, err := os.ReadFile(cachePath); err != nil || string(got) != payload || out.String() != payload {
 		t.Fatalf("published cache = %q, output = %q, error = %v", got, out.String(), err)
 	}
 }
@@ -230,7 +230,7 @@ func TestSmudgeContentReplacesCorruptCache(t *testing.T) {
 	const payload = "correct-payload"
 	oid := checksumForTestContent(payload)
 	objectsRoot := filepath.Join(t.TempDir(), "objects")
-	cachePath, err := lfs.ObjectPath(objectsRoot, oid)
+	cachePath, err := cache.ObjectPath(objectsRoot, oid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +278,7 @@ func TestSmudgeContentHydratesPointerLargerThanTwoKiB(t *testing.T) {
 	const payload = "cached payload"
 	oid := checksumForTestContent(payload)
 	objectsRoot := filepath.Join(t.TempDir(), "objects")
-	cachePath, err := lfs.ObjectPath(objectsRoot, oid)
+	cachePath, err := cache.ObjectPath(objectsRoot, oid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +340,7 @@ func setupSmudgeTestRepo(t *testing.T) string {
 
 func mustObjectPath(t *testing.T, oid string) string {
 	t.Helper()
-	path, err := lfs.ObjectPath(git.LFSObjectsPath, oid)
+	path, err := cache.ObjectPath(git.LFSObjectsPath, oid)
 	if err != nil {
 		t.Fatalf("ObjectPath: %v", err)
 	}

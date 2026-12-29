@@ -7,6 +7,7 @@ import (
 
 	"github.com/bytedance/sonic"
 	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/lookup"
 	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/calypr/syfon/client/hash"
@@ -22,7 +23,7 @@ func queryByChecksum(ctx context.Context, gc *drs.Connection, checksum string) (
 	if hashType != hash.ChecksumTypeSHA256.String() {
 		return nil, fmt.Errorf("checksum lookup currently only supports sha256 (got %q); non-sha256 support is tracked in syfon DRSService.GetObjectsByChecksum", hashType)
 	}
-	return drs.ObjectsByHashForScope(ctx, gc.Client, gc.Organization, gc.ProjectId, checksum)
+	return lookup.ObjectsByHashForScope(ctx, gc.Client, gc.Organization, gc.ProjectId, checksum)
 }
 
 func checksumTypeForString(sum string) string {
@@ -101,7 +102,7 @@ var Cmd = &cobra.Command{
 			return nil
 		}
 
-		obj, err := drs.GetObject(context.Background(), gc.Client, args[0])
+		obj, err := lookup.GetObject(context.Background(), gc.Client, args[0])
 		if err != nil {
 			return err
 		}

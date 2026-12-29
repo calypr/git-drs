@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/lookup"
 
 	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
@@ -47,7 +48,7 @@ var (
 	listRemoteRefs           = defaultListRemoteRefs
 	listGitRemotes           = defaultListGitRemotes
 	resolveDefaultRemote     = defaultResolveDefaultRemote
-	lookupScopedObjectsBatch = drs.ObjectsByHashesForScope
+	lookupScopedObjectsBatch = lookup.ObjectsByHashesForScope
 )
 
 func defaultListRemoteRefs(gitRemoteName string) ([]string, error) {

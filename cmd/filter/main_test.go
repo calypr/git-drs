@@ -11,7 +11,7 @@ import (
 	"os/exec"
 	"testing"
 
-	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 	"github.com/calypr/git-drs/pkg/transfer/download"
 
 	"github.com/calypr/git-drs/pkg/drs"
@@ -61,7 +61,7 @@ func TestSmudgeHandlerUsesTerraResolver(t *testing.T) {
 
 	r := &recordingResolver{accessURL: server.URL}
 	ctx := &drs.Connection{}
-	objectsRoot, err := lfs.ResolveObjectsRoot(t.Context())
+	objectsRoot, err := cache.ResolveObjectsRoot(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

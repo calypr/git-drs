@@ -1,4 +1,4 @@
-package drs
+package preset
 
 import (
 	_ "embed"
@@ -27,7 +27,7 @@ type catalog struct {
 //go:embed presets.yaml
 var builtIn []byte
 
-func ListPresets() ([]Preset, error) {
+func List() ([]Preset, error) {
 	return loadCatalog(builtIn)
 }
 
@@ -51,9 +51,9 @@ func loadCatalog(data []byte) ([]Preset, error) {
 	return append([]Preset(nil), c.Presets...), nil
 }
 
-func LookupPreset(alias string) (Preset, bool, error) {
+func Lookup(alias string) (Preset, bool, error) {
 	alias = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(alias)), "built-in:")
-	items, err := ListPresets()
+	items, err := List()
 	if err != nil {
 		return Preset{}, false, err
 	}

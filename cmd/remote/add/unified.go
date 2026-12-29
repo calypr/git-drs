@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/preset"
 	"github.com/calypr/git-drs/pkg/git"
 
 	"github.com/calypr/git-drs/pkg/git/setup"
@@ -32,14 +33,14 @@ func runUnified(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("registry selector %q requires registry discovery, which is unavailable; pass the service HTTPS URL explicitly", selector)
 	}
 
-	preset, isPreset, err := drs.LookupPreset(selector)
+	selected, isPreset, err := preset.Lookup(selector)
 	if err != nil {
 		return err
 	}
 	endpoint, provider, auth, presetName, registryID, version := selector, "auto", "auto", "", "", 0
 	if isPreset {
-		endpoint, provider, auth = preset.Endpoint, preset.Provider, preset.Auth
-		presetName, registryID, version = preset.Alias, preset.RegistryServiceID, drs.CatalogVersion
+		endpoint, provider, auth = selected.Endpoint, selected.Provider, selected.Auth
+		presetName, registryID, version = selected.Alias, selected.RegistryServiceID, preset.CatalogVersion
 	}
 	if providerFlag != "" && providerFlag != "auto" {
 		provider = providerFlag

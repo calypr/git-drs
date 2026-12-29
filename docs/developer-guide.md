@@ -27,9 +27,12 @@ The important command split is:
 | `pkg/git/attributes` | Tracking and routing rules in `.gitattributes` |
 | `pkg/git/filter` | Clean, smudge, and the filter-process protocol |
 | `pkg/git/setup` | Repository initialization and hook installation |
-| `pkg/lfs` | Pointer inventory and local payload cache |
+| `pkg/lfs` | Pointer inventory across refs, history, index, and worktree |
+| `pkg/lfs/cache` | Local payload storage paths, verification, and download locks |
 | `pkg/lfs/pointer` | Git LFS and Git DRS pointer formats |
-| `pkg/drs` | Remote configuration, connections, and scoped record lookup |
+| `pkg/drs` | Remote configuration, credentials, and connection setup |
+| `pkg/drs/lookup` | DRS object reads, bulk checksum queries, and project matching |
+| `pkg/drs/preset` | Embedded catalog of built-in DRS remotes |
 | `pkg/drs/record` | DRS object construction, checksums, and local metadata storage |
 | `pkg/drs/reconcile` | Record copying, registration, and verification |
 | `pkg/drs/terra` | Terra DRS Hub and AnVIL metadata and access resolution |

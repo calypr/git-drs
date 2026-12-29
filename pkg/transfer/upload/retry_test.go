@@ -18,6 +18,7 @@ import (
 
 	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	syclient "github.com/calypr/syfon/client"
@@ -101,7 +102,7 @@ func TestConcurrentSuccessfulUploadsBothPublishReceipt(t *testing.T) {
 	for range 2 {
 		go func() {
 			session := &batchSyncSession{ctx: ctx, rt: rt}
-			results <- session.uploadCandidate(ctx, candidate, false)
+			results <- session.uploadCandidate(ctx, candidate, false, nil)
 		}()
 	}
 	select {
@@ -136,7 +137,7 @@ func TestMetadataRegistrationResumesAfterSuccessfulUpload(t *testing.T) {
 	oid := hex.EncodeToString(sum[:])
 	root := t.TempDir()
 	objectsRoot := filepath.Join(root, "lfs", "objects")
-	cachePath, err := lfs.ObjectPath(objectsRoot, oid)
+	cachePath, err := cache.ObjectPath(objectsRoot, oid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +354,7 @@ func TestUploadFileForObjectRejectsCorruptCachedPayload(t *testing.T) {
 	oid := hex.EncodeToString(sum[:])
 	root := t.TempDir()
 	objectsRoot := filepath.Join(root, "lfs", "objects")
-	cachePath, err := lfs.ObjectPath(objectsRoot, oid)
+	cachePath, err := cache.ObjectPath(objectsRoot, oid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,7 +444,7 @@ func TestUploadCandidateDoesNotHashPlaceholderOIDAsPayload(t *testing.T) {
 	const payload = "placeholder-payload"
 	placeholderOID := strings.Repeat("a", 64)
 	objectsRoot := filepath.Join(t.TempDir(), "lfs", "objects")
-	cachePath, err := lfs.ObjectPath(objectsRoot, placeholderOID)
+	cachePath, err := cache.ObjectPath(objectsRoot, placeholderOID)
 	if err != nil {
 		t.Fatal(err)
 	}

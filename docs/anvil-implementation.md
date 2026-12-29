@@ -124,7 +124,7 @@ single-item `add-ref` commands. It does not execute them.
 ## Cache identity and hydration
 
 The pointer OID is a DRS URI, but the on-disk cache layout remains compatible
-with the existing SHA256-shaped LFS fanout. `pkg/lfs.ObjectPath` derives a
+with the existing SHA256-shaped LFS fanout. `cache.ObjectPath` derives a
 deterministic cache key as:
 
 ```text
@@ -167,7 +167,7 @@ reference.
 | `pkg/transfer/download/terra.go` | Resumable Terra payload downloads and cache promotion |
 | `cmd/addref/add-ref.go` | Single and TSV reference creation |
 | `pkg/lfs/pointer/pointer.go` | DRS pointer format and optional SHA-256 metadata |
-| `pkg/lfs/object_path.go` | Deterministic DRS-URI-to-cache-key mapping |
+| `pkg/lfs/cache/object_path.go` | Deterministic DRS-URI-to-cache-key mapping |
 | `cmd/pull/main.go` | Terra-aware download selection, verification, and hydration |
 | `pkg/git/filter/clean.go` | Keeps an unchanged hydrated DRS reference clean in Git |
 | `cmd/push/main.go` | Rejects managed data pushes to Terra remotes |

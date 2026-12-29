@@ -35,6 +35,7 @@ import (
 	"github.com/calypr/git-drs/pkg/drs/terra"
 	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 
 	"github.com/calypr/git-drs/pkg/git/filter"
 
@@ -336,7 +337,7 @@ func TestSavePlaceholderChecksumsPersistsLocally(t *testing.T) {
 	temporaryOID := strings.Repeat("a", 64)
 	realSum := sha256.Sum256(payload)
 	realOID := hex.EncodeToString(realSum[:])
-	cachePath, err := lfs.ObjectPath(git.LFSObjectsPath, temporaryOID)
+	cachePath, err := cache.ObjectPath(git.LFSObjectsPath, temporaryOID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1166,7 +1167,7 @@ func TestCheckoutDownloadedFilesRejectsInvalidCachedObject(t *testing.T) {
 	}
 
 	oid := strings.Repeat("a", 64)
-	cachePath, err := lfs.ObjectPath(git.LFSObjectsPath, oid)
+	cachePath, err := cache.ObjectPath(git.LFSObjectsPath, oid)
 	if err != nil {
 		t.Fatalf("ObjectPath: %v", err)
 	}
@@ -1197,7 +1198,7 @@ func TestCheckoutDownloadedFilesReusesVerifiedWorktreeFile(t *testing.T) {
 	sum := sha256.Sum256(payload)
 	file := pointerFile{Name: "data/file.bin", Oid: hex.EncodeToString(sum[:]), Size: int64(len(payload))}
 	cacheRoot := git.LFSObjectsPath
-	cachePath, err := lfs.ObjectPath(cacheRoot, file.Oid)
+	cachePath, err := cache.ObjectPath(cacheRoot, file.Oid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1256,7 +1257,7 @@ func TestFreshDownloadIsVerifiedDuringAtomicCheckout(t *testing.T) {
 			sum := sha256.Sum256(payload)
 			file := pointerFile{Name: "data.bin", Oid: hex.EncodeToString(sum[:]), Size: int64(len(payload))}
 			cacheRoot := filepath.Join(repo, ".git", "lfs", "objects")
-			cachePath, err := lfs.ObjectPath(cacheRoot, file.Oid)
+			cachePath, err := cache.ObjectPath(cacheRoot, file.Oid)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1297,7 +1298,7 @@ func TestCheckoutDownloadedFilesRejectsNonmatchingPointer(t *testing.T) {
 	sum := sha256.Sum256(payload)
 	file := pointerFile{Name: "data/file.bin", Oid: hex.EncodeToString(sum[:]), Size: int64(len(payload))}
 	cacheRoot := git.LFSObjectsPath
-	cachePath, err := lfs.ObjectPath(cacheRoot, file.Oid)
+	cachePath, err := cache.ObjectPath(cacheRoot, file.Oid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1353,7 +1354,7 @@ func TestCheckoutDownloadedFilesRejectsPointerChangedFromIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	cacheRoot := git.LFSObjectsPath
-	cachePath, err := lfs.ObjectPath(cacheRoot, worktreeOID)
+	cachePath, err := cache.ObjectPath(cacheRoot, worktreeOID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1385,7 +1386,7 @@ func TestCheckoutDownloadedFilesRejectsEscapingAndSymlinkPaths(t *testing.T) {
 	payload := []byte("safe payload")
 	sum := sha256.Sum256(payload)
 	oid := hex.EncodeToString(sum[:])
-	cachePath, err := lfs.ObjectPath(cacheRoot, oid)
+	cachePath, err := cache.ObjectPath(cacheRoot, oid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1442,7 +1443,7 @@ func TestCheckedOutContentCleansBackToPointer(t *testing.T) {
 	payload := []byte("real hydrated payload")
 	sum := sha256.Sum256(payload)
 	oid := hex.EncodeToString(sum[:])
-	cachePath, err := lfs.ObjectPath(git.LFSObjectsPath, oid)
+	cachePath, err := cache.ObjectPath(git.LFSObjectsPath, oid)
 	if err != nil {
 		t.Fatalf("ObjectPath: %v", err)
 	}
@@ -1499,7 +1500,7 @@ func TestCheckoutDownloadedFilesFromReadOnlyRemoteSetsReadOnlyPermission(t *test
 	payload := []byte("read-only remote payload")
 	sum := sha256.Sum256(payload)
 	oid := hex.EncodeToString(sum[:])
-	cachePath, err := lfs.ObjectPath(git.LFSObjectsPath, oid)
+	cachePath, err := cache.ObjectPath(git.LFSObjectsPath, oid)
 	if err != nil {
 		t.Fatalf("ObjectPath: %v", err)
 	}
@@ -1562,7 +1563,7 @@ func TestRefreshGitIndexForHydratedFilesClearsDirtyStatus(t *testing.T) {
 	if err := os.MkdirAll(repoLFSRoot, 0o755); err != nil {
 		t.Fatalf("mkdir LFS objects: %v", err)
 	}
-	cachePath, err := lfs.ObjectPath(repoLFSRoot, oid)
+	cachePath, err := cache.ObjectPath(repoLFSRoot, oid)
 	if err != nil {
 		t.Fatalf("ObjectPath: %v", err)
 	}

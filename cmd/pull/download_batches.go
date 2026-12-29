@@ -9,7 +9,7 @@ import (
 
 	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/drs/terra"
-	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
 
 	"github.com/calypr/git-drs/pkg/transfer/download"
@@ -45,7 +45,7 @@ func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pending
 		if pending.cachePath == previousPath {
 			continue
 		}
-		lock, err := lfs.LockDownload(ctx, pending.cachePath)
+		lock, err := cache.LockDownload(ctx, pending.cachePath)
 		if err != nil {
 			return fmt.Errorf("lock cached object for %s: %w", pending.file.Oid, err)
 		}
@@ -73,7 +73,7 @@ func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pending
 	requests := make([]download.Request, len(active))
 	for i, pending := range active {
 		f := pending.file
-		requests[i] = download.Request{OID: f.Oid, CachePath: pending.cachePath, Placeholder: f.Placeholder}
+		requests[i] = download.Request{OID: f.Oid, CachePath: pending.cachePath, Size: f.Size, Placeholder: f.Placeholder}
 	}
 	results, err := download.Batch(ctx, s.drs, s.options, s.anvil, requests, single, s.progress.OnStage, func(i int, external bool) (context.Context, error) {
 		pending := active[i]

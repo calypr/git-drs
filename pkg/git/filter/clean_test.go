@@ -16,7 +16,7 @@ import (
 
 	"github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/git"
-	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
@@ -64,7 +64,7 @@ func TestCleanContentPassesThroughExistingPointer(t *testing.T) {
 
 	sum := sha256.Sum256([]byte(pointer))
 	contentOID := hex.EncodeToString(sum[:])
-	if cachePath, err := lfs.ObjectPath(git.LFSObjectsPath, contentOID); err == nil {
+	if cachePath, err := cache.ObjectPath(git.LFSObjectsPath, contentOID); err == nil {
 		if _, statErr := os.Stat(cachePath); !os.IsNotExist(statErr) {
 			t.Fatalf("did not expect pointer text to be cached as payload at %s", cachePath)
 		}
@@ -81,14 +81,14 @@ func TestCleanContentUsesConfiguredLFSRoot(t *testing.T) {
 	}
 	sum := sha256.Sum256([]byte(payload))
 	oid := hex.EncodeToString(sum[:])
-	customPath, err := lfs.ObjectPath(filepath.Join(customRoot, "objects"), oid)
+	customPath, err := cache.ObjectPath(filepath.Join(customRoot, "objects"), oid)
 	if err != nil {
 		t.Fatalf("custom ObjectPath: %v", err)
 	}
 	if _, err := os.Stat(customPath); err != nil {
 		t.Fatalf("configured LFS object missing at %s: %v", customPath, err)
 	}
-	defaultPath, err := lfs.ObjectPath(git.LFSObjectsPath, oid)
+	defaultPath, err := cache.ObjectPath(git.LFSObjectsPath, oid)
 	if err != nil {
 		t.Fatalf("default ObjectPath: %v", err)
 	}
@@ -303,7 +303,7 @@ func TestCleanContentPreservesIndexedDRSPointerForHydratedPayload(t *testing.T) 
 	if err := os.Chdir(repo); err != nil {
 		t.Fatalf("chdir: %v", err)
 	}
-	cachePath, err := lfs.ObjectPath(git.LFSObjectsPath, "drs://drs.anv0:v2_example")
+	cachePath, err := cache.ObjectPath(git.LFSObjectsPath, "drs://drs.anv0:v2_example")
 	if err != nil {
 		t.Fatalf("ObjectPath: %v", err)
 	}

@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,7 +25,6 @@ import (
 	syservices "github.com/calypr/syfon/client/services"
 	sytransfer "github.com/calypr/syfon/client/transfer"
 	"github.com/calypr/syfon/client/transfer/engine"
-	"github.com/gofrs/flock"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -141,8 +139,8 @@ func (s *batchSyncSession) executeUploadPlan(candidates []uploadCandidate) (retE
 		}
 		log.InfoContext(s.ctx, "upload plan completed", fields...)
 	}()
-	upload := func(ctx context.Context, c uploadCandidate, multipart bool) error {
-		if err := s.uploadCandidate(ctx, c, multipart); err != nil {
+	upload := func(ctx context.Context, c uploadCandidate, multipart bool, snapshot *verifiedUploadSnapshot) error {
+		if err := s.uploadCandidate(ctx, c, multipart, snapshot); err != nil {
 			return err
 		}
 		completedFiles.Add(1)
@@ -159,7 +157,7 @@ func (s *batchSyncSession) executeUploadPlan(candidates []uploadCandidate) (retE
 		for i := 0; i < min(concurrency, len(small)); i++ {
 			eg.Go(func() error {
 				for c := range queue {
-					if err := upload(egCtx, c, false); err != nil {
+					if err := upload(egCtx, c, false, nil); err != nil {
 						return err
 					}
 				}
@@ -182,15 +180,10 @@ func (s *batchSyncSession) executeUploadPlan(candidates []uploadCandidate) (retE
 		}
 	}
 
-	for _, c := range large {
-		if err := upload(s.ctx, c, true); err != nil {
-			return err
-		}
-	}
-	return nil
+	return s.uploadLargeCandidates(large, upload)
 }
 
-func (s *batchSyncSession) uploadCandidate(ctx context.Context, c uploadCandidate, multipart bool) (retErr error) {
+func (s *batchSyncSession) uploadCandidate(ctx context.Context, c uploadCandidate, multipart bool, snapshot *verifiedUploadSnapshot) (retErr error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -225,7 +218,13 @@ func (s *batchSyncSession) uploadCandidate(ctx context.Context, c uploadCandidat
 		}
 	})
 	uploadCtx = logger.WithHTTPLogAttrs(uploadCtx, "path", c.file.Name, "did", c.obj.Id)
-	if err := uploadFileForCandidate(s.rt, uploadCtx, c); err != nil {
+	var err error
+	if snapshot == nil {
+		err = uploadFileForCandidate(s.rt, uploadCtx, c)
+	} else {
+		err = uploadVerifiedSnapshot(s.rt, uploadCtx, c, snapshot)
+	}
+	if err != nil {
 		return fmt.Errorf("upload %s (oid %s): %w", c.file.Name, c.oid, err)
 	}
 	if c.receipt != "" {
@@ -351,7 +350,12 @@ func uploadKeyFromObject(obj *drsapi.DrsObject, bucket string, storagePrefix str
 // uploadSourcePaths filters candidates by metadata. The staging copy checks
 // their content before any transfer starts.
 func uploadFileForCandidate(rt *pushRuntime, ctx context.Context, candidate uploadCandidate) error {
-	return uploadFileForObjectWithSHA256(rt, ctx, candidate, uploadChecksumForCandidate(candidate.file, candidate.obj))
+	snapshot, err := prepareUploadSnapshot(ctx, rt, candidate)
+	if err != nil {
+		return err
+	}
+	defer snapshot.lock.Close()
+	return uploadVerifiedSnapshot(rt, ctx, candidate, snapshot)
 }
 
 // The SDK rewinds the body before each retry. Sign inside Upload so each
@@ -406,58 +410,11 @@ func uploadChecksumForCandidate(file lfs.LfsFileInfo, drsObject *drsapi.DrsObjec
 	return want
 }
 
-func uploadFileForObjectWithSHA256(rt *pushRuntime, ctx context.Context, candidate uploadCandidate, expectedSHA256 string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
+func uploadVerifiedSnapshot(rt *pushRuntime, ctx context.Context, candidate uploadCandidate, snapshot *verifiedUploadSnapshot) error {
 	drsObject := candidate.obj
-	if drsObject == nil {
-		return fmt.Errorf("DRS object is required for upload oid %s", candidate.oid)
-	}
-	if rt.Backend == nil {
-		return fmt.Errorf("upload backend is required")
-	}
-	if !candidate.file.Placeholder {
-		pointerOID := record.NormalizeOid(candidate.file.Oid)
-		declaredSHA256 := objectSHA256(drsObject)
-		if len(pointerOID) == sha256.Size*2 && declaredSHA256 != "" && declaredSHA256 != pointerOID {
-			return fmt.Errorf("DRS metadata SHA-256 %s conflicts with tracked payload SHA-256 %s for oid %s", declaredSHA256, pointerOID, candidate.oid)
-		}
-	}
-	snapshotPath, err := verifiedUploadSnapshotPath(rt, candidate, expectedSHA256)
-	if err != nil {
-		return err
-	}
-	lockPath, err := verifiedUploadSnapshotLockPath(snapshotPath)
-	if err != nil {
-		return err
-	}
-	lockDir := filepath.Dir(lockPath)
-	if err := os.MkdirAll(lockDir, 0o700); err != nil {
-		return fmt.Errorf("create verified upload staging directory: %w", err)
-	}
-	if err := os.Chmod(lockDir, 0o700); err != nil {
-		return fmt.Errorf("secure verified upload staging directory: %w", err)
-	}
-	stageLock := flock.New(lockPath)
-	locked, err := stageLock.TryLockContext(ctx, 100*time.Millisecond)
-	if err != nil {
-		_ = stageLock.Close()
-		return fmt.Errorf("lock verified upload snapshot: %w", err)
-	}
-	if !locked {
-		_ = stageLock.Close()
-		return fmt.Errorf("lock verified upload snapshot: %w", ctx.Err())
-	}
-	defer func() {
-		_ = stageLock.Unlock()
-		_ = stageLock.Close()
-	}()
-	if err := stageVerifiedUploadSource(ctx, candidate.sources, snapshotPath, hash.NormalizeChecksum(expectedSHA256), drsObject.Size); err != nil {
-		return err
-	}
+	snapshotPath := snapshot.path
 	log := logger.RepositoryLogger(rt.Logger).With("oid", candidate.oid, "did", drsObject.Id, "path", candidate.file.Name)
-	log.DebugContext(ctx, "using verified upload snapshot", "sources", candidate.sources, "snapshot", snapshotPath, "expected_sha256", hash.NormalizeChecksum(expectedSHA256))
+	log.DebugContext(ctx, "using verified upload snapshot", "sources", candidate.sources, "snapshot", snapshotPath, "expected_sha256", snapshot.checksum)
 	multiPartThreshold := int64(drs.DefaultMultipartThresholdMiB * 1024 * 1024)
 	if rt.Tuning.MultiPartThreshold > 0 {
 		multiPartThreshold = rt.Tuning.MultiPartThreshold
@@ -536,7 +493,7 @@ func uploadFileForObjectWithSHA256(rt *pushRuntime, ctx context.Context, candida
 	if expectedLocation != "" && location != expectedLocation {
 		return fmt.Errorf("multipart completion did not confirm the new storage location %s for oid %s", expectedLocation, candidate.oid)
 	}
-	if err := removeVerifiedUploadSnapshot(rt, candidate, expectedSHA256); err != nil {
+	if err := removeVerifiedUploadSnapshot(snapshotPath); err != nil {
 		log.WarnContext(ctx, "uploaded payload but could not remove verified upload snapshot", "snapshot", snapshotPath, "error", err)
 	}
 	return nil

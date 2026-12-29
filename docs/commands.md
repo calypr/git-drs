@@ -314,6 +314,10 @@ repository-relative paths are also accepted when there is no local match. Plain
 `pull` recursively selects tracked DRS/Git-LFS files beneath the current directory;
 from the repository root it selects the whole checkout.
 
+HTTP downloads for files up to 32 MiB use two concurrent transfers by default.
+Use `--jobs 1` on a constrained connection or set `--jobs` to a value from 1
+to 4. Larger files transfer one at a time.
+
 Access-method policy:
 
 - `auto` is the default. It prefers HTTPS, then Globus among implemented

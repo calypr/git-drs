@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/lookup"
 	drsrecord "github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
@@ -37,9 +37,9 @@ func (s *batchSyncSession) lookupScopedPresence() (map[string]bool, error) {
 	for idx, batch := range batches {
 		s.status("DRS: checking remote metadata existence batch %d/%d (%d object(s))", idx+1, len(batches), len(batch))
 		s.debug("metadata existence lookup batch", "batch", idx+1, "batches", len(batches), "size", len(batch))
-		missing, err := drs.MissingSHA256ForScope(s.ctx, s.rt.API.Client, s.rt.API.Organization, s.rt.API.ProjectId, batch)
+		missing, err := lookup.MissingSHA256ForScope(s.ctx, s.rt.API.Client, s.rt.API.Organization, s.rt.API.ProjectId, batch)
 		if err != nil {
-			if errors.Is(err, drs.ErrBulkMissingSHA256Unsupported) {
+			if errors.Is(err, lookup.ErrBulkMissingSHA256Unsupported) {
 				s.status("DRS: remote Syfon does not support bulk SHA-256 existence checks; falling back to legacy metadata lookup")
 				s.debug("bulk missing sha256 endpoint unsupported; using legacy metadata lookup")
 				return nil, nil
@@ -78,7 +78,7 @@ func (s *batchSyncSession) lookupMetadata(scopedPresence map[string]bool) error 
 		s.status("DRS: checking reusable metadata for %d missing object(s)", len(missingOIDs))
 		for idx, batch := range chunkStrings(missingOIDs, metadataLookupBatchSize) {
 			s.debug("reusable metadata lookup batch", "batch", idx+1, "batches", (len(missingOIDs)+metadataLookupBatchSize-1)/metadataLookupBatchSize, "size", len(batch))
-			objectsByHash, err := drs.ObjectsByHashes(s.ctx, s.rt.API.Client, batch)
+			objectsByHash, err := lookup.ObjectsByHashes(s.ctx, s.rt.API.Client, batch)
 			if err != nil {
 				return fmt.Errorf("reusable metadata lookup failed: %w", err)
 			}
@@ -107,7 +107,7 @@ func (s *batchSyncSession) lookupMetadata(scopedPresence map[string]bool) error 
 		}
 	}
 	for _, batch := range chunkStrings(urlOIDs, metadataLookupBatchSize) {
-		objectsByHash, err := drs.ObjectsByHashesForScope(s.ctx, s.rt.API.Client, s.rt.API.Organization, s.rt.API.ProjectId, batch)
+		objectsByHash, err := lookup.ObjectsByHashesForScope(s.ctx, s.rt.API.Client, s.rt.API.Organization, s.rt.API.ProjectId, batch)
 		if err != nil {
 			return fmt.Errorf("targeted metadata lookup failed: %w", err)
 		}
@@ -123,7 +123,7 @@ func (s *batchSyncSession) lookupMetadataLegacy() error {
 	for idx, batch := range batches {
 		s.status("DRS: checking remote metadata batch %d/%d (%d checksum(s), one Syfon request)", idx+1, len(batches), len(batch))
 		s.debug("metadata lookup batch", "batch", idx+1, "batches", len(batches), "size", len(batch))
-		objectsByHash, err := drs.ObjectsByHashes(s.ctx, s.rt.API.Client, batch)
+		objectsByHash, err := lookup.ObjectsByHashes(s.ctx, s.rt.API.Client, batch)
 		if err != nil {
 			return fmt.Errorf("batch hash lookup failed: %w", err)
 		}
@@ -132,7 +132,7 @@ func (s *batchSyncSession) lookupMetadataLegacy() error {
 		}
 	}
 	for _, oid := range s.oids {
-		if match, err := drs.FindMatchingRecord(s.existingByHash[oid], s.rt.Scope.Organization, s.rt.Scope.Project); err == nil && match != nil {
+		if match, err := lookup.FindMatchingRecord(s.existingByHash[oid], s.rt.Scope.Organization, s.rt.Scope.Project); err == nil && match != nil {
 			s.presentInScope[oid] = true
 		}
 	}
@@ -185,7 +185,7 @@ func (s *batchSyncSession) planMetadataRegistration() ([]pushRegistration, error
 		s.drsObjByOID[oid] = obj
 
 		if s.presentInScope[oid] {
-			match, matchErr := drs.FindMatchingRecord(recs, s.rt.Scope.Organization, s.rt.Scope.Project)
+			match, matchErr := lookup.FindMatchingRecord(recs, s.rt.Scope.Organization, s.rt.Scope.Project)
 			if matchErr != nil || match == nil {
 				if s.rt.Tuning.ForceUpload {
 					return nil, fmt.Errorf("force upload requires the existing scoped record for oid %s", oid)
@@ -219,7 +219,7 @@ func (s *batchSyncSession) planMetadataRegistration() ([]pushRegistration, error
 			s.uploadRequired[oid] = true
 			continue
 		}
-		if match, err := drs.FindMatchingRecord(recs, s.rt.Scope.Organization, s.rt.Scope.Project); err == nil && match != nil {
+		if match, err := lookup.FindMatchingRecord(recs, s.rt.Scope.Organization, s.rt.Scope.Project); err == nil && match != nil {
 			s.presentInScope[oid] = true
 			// The record is normally already registered in this scope, so avoid
 			// rewriting it on every push. An explicit local access URL (for

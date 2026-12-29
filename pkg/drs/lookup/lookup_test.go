@@ -1,4 +1,4 @@
-package drs
+package lookup
 
 import (
 	"context"
@@ -130,10 +130,7 @@ func TestObjectsByHashesForScopeUsesOneBulkRequestAndFiltersByScope(t *testing.T
 	if err != nil {
 		t.Fatalf("syclient.New: %v", err)
 	}
-	client := raw
-	ctx := &Connection{Client: client, Organization: "org1", ProjectId: "proj1"}
-
-	got, err := ObjectsByHashesForScope(context.Background(), ctx.Client, ctx.Organization, ctx.ProjectId, []string{"sha256:abc", "sha256:def", "abc", "temporary"})
+	got, err := ObjectsByHashesForScope(context.Background(), raw, "org1", "proj1", []string{"sha256:abc", "sha256:def", "abc", "temporary"})
 	if err != nil {
 		t.Fatalf("ObjectsByHashesForScope returned error: %v", err)
 	}
@@ -237,10 +234,7 @@ func TestMissingSHA256ForScopeUsesProjectScopedEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("syclient.New: %v", err)
 	}
-	client := raw
-	ctx := &Connection{Client: client, Organization: "org", ProjectId: "project"}
-
-	missing, err := MissingSHA256ForScope(context.Background(), ctx.Client, ctx.Organization, ctx.ProjectId, []string{"present", "missing"})
+	missing, err := MissingSHA256ForScope(context.Background(), raw, "org", "project", []string{"present", "missing"})
 	if err != nil {
 		t.Fatalf("MissingSHA256ForScope returned error: %v", err)
 	}

@@ -15,8 +15,9 @@ import (
 	"sync"
 
 	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/lookup"
 	drsrecord "github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
 
 	drsapi "github.com/calypr/syfon/apigen/drs"
@@ -39,7 +40,7 @@ func resolveAccessByHash(ctx context.Context, drsCtx *drs.Connection, options Op
 	if drsCtx == nil {
 		return ResolvedAccess{}, nil, fmt.Errorf("DRS client unavailable")
 	}
-	records, err := drs.ObjectsByHashForScope(ctx, drsCtx.Client, drsCtx.Organization, drsCtx.ProjectId, checksum)
+	records, err := lookup.ObjectsByHashForScope(ctx, drsCtx.Client, drsCtx.Organization, drsCtx.ProjectId, checksum)
 	if err != nil {
 		return ResolvedAccess{}, nil, err
 	}
@@ -88,7 +89,7 @@ func getObjectByURI(ctx context.Context, drsCtx *drs.Connection, drsURI string) 
 	if uriErr == nil && endpointErr == nil && strings.EqualFold(uri.Scheme, "drs") && endpoint.Host != "" && strings.EqualFold(uri.Host, endpoint.Host) && strings.Trim(uri.Path, "/") != "" {
 		drsURI = strings.Trim(uri.Path, "/")
 	}
-	return drs.GetObject(ctx, drsCtx.Client, drsURI)
+	return lookup.GetObject(ctx, drsCtx.Client, drsURI)
 }
 
 func ToCache(ctx context.Context, drsCtx *drs.Connection, options Options, oid, cachePath string) error {
@@ -357,7 +358,7 @@ func verifyGlobusDownload(ctx context.Context, dstPath, oid string, obj *drsapi.
 	if decoded, err := hex.DecodeString(want); err != nil || len(decoded) != sha256.Size {
 		return fmt.Errorf("verify Globus download: invalid sha256 checksum %q", want)
 	}
-	matches, err := lfs.FileMatchesSHA256Context(ctx, dstPath, want)
+	matches, err := cache.FileMatchesSHA256Context(ctx, dstPath, want)
 	if err != nil {
 		return fmt.Errorf("verify Globus download: %w", err)
 	}

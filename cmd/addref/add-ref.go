@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/lookup"
 	"github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/drs/terra"
 
@@ -356,17 +357,17 @@ func resolveAddRefObject(ctx context.Context, cfg *drs.Config, primaryRemote drs
 	}
 	objectID, sourceEndpoint, ok := parseDRSURIForSource(drsURI)
 	if !ok {
-		return drs.GetObject(ctx, primary.Client, drsURI)
+		return lookup.GetObject(ctx, primary.Client, drsURI)
 	}
 	if sourceRemote, found := configuredRemoteForDRSURIHost(cfg, drsURI); found {
 		if sourceRemote == primaryRemote {
-			return drs.GetObject(ctx, primary.Client, objectID)
+			return lookup.GetObject(ctx, primary.Client, objectID)
 		}
 		client, err := drs.New(cfg, sourceRemote, primary.Logger)
 		if err != nil {
 			return drsapi.DrsObject{}, err
 		}
-		return drs.GetObject(ctx, client.Client, objectID)
+		return lookup.GetObject(ctx, client.Client, objectID)
 	}
 	getter, err := newSourceDRSGetter(sourceEndpoint)
 	if err != nil {
@@ -424,5 +425,5 @@ type sourceDRSGetter struct {
 }
 
 func (g *sourceDRSGetter) GetObject(ctx context.Context, objectID string) (drsapi.DrsObject, error) {
-	return drs.GetObject(ctx, g.client, objectID)
+	return lookup.GetObject(ctx, g.client, objectID)
 }

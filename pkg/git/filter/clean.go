@@ -17,6 +17,7 @@ import (
 
 	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 	gitpointer "github.com/calypr/git-drs/pkg/lfs/pointer"
 
 	"github.com/calypr/git-drs/pkg/drs/record"
@@ -175,7 +176,7 @@ func cleanContent(ctx context.Context, lfsRoot, drsObjectsRoot, pathname string,
 		}
 	}
 
-	cachePath, err := lfs.ObjectPath(objDir, oid)
+	cachePath, err := cache.ObjectPath(objDir, oid)
 	if err != nil {
 		return fmt.Errorf("clean: resolve cache path: %w", err)
 	}
@@ -333,7 +334,7 @@ func matchingIndexedDRSPointer(pathname, contentOID string, size int64, lfsRoot 
 }
 
 func cachedObjectOID(pointerOID string, size int64, lfsRoot string) (string, bool) {
-	cachePath, err := lfs.ObjectPath(filepath.Join(lfsRoot, "objects"), pointerOID)
+	cachePath, err := cache.ObjectPath(filepath.Join(lfsRoot, "objects"), pointerOID)
 	if err != nil {
 		return "", false
 	}

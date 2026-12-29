@@ -15,6 +15,7 @@ import (
 	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 
 	"github.com/calypr/git-drs/pkg/logger"
 	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
@@ -177,7 +178,7 @@ func (pushReporter) OnStatus(message string) {
 }
 
 func pushUploadOptions(ctx context.Context, kind drs.RemoteType, forceUpload bool) (upload.Options, error) {
-	gitCommonDir, lfsRoot, err := lfs.GetGitRootDirectories(ctx)
+	gitCommonDir, lfsRoot, err := cache.GetGitRootDirectories(ctx)
 	if err != nil {
 		return upload.Options{}, fmt.Errorf("resolve Git object roots: %w", err)
 	}

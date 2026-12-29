@@ -3,17 +3,27 @@ package download
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 
 	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/lookup"
 	"github.com/calypr/git-drs/pkg/drs/terra"
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
 
 	drsapi "github.com/calypr/syfon/apigen/drs"
+	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/semaphore"
+)
+
+const (
+	MaxHTTPConcurrency    = 4
+	smallHTTPDownloadSize = 32 << 20
 )
 
 type Request struct {
 	OID         string
 	CachePath   string
+	Size        int64
 	Placeholder bool
 }
 
@@ -56,22 +66,71 @@ func Batch(ctx context.Context, remote *drs.Connection, options Options, anvil t
 	if err := DownloadGlobusBatch(ctx, options, globus); err != nil {
 		return nil, fmt.Errorf("Globus batch download failed: %w", err)
 	}
+	workers := max(1, min(options.HTTPConcurrency, MaxHTTPConcurrency))
+	destinations := make(map[string]struct{}, len(plans))
+	for _, plan := range plans {
+		path := filepath.Clean(plan.request.CachePath)
+		if _, duplicate := destinations[path]; duplicate {
+			workers = 1
+			break
+		}
+		destinations[path] = struct{}{}
+	}
+	transferCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	group, groupCtx := errgroup.WithContext(transferCtx)
+	slots := semaphore.NewWeighted(int64(workers))
+	var startErr error
 	for i, plan := range plans {
 		if results[i].Globus {
 			continue
 		}
 		request := plan.request
+		weight := int64(1)
+		if request.Size <= 0 || request.Size > smallHTTPDownloadSize ||
+			(plan.object != nil && plan.object.Size > smallHTTPDownloadSize) {
+			weight = int64(workers)
+		}
+		if err := slots.Acquire(groupCtx, weight); err != nil {
+			break
+		}
 		downloadCtx, err := onStart(i, false)
 		if err != nil {
-			return nil, err
+			slots.Release(weight)
+			startErr = err
+			cancel()
+			break
 		}
-		if plan.object == nil {
-			if err := TerraToCache(downloadCtx, anvil, pointer.NormalizeDRSURI(request.OID), request.CachePath); err != nil {
-				return nil, fmt.Errorf("download DRS URI %s to %s: %w", request.OID, request.CachePath, err)
+		group.Go(func() error {
+			defer slots.Release(weight)
+			// Preserve the caller's transfer values and cancel sibling
+			// requests when any worker fails.
+			downloadCtx, cancelDownload := context.WithCancel(downloadCtx)
+			defer cancelDownload()
+			stop := context.AfterFunc(groupCtx, cancelDownload)
+			defer stop()
+			if err := groupCtx.Err(); err != nil {
+				return err
 			}
-		} else if err := resolvedToCache(downloadCtx, remote, options, request.OID, request.CachePath, plan.object, plan.access); err != nil {
-			return nil, fmt.Errorf("download OID %s (DRS record %s) to %s: %w", request.OID, plan.object.Id, request.CachePath, err)
-		}
+			if plan.object == nil {
+				if err := TerraToCache(downloadCtx, anvil, pointer.NormalizeDRSURI(request.OID), request.CachePath); err != nil {
+					return fmt.Errorf("download DRS URI %s to %s: %w", request.OID, request.CachePath, err)
+				}
+			} else if err := resolvedToCache(downloadCtx, remote, options, request.OID, request.CachePath, plan.object, plan.access); err != nil {
+				return fmt.Errorf("download OID %s (DRS record %s) to %s: %w", request.OID, plan.object.Id, request.CachePath, err)
+			}
+			return nil
+		})
+	}
+	transferErr := group.Wait()
+	if startErr != nil {
+		return nil, startErr
+	}
+	if transferErr != nil {
+		return nil, transferErr
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return results, nil
 }
@@ -115,7 +174,7 @@ func resolveDownloadBatch(ctx context.Context, remote *drs.Connection, options O
 	}
 	if len(checksums) > 0 {
 		onStage("Looking up DRS records")
-		records, err := drs.ObjectsByHashesForScope(ctx, remote.Client, remote.Organization, remote.ProjectId, checksums)
+		records, err := lookup.ObjectsByHashesForScope(ctx, remote.Client, remote.Organization, remote.ProjectId, checksums)
 		if err != nil {
 			return nil, fmt.Errorf("look up DRS records by checksum: %w", err)
 		}

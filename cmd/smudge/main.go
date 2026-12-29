@@ -9,7 +9,7 @@ import (
 	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/drs/terra"
 	"github.com/calypr/git-drs/pkg/git"
-	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 
 	"github.com/calypr/git-drs/pkg/git/filter"
 
@@ -46,7 +46,7 @@ func runSmudge(cmd *cobra.Command, args []string) error {
 	pathname := args[0]
 	logger := logger.GetLogger()
 	logger.Debug("smudge: starting", "pathname", pathname)
-	objectsRoot, err := lfs.ResolveObjectsRoot(ctx)
+	objectsRoot, err := cache.ResolveObjectsRoot(ctx)
 	if err != nil {
 		return fmt.Errorf("smudge: resolve LFS objects root: %w", err)
 	}

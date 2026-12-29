@@ -12,6 +12,7 @@ import (
 	"github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
 
 	"github.com/calypr/git-drs/pkg/logger"
@@ -40,7 +41,7 @@ func loadLocalSource(ctx context.Context, include []string) ([]*drsapi.DrsObject
 	if err != nil {
 		return nil, fmt.Errorf("resolve repository root: %w", err)
 	}
-	objectsRoot, err := lfs.ResolveObjectsRoot(ctx)
+	objectsRoot, err := cache.ResolveObjectsRoot(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("resolve LFS objects root: %w", err)
 	}
@@ -153,7 +154,7 @@ func localDRSObjectFromPayload(ctx context.Context, worktree, path string, info 
 		payloadPath = filepath.Join(worktree, path)
 	}
 	candidates := []string{payloadPath}
-	if cachePath, err := lfs.ObjectPath(cacheRoot, oid); err == nil {
+	if cachePath, err := cache.ObjectPath(cacheRoot, oid); err == nil {
 		candidates = append([]string{cachePath}, candidates...)
 	}
 	for _, candidate := range candidates {
@@ -164,7 +165,7 @@ func localDRSObjectFromPayload(ctx context.Context, worktree, path string, info 
 		if err != nil {
 			return nil, fmt.Errorf("stat payload %s: %w", candidate, err)
 		}
-		matches, err := lfs.FileMatchesSHA256Context(ctx, candidate, oid)
+		matches, err := cache.FileMatchesSHA256Context(ctx, candidate, oid)
 		if err != nil {
 			return nil, fmt.Errorf("hash payload %s: %w", candidate, err)
 		}

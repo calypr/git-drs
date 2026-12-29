@@ -4,6 +4,7 @@ import "github.com/calypr/git-drs/pkg/drs"
 
 // Options describes access policy and local cache paths for one download operation.
 type Options struct {
+	HTTPConcurrency          int
 	AccessMethodPolicy       string
 	CommandAccessMethod      string
 	GlobusDefaultDestination string

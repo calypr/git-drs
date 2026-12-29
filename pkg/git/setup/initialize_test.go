@@ -11,7 +11,7 @@ import (
 
 	"github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/git"
-	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 
 	"github.com/calypr/git-drs/pkg/git/filter"
 
@@ -249,7 +249,7 @@ func TestInitializeRepoInLinkedWorktree(t *testing.T) {
 		t.Fatalf("shared DRS object directory: %v", err)
 	}
 
-	_, lfsRoot, err := lfs.GetGitRootDirectories(context.Background())
+	_, lfsRoot, err := cache.GetGitRootDirectories(context.Background())
 	if err != nil {
 		t.Fatalf("resolve linked-worktree LFS root: %v", err)
 	}
@@ -266,7 +266,7 @@ func TestInitializeRepoInLinkedWorktree(t *testing.T) {
 	if _, err := record.ReadObject(objectsRoot, oid); err != nil {
 		t.Fatalf("read pointer metadata from shared object store: %v", err)
 	}
-	cachePath, err := lfs.ObjectPath(filepath.Join(commonDir, "lfs", "objects"), oid)
+	cachePath, err := cache.ObjectPath(filepath.Join(commonDir, "lfs", "objects"), oid)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,4 +1,4 @@
-package drs
+package lookup
 
 import (
 	"testing"

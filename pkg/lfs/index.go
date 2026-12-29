@@ -17,7 +17,7 @@ type IndexPointer struct {
 
 // ReadIndexPointers returns pointers for exact paths whose index
 // entries are stage-zero regular files. Paths are matched as raw Git path
-// bytes and never passed as command-line arguments.
+// bytes after an optional literal pathspec filter for small selections.
 func ReadIndexPointers(ctx context.Context, repoDir string, paths []string) (map[string]IndexPointer, error) {
 	files := make(map[string]IndexPointer, len(paths))
 	if len(paths) == 0 {
@@ -28,7 +28,7 @@ func ReadIndexPointers(ctx context.Context, repoDir string, paths []string) (map
 	for _, path := range paths {
 		wanted[filepath.ToSlash(path)] = struct{}{}
 	}
-	index, err := runGitCommand(ctx, repoDir, "ls-files", "--stage", "-z")
+	index, err := listPointerIndexEntries(ctx, repoDir, wanted)
 	if err != nil {
 		return nil, fmt.Errorf("git ls-files --stage failed: %w", err)
 	}
@@ -89,4 +89,29 @@ func ReadIndexPointers(ctx context.Context, repoDir string, paths []string) (map
 		return nil, err
 	}
 	return files, nil
+}
+
+func listPointerIndexEntries(ctx context.Context, repoDir string, wanted map[string]struct{}) (string, error) {
+	const maxPathspecs = 128
+	const maxPathspecBytes = 16 << 10
+	args := []string{"ls-files", "--stage", "-z"}
+	if len(wanted) <= maxPathspecs {
+		filtered := append(args, "--")
+		pathspecBytes := 0
+		for path := range wanted {
+			pathspec := ":(literal)" + path
+			pathspecBytes += len(pathspec) + 1
+			if path == "" || strings.ContainsRune(path, 0) || pathspecBytes > maxPathspecBytes {
+				return runGitCommand(ctx, repoDir, args...)
+			}
+			filtered = append(filtered, pathspec)
+		}
+		index, err := runGitCommand(ctx, repoDir, filtered...)
+		if err == nil || ctx.Err() != nil {
+			return index, err
+		}
+		// Git may reject paths outside the worktree or beyond a symlink.
+		// The full listing can still return matches for the other paths.
+	}
+	return runGitCommand(ctx, repoDir, args...)
 }

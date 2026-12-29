@@ -17,7 +17,7 @@ import (
 	"os"
 
 	"github.com/calypr/git-drs/pkg/git/filter"
-	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 
 	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
@@ -50,7 +50,7 @@ func runClean(cmd *cobra.Command, args []string) error {
 	logger := logger.GetLogger()
 	logger.Debug("clean: starting", "pathname", pathname)
 
-	_, lfsRoot, err := lfs.GetGitRootDirectories(ctx)
+	_, lfsRoot, err := cache.GetGitRootDirectories(ctx)
 	if err != nil {
 		return fmt.Errorf("clean: resolve LFS root: %w", err)
 	}

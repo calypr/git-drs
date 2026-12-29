@@ -1,5 +1,7 @@
 # git-drs
 
+[![Coverage](https://github.com/calypr/git-drs/actions/workflows/test.yaml/badge.svg)](https://github.com/calypr/git-drs/actions/workflows/test.yaml)
+
 Version large datasets with Git and a Data Repository Service (DRS). Git stores
 small pointer files, while payloads stay in provider storage. `git drs push`
 uploads required payloads, registers their DRS records, and publishes Git refs.
@@ -9,9 +11,7 @@ Track local files with Git LFS-compatible pointers, reference existing DRS
 objects, or index objects already stored in S3. The client supports multiple
 remotes and Globus-backed downloads.
 
-> Built for Syfon/Gen3 deployments. Managed uploads and record registration use extensions to GA4GH DRS.
-
-[![Tests](https://github.com/calypr/git-drs/actions/workflows/test.yaml/badge.svg)](https://github.com/calypr/git-drs/actions/workflows/test.yaml)
+> Made for [Syfon](https://github.com/calypr/syfon) deployments.
 
 ## Quick start
 

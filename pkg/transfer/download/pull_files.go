@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/lookup"
 	applog "github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	syclient "github.com/calypr/syfon/client"
@@ -148,7 +149,7 @@ func PullFiles(ctx context.Context, client *syclient.Client, opts PullOptions) e
 }
 
 func downloadPullFile(ctx context.Context, scope *drs.Connection, oid, dst string) error {
-	objects, err := drs.ObjectsByHashForScope(ctx, scope.Client, scope.Organization, scope.ProjectId, oid)
+	objects, err := lookup.ObjectsByHashForScope(ctx, scope.Client, scope.Organization, scope.ProjectId, oid)
 	if err == nil && len(objects) > 0 {
 		object := objects[0]
 		accessURLs, bulkErr := BulkResolvedAccessURLsForObjects(ctx, scope, Options{}, []drsapi.DrsObject{object})

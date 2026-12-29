@@ -3,8 +3,8 @@ package addurl
 import (
 	"fmt"
 
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/gitrepo"
+	"github.com/calypr/git-drs/pkg/gitrepo"
+	"github.com/calypr/git-drs/pkg/remote/config"
 )
 
 func resolveTargetScope(remoteConfig config.DRSRemote) (organization string, project string, scope gitrepo.ResolvedBucketScope, err error) {

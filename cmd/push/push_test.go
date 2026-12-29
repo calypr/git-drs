@@ -13,9 +13,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/drsobject"
-	"github.com/calypr/git-drs/internal/testutils"
+	"github.com/calypr/git-drs/pkg/drs/record"
+	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/tests/testutils"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -214,7 +214,7 @@ func testPushPublicationOrder(t *testing.T, mode string) {
 	require.NoError(t, os.WriteFile(cache, []byte(payload), 0600))
 	if retarget {
 		methods := []drsapi.AccessMethod{{Type: "s3", AccessUrl: &drsapi.AccessURL{Url: "s3://bucket/" + targetKey}}}
-		require.NoError(t, drsobject.WriteObject(filepath.Join(repo, ".git", "drs", "lfs", "objects"), &drsapi.DrsObject{
+		require.NoError(t, record.WriteObject(filepath.Join(repo, ".git", "drs", "lfs", "objects"), &drsapi.DrsObject{
 			Id: "existing-did", Size: int64(len(payload)), AccessMethods: &methods,
 			Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: oid}},
 		}, oid))

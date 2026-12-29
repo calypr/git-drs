@@ -13,8 +13,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/calypr/git-drs/internal/gitrepo"
-	"github.com/calypr/git-drs/internal/globusauth"
+	"github.com/calypr/git-drs/pkg/gitrepo"
+	"github.com/calypr/git-drs/pkg/remote/globusauth"
 	"github.com/spf13/cobra"
 )
 

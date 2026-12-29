@@ -11,12 +11,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/drslog"
-	"github.com/calypr/git-drs/internal/drsobject"
-	"github.com/calypr/git-drs/internal/gitrepo"
-	"github.com/calypr/git-drs/internal/lfs"
-	"github.com/calypr/git-drs/internal/remoteruntime"
+	"github.com/calypr/git-drs/pkg/drs/record"
+	"github.com/calypr/git-drs/pkg/drslog"
+	"github.com/calypr/git-drs/pkg/gitrepo"
+	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	drsremote "github.com/calypr/git-drs/pkg/remote"
+	"github.com/calypr/git-drs/pkg/remote/config"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/spf13/cobra"
 )
@@ -141,7 +141,7 @@ func TestRunManifestPersistsResolvedObjectMetadata(t *testing.T) {
 	if err := runManifest(cmd, manifest); err != nil {
 		t.Fatalf("runManifest: %v", err)
 	}
-	obj, err := drsobject.ReadObject(gitrepo.DRSObjectsPath, checksum)
+	obj, err := record.ReadObject(gitrepo.DRSObjectsPath, checksum)
 	if err != nil {
 		t.Fatalf("read persisted manifest object: %v", err)
 	}
@@ -271,7 +271,7 @@ func TestResolveAddRefObjectUsesSourceAuthorityRemoteCredentials(t *testing.T) {
 			"source":  {Local: &config.LocalRemote{BaseURL: source.URL, BasicUsername: "source-user", BasicPassword: "source-pass"}},
 		},
 	}
-	primaryCtx, err := remoteruntime.New(cfg, "primary", drslog.NewNoOpLogger())
+	primaryCtx, err := drsremote.New(cfg, "primary", drslog.NewNoOpLogger())
 	if err != nil {
 		t.Fatalf("create primary runtime: %v", err)
 	}
@@ -318,7 +318,7 @@ func TestResolveAddRefObjectIgnoresPrimaryEvenWhenPrimaryCanResolve(t *testing.T
 			"source":  {Local: &config.LocalRemote{BaseURL: source.URL}},
 		},
 	}
-	primaryCtx, err := remoteruntime.New(cfg, "primary", drslog.NewNoOpLogger())
+	primaryCtx, err := drsremote.New(cfg, "primary", drslog.NewNoOpLogger())
 	if err != nil {
 		t.Fatalf("create primary runtime: %v", err)
 	}
@@ -362,7 +362,7 @@ func TestResolveAddRefObjectUsesSourceAuthorityWhenNoRemoteMatches(t *testing.T)
 			"primary": {Local: &config.LocalRemote{BaseURL: primary.URL}},
 		},
 	}
-	primaryCtx, err := remoteruntime.New(cfg, "primary", drslog.NewNoOpLogger())
+	primaryCtx, err := drsremote.New(cfg, "primary", drslog.NewNoOpLogger())
 	if err != nil {
 		t.Fatalf("create primary runtime: %v", err)
 	}

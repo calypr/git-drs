@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/calypr/git-drs/internal/drslog"
-	"github.com/calypr/git-drs/internal/lfs"
+	"github.com/calypr/git-drs/pkg/drslog"
+	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
 )
 
 // Pointer is one Git-LFS/Git-DRS pointer stored in a Git tree.

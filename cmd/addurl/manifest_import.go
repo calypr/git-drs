@@ -14,11 +14,11 @@ import (
 	"strings"
 
 	"github.com/calypr/git-drs/cmd/copyrecords"
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/drslog"
-	"github.com/calypr/git-drs/internal/drsobject"
-	"github.com/calypr/git-drs/internal/gitrepo"
-	"github.com/calypr/git-drs/internal/remoteruntime"
+	"github.com/calypr/git-drs/pkg/drs/record"
+	"github.com/calypr/git-drs/pkg/drslog"
+	"github.com/calypr/git-drs/pkg/gitrepo"
+	remoteruntime "github.com/calypr/git-drs/pkg/remote"
+	"github.com/calypr/git-drs/pkg/remote/config"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
 	"github.com/calypr/syfon/client/apierror"
@@ -277,7 +277,7 @@ func runManifest(cmd *cobra.Command, args []string) (retErr error) {
 	objects := make([]*drsapi.DrsObject, 0, len(entries))
 	builder := drsobjectBuilder(runtime.BucketName, org, project, runtime.StoragePrefix)
 	for _, e := range entries {
-		id := uuid.NewSHA1(drsobject.UUIDNamespace, []byte(fmt.Sprintf("%s:%s", project, e.sha))).String()
+		id := uuid.NewSHA1(record.UUIDNamespace, []byte(fmt.Sprintf("%s:%s", project, e.sha))).String()
 		obj, err := builder.Build(e.destination, e.sha, e.size, id)
 		if err != nil {
 			return err
@@ -326,7 +326,7 @@ func runManifest(cmd *cobra.Command, args []string) (retErr error) {
 			return err
 		}
 		tracked = append(tracked, e.destination)
-		if err = drsobject.WriteObject(paths.DRSObjectsDir(), objects[i], e.sha); err != nil {
+		if err = record.WriteObject(paths.DRSObjectsDir(), objects[i], e.sha); err != nil {
 			return err
 		}
 	}

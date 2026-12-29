@@ -96,13 +96,13 @@ coverage:
 	@echo "Coverage profile: coverage/combined.out"
 	@echo "Coverage summary: coverage/summary.txt"
 
-# Focused coverage for highest-risk client paths
-coverage-clients:
+# Focused coverage for transfer paths
+coverage-transfers:
 	@mkdir -p coverage
-	@GOCOVERDIR= GOTOOLCHAIN=auto go test ./client/drs ./client/local -coverprofile=coverage/clients.out -covermode=atomic
-	@GOCOVERDIR= GOTOOLCHAIN=auto go tool cover -func=coverage/clients.out | tee coverage/clients_summary.txt | tail -1
-	@echo "Coverage profile: coverage/clients.out"
-	@echo "Coverage summary: coverage/clients_summary.txt"
+	@GOCOVERDIR= GOTOOLCHAIN=auto go test ./pkg/transfer/... -coverprofile=coverage/transfers.out -covermode=atomic
+	@GOCOVERDIR= GOTOOLCHAIN=auto go tool cover -func=coverage/transfers.out | tee coverage/transfers_summary.txt | tail -1
+	@echo "Coverage profile: coverage/transfers.out"
+	@echo "Coverage summary: coverage/transfers_summary.txt"
 
 # Generate HTML coverage report
 coverage-html: test-coverage
@@ -126,4 +126,4 @@ full: proto install tidy lint test website webdash
 clean:
 	@rm -rf ./bin ./pkg ./test_tmp ./build ./buildtools
 
-.PHONY: proto proto-lint website docker webdash build debug coverage coverage-clients coverage-html-full test install
+.PHONY: proto proto-lint website docker webdash build debug coverage coverage-transfers coverage-html-full test install

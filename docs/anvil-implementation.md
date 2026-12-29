@@ -54,7 +54,7 @@ remotes:
     mode: read-only
 ```
 
-`internal/config.loadRepositoryConfig` parses this file with strict YAML field
+`pkg/remote/config.loadRepositoryConfig` parses this file with strict YAML field
 checking. The committed schema accepts only:
 
 - remote type `terra`;
@@ -67,10 +67,10 @@ Tokens, headers, credential paths, and unknown fields are rejected. Existing
 precedence. `git drs remote add terra ...` writes only the established
 clone-local Git configuration; it does not create the optional tracked YAML.
 
-`internal/remoteruntime.New` turns the selected config into a Terra
+`pkg/remote.New` turns the selected config into a Terra
 `GitContext`. Unlike a Gen3/Syfon context, a Terra context has no Syfon client,
 project, bucket, or storage prefix. Terra-aware commands branch on
-`RemoteType == terra` and use `internal/resolver` instead.
+`RemoteType == terra` and use `pkg/drs/resolver` instead.
 
 ## Authentication and resolver requests
 
@@ -156,7 +156,7 @@ single-item `add-ref` commands. It does not execute them.
 ## Cache identity and hydration
 
 The pointer OID is a DRS URI, but the on-disk cache layout remains compatible
-with the existing SHA256-shaped LFS fanout. `internal/lfs.ObjectPath` derives a
+with the existing SHA256-shaped LFS fanout. `pkg/gitrepo/lfs.ObjectPath` derives a
 deterministic cache key as:
 
 ```text
@@ -193,16 +193,16 @@ reference.
 
 | Area | Responsibility |
 |---|---|
-| `internal/config/config.go`, `internal/config/remote.go` | Strict committed config, local overrides, and the Terra remote model |
-| `internal/remoteruntime/runtime.go` | Selects a Terra runtime without constructing a Syfon client |
-| `internal/resolver/resolver.go` | ADC, DRS URI normalization, metadata/access lookup, and ephemeral download |
+| `pkg/remote/config/config.go`, `pkg/remote/config/remote.go` | Strict committed config, local overrides, and the Terra remote model |
+| `pkg/remote/runtime.go` | Selects a Terra runtime without constructing a Syfon client |
+| `pkg/drs/resolver/resolver.go` | ADC, DRS URI normalization, metadata/access lookup, and ephemeral download |
 | `cmd/addref/add-ref.go` | Single and TSV reference creation |
-| `internal/lfs/inventory.go` | DRS pointer parsing/writing and optional SHA256 metadata |
-| `internal/lfs/object_path.go` | Deterministic DRS-URI-to-cache-key mapping |
+| `pkg/gitrepo/lfs/inventory.go` | DRS pointer parsing/writing and optional SHA256 metadata |
+| `pkg/gitrepo/lfs/object_path.go` | Deterministic DRS-URI-to-cache-key mapping |
 | `cmd/pull/main.go` | Terra-aware download selection, verification, and hydration |
-| `internal/filter/clean.go` | Keeps an unchanged hydrated DRS reference clean in Git |
+| `pkg/gitrepo/filter/clean.go` | Keeps an unchanged hydrated DRS reference clean in Git |
 | `cmd/push/main.go` | Rejects managed data pushes to Terra remotes |
-| `internal/gitrepo/gitattributes_tracking.go` | Adds exact filter and `drs.route=ro` tracking rules |
+| `pkg/gitrepo/gitattributes_tracking.go` | Adds exact filter and `drs.route=ro` tracking rules |
 
 ## Current boundaries
 

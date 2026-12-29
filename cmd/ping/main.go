@@ -11,10 +11,10 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/calypr/git-drs/internal/bucketselection"
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/drslog"
-	"github.com/calypr/git-drs/internal/remoteruntime"
+	"github.com/calypr/git-drs/pkg/drslog"
+	"github.com/calypr/git-drs/pkg/remote"
+	"github.com/calypr/git-drs/pkg/remote/config"
+
 	syfoncommon "github.com/calypr/syfon/client/access"
 	syservices "github.com/calypr/syfon/client/services"
 	"github.com/spf13/cobra"
@@ -36,7 +36,7 @@ type healthInfo struct {
 	ServiceInfo string
 }
 
-var pingHealth = func(ctx context.Context, gc *remoteruntime.GitContext) (healthInfo, error) {
+var pingHealth = func(ctx context.Context, gc *remote.GitContext) (healthInfo, error) {
 	if gc != nil && (gc.IsReadOnly() || gc.RemoteType == config.Gen3ServerType) {
 		serviceInfo, err := pingDRSServiceInfo(ctx, gc.Endpoint)
 		return healthInfo{ServiceInfo: serviceInfo}, err
@@ -44,7 +44,7 @@ var pingHealth = func(ctx context.Context, gc *remoteruntime.GitContext) (health
 	return healthInfo{}, gc.Client.Health().Ping(ctx)
 }
 
-var pingScopeAccess = func(ctx context.Context, gc *remoteruntime.GitContext) (scopeAccessInfo, error) {
+var pingScopeAccess = func(ctx context.Context, gc *remote.GitContext) (scopeAccessInfo, error) {
 	return checkScopeAccess(ctx, gc)
 }
 
@@ -113,7 +113,7 @@ func printServiceInfo(raw string) {
 	fmt.Printf("service-info:\n  %s\n", formatted.String())
 }
 
-func resolveStatus(args []string, logger *slog.Logger) (statusInfo, *remoteruntime.GitContext, error) {
+func resolveStatus(args []string, logger *slog.Logger) (statusInfo, *remote.GitContext, error) {
 	cfg, err := config.LoadConfig()
 	if err != nil {
 		return statusInfo{}, nil, err
@@ -133,7 +133,7 @@ func resolveStatus(args []string, logger *slog.Logger) (statusInfo, *remoterunti
 		return statusInfo{}, nil, fmt.Errorf("no remote configuration found for %q", remoteName)
 	}
 
-	gc, err := remoteruntime.New(cfg, remoteName, logger)
+	gc, err := remote.New(cfg, remoteName, logger)
 	if err != nil {
 		return statusInfo{}, nil, err
 	}
@@ -168,7 +168,7 @@ func printStatus(status statusInfo) {
 	fmt.Printf("auth: %s\n", status.AuthMode)
 }
 
-func authMode(gc *remoteruntime.GitContext) string {
+func authMode(gc *remote.GitContext) string {
 	if gc == nil || gc.Credential == nil {
 		return "none"
 	}
@@ -189,7 +189,7 @@ func blankIfEmpty(v string) string {
 	return v
 }
 
-func checkScopeAccess(ctx context.Context, gc *remoteruntime.GitContext) (scopeAccessInfo, error) {
+func checkScopeAccess(ctx context.Context, gc *remote.GitContext) (scopeAccessInfo, error) {
 	info := scopeAccessInfo{}
 	if gc == nil {
 		return scopeAccessInfo{}, fmt.Errorf("DRS client unavailable")
@@ -286,7 +286,7 @@ func drsServiceInfoURL(endpoint string) (string, error) {
 	return parsed.String(), nil
 }
 
-func visibleBucketForScope(ctx context.Context, gc *remoteruntime.GitContext, organization, project string) (string, error) {
+func visibleBucketForScope(ctx context.Context, gc *remote.GitContext, organization, project string) (string, error) {
 	payload, err := gc.Client.Buckets().List(ctx)
 	if err != nil {
 		return "", fmt.Errorf("bucket visibility lookup failed: %w", err)
@@ -297,7 +297,7 @@ func visibleBucketForScope(ctx context.Context, gc *remoteruntime.GitContext, or
 		return "", fmt.Errorf("build scope resource path: %w", err)
 	}
 
-	matches := bucketselection.MatchesResource(payload, resource)
+	matches := remote.MatchesBucketResource(payload, resource)
 	if len(matches) == 0 {
 		return "", fmt.Errorf("no visible server bucket matched configured scope %s", resource)
 	}

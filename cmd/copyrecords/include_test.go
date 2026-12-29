@@ -4,7 +4,7 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/calypr/git-drs/internal/lfs"
+	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
 )
 
 func TestIncludedLocalPaths(t *testing.T) {

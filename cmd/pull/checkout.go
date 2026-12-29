@@ -12,11 +12,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	internalfilter "github.com/calypr/git-drs/internal/filter"
-	"github.com/calypr/git-drs/internal/gitrepo"
-	"github.com/calypr/git-drs/internal/lfs"
-	"github.com/calypr/git-drs/internal/transfer/download"
-	transferprogress "github.com/calypr/git-drs/internal/transfer/progress"
+	"github.com/calypr/git-drs/pkg/gitrepo"
+	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
+	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	"github.com/calypr/git-drs/pkg/transfer/download"
+	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
 	"github.com/calypr/syfon/client/hash"
 )
 

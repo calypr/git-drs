@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/calypr/git-drs/internal/drsobject"
-	"github.com/calypr/git-drs/internal/gitrepo"
-	"github.com/calypr/git-drs/internal/precommit_cache"
+	"github.com/calypr/git-drs/pkg/drs/record"
+	"github.com/calypr/git-drs/pkg/gitrepo"
+	"github.com/calypr/git-drs/pkg/gitrepo/pathcache"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	sycloud "github.com/calypr/syfon/client/cloud"
 	"github.com/google/uuid"
@@ -28,15 +28,15 @@ type addURLDrsFile struct {
 	ContentSHA256 string
 }
 
-func drsobjectBuilder(bucket, organization, project, storagePrefix string) drsobject.Builder {
-	builder := drsobject.NewBuilder(bucket, project)
+func drsobjectBuilder(bucket, organization, project, storagePrefix string) record.Builder {
+	builder := record.NewBuilder(bucket, project)
 	builder.Organization = organization
 	builder.StoragePrefix = storagePrefix
 	return builder
 }
 
-func writeAddURLDrsObject(objectsRoot string, builder drsobject.Builder, file addURLDrsFile, objectPath string) (*drsapi.DrsObject, error) {
-	existing, err := drsobject.ReadObject(objectsRoot, file.Oid)
+func writeAddURLDrsObject(objectsRoot string, builder record.Builder, file addURLDrsFile, objectPath string) (*drsapi.DrsObject, error) {
+	existing, err := record.ReadObject(objectsRoot, file.Oid)
 	var drsObj *drsapi.DrsObject
 	if err == nil && existing != nil {
 		drsObj = existing
@@ -44,7 +44,7 @@ func writeAddURLDrsObject(objectsRoot string, builder drsobject.Builder, file ad
 		drsObj.Name = &name
 		drsObj.Size = file.Size
 	} else {
-		drsID := uuid.NewSHA1(drsobject.UUIDNamespace, []byte(fmt.Sprintf("%s:%s", builder.Project, drsobject.NormalizeOid(file.Oid)))).String()
+		drsID := uuid.NewSHA1(record.UUIDNamespace, []byte(fmt.Sprintf("%s:%s", builder.Project, record.NormalizeOid(file.Oid)))).String()
 		if file.ContentSHA256 != "" {
 			drsObj, err = builder.Build(file.Name, file.ContentSHA256, file.Size, drsID)
 			if err != nil {
@@ -77,7 +77,7 @@ func writeAddURLDrsObject(objectsRoot string, builder drsobject.Builder, file ad
 		}
 	}
 
-	if err := drsobject.WriteObject(objectsRoot, drsObj, file.Oid); err != nil {
+	if err := record.WriteObject(objectsRoot, drsObj, file.Oid); err != nil {
 		return nil, fmt.Errorf("error writing DRS object for oid %s: %w", file.Oid, err)
 	}
 	return drsObj, nil
@@ -103,7 +103,7 @@ func updatePrecommitCache(ctx context.Context, logger *slog.Logger, pathArg, oid
 	if logger == nil {
 		return errors.New("logger is required")
 	}
-	cache, err := precommit_cache.Open(ctx)
+	cache, err := pathcache.Open(ctx)
 	if err != nil {
 		return err
 	}
@@ -117,31 +117,31 @@ func updatePrecommitCache(ctx context.Context, logger *slog.Logger, pathArg, oid
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
-	prevEntry, prevExists, err := precommit_cache.ReadPathEntry(cache, relPath)
+	prevEntry, prevExists, err := pathcache.ReadPathEntry(cache, relPath)
 	if err != nil {
 		return err
 	}
 	contentChanged := prevExists && prevEntry.LFSOID != "" && prevEntry.LFSOID != oid
 
-	if err := precommit_cache.WritePathEntry(cache, precommit_cache.PathEntry{
+	if err := pathcache.WritePathEntry(cache, pathcache.PathEntry{
 		Path:      relPath,
 		LFSOID:    oid,
 		UpdatedAt: now,
 	}); err != nil {
 		return err
 	}
-	if err := precommit_cache.UpsertOIDPath(cache, oid, "", relPath, externalURL, now, contentChanged); err != nil {
+	if err := pathcache.UpsertOIDPath(cache, oid, "", relPath, externalURL, now, contentChanged); err != nil {
 		return err
 	}
 	if contentChanged {
-		if err := precommit_cache.RemoveOIDPath(cache, prevEntry.LFSOID, relPath, now); err != nil {
+		if err := pathcache.RemoveOIDPath(cache, prevEntry.LFSOID, relPath, now); err != nil {
 			return fmt.Errorf("remove stale OID path mapping for %s: %w", relPath, err)
 		}
 	}
 	return nil
 }
 
-func ensureCacheDirs(cache *precommit_cache.Cache, logger *slog.Logger) error {
+func ensureCacheDirs(cache *pathcache.Cache, logger *slog.Logger) error {
 	if cache == nil {
 		return errors.New("cache is nil")
 	}
@@ -152,7 +152,7 @@ func ensureCacheDirs(cache *precommit_cache.Cache, logger *slog.Logger) error {
 			return err
 		}
 	}
-	if err := precommit_cache.EnsureLayout(cache); err != nil {
+	if err := pathcache.EnsureLayout(cache); err != nil {
 		return fmt.Errorf("create cache layout: %w", err)
 	}
 	return nil

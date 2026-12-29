@@ -6,11 +6,11 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/calypr/git-drs/cmd/initialize"
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/drslog"
-	"github.com/calypr/git-drs/internal/gitrepo"
-	"github.com/calypr/git-drs/internal/presets"
+	"github.com/calypr/git-drs/pkg/drslog"
+	"github.com/calypr/git-drs/pkg/gitrepo"
+	"github.com/calypr/git-drs/pkg/gitrepo/setup"
+	"github.com/calypr/git-drs/pkg/remote/config"
+
 	"github.com/spf13/cobra"
 )
 
@@ -31,14 +31,14 @@ func runUnified(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("registry selector %q requires registry discovery, which is unavailable; pass the service HTTPS URL explicitly", selector)
 	}
 
-	preset, isPreset, err := presets.Lookup(selector)
+	preset, isPreset, err := config.LookupPreset(selector)
 	if err != nil {
 		return err
 	}
 	endpoint, provider, auth, presetName, registryID, version := selector, "auto", "auto", "", "", 0
 	if isPreset {
 		endpoint, provider, auth = preset.Endpoint, preset.Provider, preset.Auth
-		presetName, registryID, version = preset.Alias, preset.RegistryServiceID, presets.CatalogVersion
+		presetName, registryID, version = preset.Alias, preset.RegistryServiceID, config.CatalogVersion
 	}
 	if providerFlag != "" && providerFlag != "auto" {
 		provider = providerFlag
@@ -83,7 +83,7 @@ func runUnified(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("invalid remote name %q", name)
 	}
 	if scopeFlag != "" {
-		if _, _, err := parseScopeArg(scopeFlag); err != nil {
+		if _, _, err := config.ParseScope(scopeFlag); err != nil {
 			return err
 		}
 	}
@@ -94,7 +94,7 @@ func runUnified(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--checkout must be pointers or hydrate")
 	}
 
-	if err := initialize.EnsureInitialized(drslog.GetLogger()); err != nil {
+	if err := setup.EnsureInitialized(drslog.GetLogger()); err != nil {
 		return fmt.Errorf("failed to initialize repository: %w", err)
 	}
 	if cfg, loadErr := config.LoadConfig(); loadErr == nil {
@@ -113,7 +113,7 @@ func runUnified(cmd *cobra.Command, args []string) error {
 	if _, err := config.UpdateRemote(config.Remote(name), config.RemoteSelect{Generic: r}); err != nil {
 		return fmt.Errorf("save remote: %w", err)
 	}
-	if err := configureRepoRemote(name, r.Endpoint); err != nil {
+	if err := gitrepo.ConfigureDRSRemote(name, r.Endpoint); err != nil {
 		return err
 	}
 	if checkoutFlag != "" {

@@ -7,11 +7,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/calypr/git-drs/internal/lfs"
-	"github.com/calypr/git-drs/internal/remoteruntime"
-	"github.com/calypr/git-drs/internal/resolver"
-	"github.com/calypr/git-drs/internal/transfer/download"
-	transferprogress "github.com/calypr/git-drs/internal/transfer/progress"
+	"github.com/calypr/git-drs/pkg/drs/resolver"
+	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	"github.com/calypr/git-drs/pkg/remote"
+	"github.com/calypr/git-drs/pkg/transfer/download"
+	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
 
@@ -22,7 +22,7 @@ type pendingPullDownload struct {
 }
 
 type pullDownloadSession struct {
-	drs      *remoteruntime.GitContext
+	drs      *remote.GitContext
 	anvil    resolver.Resolver
 	progress *transferprogress.PullProgressRenderer
 	results  map[string]pullDownloadResult

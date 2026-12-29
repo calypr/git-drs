@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/calypr/git-drs/internal/precommit_cache"
+	"github.com/calypr/git-drs/pkg/gitrepo/pathcache"
 )
 
 type ChangeKind int
@@ -33,11 +33,11 @@ func run(ctx context.Context) error {
 		ctx = context.Background()
 	}
 
-	cache, err := precommit_cache.Open(ctx)
+	cache, err := pathcache.Open(ctx)
 	if err != nil {
 		return err
 	}
-	if err := precommit_cache.EnsureLayout(cache); err != nil {
+	if err := pathcache.EnsureLayout(cache); err != nil {
 		return err
 	}
 	tombsDir := filepath.Join(cache.Root, "tombstones")
@@ -80,7 +80,7 @@ func run(ctx context.Context) error {
 			return fmt.Errorf("clear renamed path bookkeeping for %s: %w", ch.OldPath, err)
 		}
 		if newIsLFS {
-			if err := precommit_cache.WritePathEntry(cache, precommit_cache.PathEntry{
+			if err := pathcache.WritePathEntry(cache, pathcache.PathEntry{
 				Path:      ch.NewPath,
 				LFSOID:    newOID,
 				UpdatedAt: now,
@@ -88,7 +88,7 @@ func run(ctx context.Context) error {
 				return err
 			}
 
-			if err := precommit_cache.UpsertOIDPath(cache, newOID, ch.OldPath, ch.NewPath, "", now, false); err != nil {
+			if err := pathcache.UpsertOIDPath(cache, newOID, ch.OldPath, ch.NewPath, "", now, false); err != nil {
 				return err
 			}
 		}

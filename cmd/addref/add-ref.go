@@ -13,14 +13,14 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/drslog"
-	"github.com/calypr/git-drs/internal/drsobject"
-	"github.com/calypr/git-drs/internal/gitrepo"
-	"github.com/calypr/git-drs/internal/lfs"
-	"github.com/calypr/git-drs/internal/lookup"
-	"github.com/calypr/git-drs/internal/remoteruntime"
-	"github.com/calypr/git-drs/internal/resolver"
+	"github.com/calypr/git-drs/pkg/drs/lookup"
+	"github.com/calypr/git-drs/pkg/drs/record"
+	"github.com/calypr/git-drs/pkg/drs/resolver"
+	"github.com/calypr/git-drs/pkg/drslog"
+	"github.com/calypr/git-drs/pkg/gitrepo"
+	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	remoteruntime "github.com/calypr/git-drs/pkg/remote"
+	"github.com/calypr/git-drs/pkg/remote/config"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	syclient "github.com/calypr/syfon/client"
 	"github.com/calypr/syfon/client/hash"
@@ -311,7 +311,7 @@ func persistAddRefObject(objectsRoot string, obj *drsapi.DrsObject, sourceURI st
 	if obj.SelfUri == "" {
 		obj.SelfUri = sourceURI
 	}
-	return drsobject.WriteObject(objectsRoot, obj, addRefLocalOID(sourceURI, remoteName, obj))
+	return record.WriteObject(objectsRoot, obj, addRefLocalOID(sourceURI, remoteName, obj))
 }
 
 func addRefLocalOID(sourceURI string, remoteName config.Remote, obj *drsapi.DrsObject) string {

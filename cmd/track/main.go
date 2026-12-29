@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/calypr/git-drs/internal/gitrepo"
+	"github.com/calypr/git-drs/pkg/gitrepo"
 	"github.com/spf13/cobra"
 )
 

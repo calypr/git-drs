@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/calypr/git-drs/internal/remoteruntime"
+	"github.com/calypr/git-drs/pkg/remote"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
 	syclient "github.com/calypr/syfon/client"
 	"github.com/calypr/syfon/client/apierror"
@@ -67,7 +67,7 @@ func TestInspectRemoteObjectViaServerMapsSyfonResponse(t *testing.T) {
 
 	got, err := inspectRemoteObjectViaServer(
 		context.Background(),
-		&remoteruntime.GitContext{Client: client},
+		&remote.GitContext{Client: client},
 		addURLInput{sourceArg: sourceURL, sha256: "sha256:" + strings.Repeat("a", 64)},
 	)
 	if err != nil {

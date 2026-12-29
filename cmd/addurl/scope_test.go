@@ -5,7 +5,7 @@ import (
 	"os/exec"
 	"testing"
 
-	"github.com/calypr/git-drs/internal/gitrepo"
+	"github.com/calypr/git-drs/pkg/gitrepo"
 )
 
 type fakeRemote struct {

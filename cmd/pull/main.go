@@ -18,18 +18,18 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/drslog"
-	localdrsobject "github.com/calypr/git-drs/internal/drsobject"
-	internalfilter "github.com/calypr/git-drs/internal/filter"
-	"github.com/calypr/git-drs/internal/gitrepo"
-	"github.com/calypr/git-drs/internal/lfs"
-	"github.com/calypr/git-drs/internal/lookup"
-	"github.com/calypr/git-drs/internal/pathspec"
-	"github.com/calypr/git-drs/internal/remoteruntime"
-	"github.com/calypr/git-drs/internal/resolver"
-	"github.com/calypr/git-drs/internal/transfer/download"
-	transferprogress "github.com/calypr/git-drs/internal/transfer/progress"
+	"github.com/calypr/git-drs/pkg/drs/lookup"
+	localdrsobject "github.com/calypr/git-drs/pkg/drs/record"
+	"github.com/calypr/git-drs/pkg/drslog"
+	"github.com/calypr/git-drs/pkg/gitrepo"
+	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
+	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	"github.com/calypr/git-drs/pkg/remote/config"
+
+	"github.com/calypr/git-drs/pkg/drs/resolver"
+	remoteruntime "github.com/calypr/git-drs/pkg/remote"
+	"github.com/calypr/git-drs/pkg/transfer/download"
+	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	sycommon "github.com/calypr/syfon/client/common"
 	"github.com/calypr/syfon/client/hash"
@@ -451,7 +451,7 @@ func refreshPullFiles(ctx context.Context, worktreeRoot string, files []pointerF
 func collectPointerFiles(inventory map[string]lfs.LfsFileInfo, patterns []string, drsObjectsRoot string) []pointerFile {
 	keys := make([]string, 0, len(inventory))
 	for path := range inventory {
-		if !pathspec.MatchesAnyPattern(path, patterns) {
+		if !gitrepo.MatchesAnyPattern(path, patterns) {
 			continue
 		}
 		keys = append(keys, path)

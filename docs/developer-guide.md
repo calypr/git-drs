@@ -18,37 +18,21 @@ The important command split is:
 - `git drs push` performs the managed data push path: metadata registration, upload when needed, and then the Git push flow
 - plain `git push` is plain Git only
 
-## Current Package Ownership
+## Go package layout
 
-The current codebase is organized around a few clear owners:
-
-- `cmd/...`
-  - CLI entrypoints and command-local workflow
-  - commands may still own substantial logic when that logic is specific to one command
-- `internal/transfer/download`
-  - access signing, provider routing, and resumable downloads
-- `internal/transfer/upload`
-  - upload planning, payload transfer, and Syfon registration
-- `internal/transfer/progress`
-  - transfer progress events and terminal renderers
-- `internal/filter`
-  - clean/smudge logic
-  - long-running Git filter-process protocol handling
-  - skip-smudge behavior
-- `internal/lookup`
-  - scoped DRS object lookup and record matching
-- `internal/gitrepo`
-  - repo-local Git wiring
-  - `.gitattributes` tracking manipulation
-  - repo-local path/config helpers
-- `internal/remoteruntime`
-  - live remote runtime/client assembly from stored config
-  - credential refresh/bootstrap needed to build a working client context
-- `internal/config`
-  - persisted repo config model and config I/O
-- `internal/precommit_cache`
-  - pre-commit cache layout, JSON types, and shared cache-path helpers
-  - not the owner of hook policy
+| Path | Responsibility |
+| --- | --- |
+| `cmd/...` | CLI flags, argument parsing, and command workflows |
+| `pkg/gitrepo` | Git configuration, paths, path matching, and attribute rules |
+| `pkg/gitrepo/setup` | Repository initialization and hook installation |
+| `pkg/gitrepo/lfs` and `pkg/gitrepo/filter` | Pointer scanning, object caching, and clean/smudge integration |
+| `pkg/gitrepo/pathcache` | Shared pre-commit and add-url path bookkeeping |
+| `pkg/drs/{record,lookup,resolver}` | Local DRS metadata, scoped Syfon lookup, and DRS URI resolution |
+| `pkg/remote` and `pkg/remote/config` | Remote setup, authentication, persisted configuration, and presets |
+| `pkg/remote/globusauth` | Globus credentials and authorization |
+| `pkg/transfer/{download,upload,progress}` | Payload transfer, upload registration, and progress reporting |
+| `pkg/drslog` | Repository logs and HTTP diagnostics |
+| `tests/testutils` | Shared test fixtures |
 
 ## Repository-Local State
 
@@ -107,38 +91,34 @@ The managed push path runs directly through the current Syfon client/runtime sta
 
 It does not run `git pull`.
 
-Go callers that need to pull payloads without invoking the binary or opening a
-Git checkout can use the public `client` package:
+Go callers can pass an authenticated Syfon SDK client directly to
+`download.PullFiles` when pulling payloads into an ordinary directory.
 
 ```go
 import (
-	"context"
-
-	"github.com/calypr/git-drs/client"
+	"github.com/calypr/git-drs/pkg/transfer/download"
+	syfon "github.com/calypr/syfon/client"
 )
 
-drs, err := client.New(client.Options{
-	Endpoint:     "https://syfon.example.org",
-	AccessToken:  token,
-	Organization: "org",
-	Project:      "project",
-})
+sdk, err := syfon.New("https://syfon.example.org", syfon.WithBearerToken(token))
 if err != nil {
 	return err
 }
-
-err = drs.Pull(ctx, client.PullOptions{
-	Root: "/executor/input",
-	Files: []client.File{
+return download.PullFiles(ctx, sdk, download.PullOptions{
+	Organization: "org",
+	Project:      "project",
+	Root:         "/executor/input",
+	Files: []download.PullFile{
 		{Path: "data/sample.bam", OID: sha256, Size: size},
 	},
 })
 ```
 
-This API takes the DRS scope and destination explicitly. It does not read
-Git configuration, inspect the current checkout, populate the Git-LFS cache,
-or update the Git index. The existing CLI `git drs pull` remains the
-checkout-oriented adapter.
+Callers migrating from `github.com/calypr/git-drs/client` can use
+`lfs.ParseCanonicalPointer` for strict Git LFS pointer parsing,
+`setup.Initialize` for Git setup, and `remote.ConfigureGen3` for repository
+remote configuration. The CLI `git drs pull` handles the Git checkout and
+index while `download.PullFiles` writes verified payloads to the given root.
 
 ### Filter path
 
@@ -148,7 +128,7 @@ Git clean/smudge/filter-process integration is handled by the current filter sta
 - `git-drs smudge`
 - `git-drs filter`
 
-These commands use `internal/filter` for Git integration and `internal/transfer/download` to acquire missing payloads.
+These commands use `pkg/gitrepo/filter` for Git integration and `pkg/transfer/download` to acquire missing payloads.
 
 ## Pre-Commit Ownership
 

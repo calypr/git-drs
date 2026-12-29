@@ -7,7 +7,7 @@ import (
 
 	"github.com/calypr/git-drs/cmd"
 	"github.com/calypr/git-drs/cmd/credentialhelper"
-	"github.com/calypr/git-drs/internal/drslog"
+	"github.com/calypr/git-drs/pkg/drslog"
 )
 
 func main() {

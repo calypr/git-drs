@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/calypr/git-drs/cmd/initialize"
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/drslog"
-	"github.com/calypr/git-drs/internal/gitrepo"
+	"github.com/calypr/git-drs/pkg/drslog"
+	"github.com/calypr/git-drs/pkg/gitrepo"
+	"github.com/calypr/git-drs/pkg/gitrepo/setup"
+	"github.com/calypr/git-drs/pkg/remote/config"
 	"github.com/spf13/cobra"
 )
 
@@ -22,13 +22,13 @@ var LocalCmd = &cobra.Command{
 		url := args[1]
 		scopeArg := args[2]
 
-		if err := initialize.EnsureInitialized(drslog.GetLogger()); err != nil {
+		if err := setup.EnsureInitialized(drslog.GetLogger()); err != nil {
 			return fmt.Errorf("failed to initialize repository: %w", err)
 		}
 		if url == "" {
 			return fmt.Errorf("URL cannot be empty")
 		}
-		organization, project, err := parseScopeArg(scopeArg)
+		organization, project, err := config.ParseScope(scopeArg)
 		if err != nil {
 			return err
 		}

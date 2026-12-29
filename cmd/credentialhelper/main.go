@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/calypr/git-drs/internal/drslog"
-	"github.com/calypr/git-drs/internal/gitrepo"
-	"github.com/calypr/git-drs/internal/remoteruntime"
+	"github.com/calypr/git-drs/pkg/drslog"
+	"github.com/calypr/git-drs/pkg/gitrepo"
+	"github.com/calypr/git-drs/pkg/remote"
 	syconf "github.com/calypr/syfon/client/config"
 	"github.com/spf13/cobra"
 )
@@ -79,7 +79,7 @@ var Cmd = &cobra.Command{
 				cred.AccessToken = token
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			ensureErr := remoteruntime.EnsureValidCredential(ctx, cred, logg)
+			ensureErr := remote.EnsureValidCredential(ctx, cred, logg)
 			cancel()
 			if ensureErr == nil {
 				if err := manager.Save(cred); err != nil {

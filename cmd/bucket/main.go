@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/drslog"
-	"github.com/calypr/git-drs/internal/gitrepo"
-	"github.com/calypr/git-drs/internal/remoteruntime"
+	"github.com/calypr/git-drs/pkg/drslog"
+	"github.com/calypr/git-drs/pkg/gitrepo"
+	"github.com/calypr/git-drs/pkg/remote"
+	"github.com/calypr/git-drs/pkg/remote/config"
 	bucketapi "github.com/calypr/syfon/apigen/bucketapi"
 	syclient "github.com/calypr/syfon/client"
 	syconf "github.com/calypr/syfon/client/config"
@@ -248,7 +248,7 @@ func resolveEndpointAndToken(remoteName string) (string, string, error) {
 		if prof, err := configure.Load(remoteName); err == nil {
 			previousToken := prof.AccessToken
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			ensureErr := remoteruntime.EnsureValidCredential(ctx, prof, drslog.GetLogger())
+			ensureErr := remote.EnsureValidCredential(ctx, prof, drslog.GetLogger())
 			cancel()
 			if ensureErr != nil {
 				return "", "", fmt.Errorf("validate credential for remote %q: %w", remoteName, ensureErr)

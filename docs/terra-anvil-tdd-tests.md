@@ -15,7 +15,7 @@ These tests turn the ADR acceptance criteria into executable checks so implement
 
 ## Test files
 
-### `internal/config/terra_remote_acceptance_test.go`
+### `pkg/remote/config/terra_remote_acceptance_test.go`
 
 Covers the Terra remote configuration acceptance criterion.
 
@@ -86,7 +86,7 @@ Current behavior:
   `git drs ping` checks the configured DRS service-info endpoint.
 - This test should remain a regression test for Terra/AnVIL ping connectivity.
 
-### `internal/lfs/terra_pointer_acceptance_test.go`
+### `pkg/gitrepo/lfs/terra_pointer_acceptance_test.go`
 
 Covers the DRS URI pointer compatibility and cache identity acceptance criteria.
 
@@ -114,7 +114,7 @@ Current behavior:
 From the repository root, run:
 
 ```bash
-go test -timeout 30s ./internal/lfs ./internal/config ./cmd/addref ./cmd/ping
+go test -timeout 30s ./pkg/gitrepo/lfs ./pkg/remote/config ./cmd/addref ./cmd/ping
 ```
 
 These tests are currently expected to fail. A failure is useful because it confirms the tests are exercising missing Terra/AnVIL behavior rather than silently passing against existing Gen3/Syfon-only behavior.
@@ -143,7 +143,7 @@ The exact timing may differ, but the failures should include messages like:
 ### Pointer and cache identity tests
 
 ```bash
-go test -timeout 30s ./internal/lfs -run 'TestAcceptanceTerraDRSURIoidPointer'
+go test -timeout 30s ./pkg/gitrepo/lfs -run 'TestAcceptanceTerraDRSURIoidPointer'
 ```
 
 Use this while implementing pointer parsing, DRS URI normalization, and cache-key derivation.
@@ -151,7 +151,7 @@ Use this while implementing pointer parsing, DRS URI normalization, and cache-ke
 ### Terra remote config test
 
 ```bash
-go test -timeout 30s ./internal/config -run TestAcceptanceLoadTerraRemoteConfig
+go test -timeout 30s ./pkg/remote/config -run TestAcceptanceLoadTerraRemoteConfig
 ```
 
 Use this while adding config structs, parsing, and persistence for `type = terra` remotes.

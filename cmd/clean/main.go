@@ -16,9 +16,9 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/calypr/git-drs/internal/drslog"
-	internalfilter "github.com/calypr/git-drs/internal/filter"
-	"github.com/calypr/git-drs/internal/lfs"
+	"github.com/calypr/git-drs/pkg/drslog"
+	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
+	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
 	"github.com/spf13/cobra"
 )
 

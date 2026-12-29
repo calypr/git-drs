@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"github.com/calypr/git-drs/internal/precommit_cache"
+	"github.com/calypr/git-drs/pkg/gitrepo/pathcache"
 )
 
-func handleUpsert(ctx context.Context, cache *precommit_cache.Cache, path, now string) error {
+func handleUpsert(ctx context.Context, cache *pathcache.Cache, path, now string) error {
 	oid, isLFS, err := stagedLFSOID(ctx, path)
 	if err != nil {
 		return fmt.Errorf("read staged pointer for %q: %w", path, err)
@@ -18,12 +18,12 @@ func handleUpsert(ctx context.Context, cache *precommit_cache.Cache, path, now s
 		return clearErr
 	}
 
-	prev, prevExists, err := precommit_cache.ReadPathEntry(cache, path)
+	prev, prevExists, err := pathcache.ReadPathEntry(cache, path)
 	if err != nil {
 		return err
 	}
 
-	if err := precommit_cache.WritePathEntry(cache, precommit_cache.PathEntry{
+	if err := pathcache.WritePathEntry(cache, pathcache.PathEntry{
 		Path:      path,
 		LFSOID:    oid,
 		UpdatedAt: now,
@@ -32,11 +32,11 @@ func handleUpsert(ctx context.Context, cache *precommit_cache.Cache, path, now s
 	}
 
 	contentChanged := prevExists && prev != nil && prev.LFSOID != oid
-	if err := precommit_cache.UpsertOIDPath(cache, oid, "", path, "", now, contentChanged); err != nil {
+	if err := pathcache.UpsertOIDPath(cache, oid, "", path, "", now, contentChanged); err != nil {
 		return err
 	}
 	if contentChanged {
-		if err := precommit_cache.RemoveOIDPath(cache, prev.LFSOID, path, now); err != nil {
+		if err := pathcache.RemoveOIDPath(cache, prev.LFSOID, path, now); err != nil {
 			return fmt.Errorf("remove stale OID path mapping for %s: %w", path, err)
 		}
 	}
@@ -44,14 +44,14 @@ func handleUpsert(ctx context.Context, cache *precommit_cache.Cache, path, now s
 	return nil
 }
 
-func handleDelete(cache *precommit_cache.Cache, tombsDir, path, now string) error {
+func handleDelete(cache *pathcache.Cache, tombsDir, path, now string) error {
 	_, ok, err := clearPathBookkeeping(cache, path, now)
 	if err != nil || !ok {
 		return err
 	}
 
-	tombFile := filepath.Join(tombsDir, precommit_cache.EncodePath(path)+".json")
-	if err := precommit_cache.WriteJSONAtomic(tombFile, map[string]string{
+	tombFile := filepath.Join(tombsDir, pathcache.EncodePath(path)+".json")
+	if err := pathcache.WriteJSONAtomic(tombFile, map[string]string{
 		"path":       path,
 		"deleted_at": now,
 	}); err != nil {
@@ -61,16 +61,16 @@ func handleDelete(cache *precommit_cache.Cache, tombsDir, path, now string) erro
 	return nil
 }
 
-func clearPathBookkeeping(cache *precommit_cache.Cache, path, now string) (*precommit_cache.PathEntry, bool, error) {
-	entry, ok, err := precommit_cache.ReadPathEntry(cache, path)
+func clearPathBookkeeping(cache *pathcache.Cache, path, now string) (*pathcache.PathEntry, bool, error) {
+	entry, ok, err := pathcache.ReadPathEntry(cache, path)
 	if err != nil {
 		return nil, false, err
 	}
-	if err := precommit_cache.RemovePathEntry(cache, path); err != nil {
+	if err := pathcache.RemovePathEntry(cache, path); err != nil {
 		return nil, false, fmt.Errorf("remove path entry for %s: %w", path, err)
 	}
 	if ok && entry.LFSOID != "" {
-		if err := precommit_cache.RemoveOIDPath(cache, entry.LFSOID, path, now); err != nil {
+		if err := pathcache.RemoveOIDPath(cache, entry.LFSOID, path, now); err != nil {
 			return nil, false, fmt.Errorf("remove OID path mapping for %s: %w", path, err)
 		}
 	}

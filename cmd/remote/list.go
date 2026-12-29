@@ -3,9 +3,9 @@ package remote
 import (
 	"fmt"
 
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/drslog"
-	"github.com/calypr/git-drs/internal/remoteruntime"
+	"github.com/calypr/git-drs/pkg/drslog"
+	remoteruntime "github.com/calypr/git-drs/pkg/remote"
+	"github.com/calypr/git-drs/pkg/remote/config"
 	syconf "github.com/calypr/syfon/client/config"
 	"github.com/spf13/cobra"
 )

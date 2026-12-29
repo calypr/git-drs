@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/calypr/git-drs/internal/remoteruntime"
+	remoteruntime "github.com/calypr/git-drs/pkg/remote"
 )
 
 type syncRefState struct {

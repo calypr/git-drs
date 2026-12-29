@@ -32,7 +32,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/calypr/git-drs/internal/lfs"
+	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
 )
 
 const terraBillingProject = "git-drs-requester-billing"

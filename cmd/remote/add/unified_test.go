@@ -5,8 +5,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/testutils"
+	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/tests/testutils"
 )
 
 func TestUnifiedAddExpandsPreset(t *testing.T) {

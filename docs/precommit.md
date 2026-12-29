@@ -34,7 +34,7 @@ Plain `git push` does not read this cache. `git drs push` also does not depend o
 * Writes the local DRS metadata object under `.git/drs/lfs/objects`.
 * Updates the pre-commit cache so the new path/OID/object URL hint stay locally coherent.
 
-### `internal/precommit_cache`
+### `pkg/gitrepo/pathcache`
 
 * Owns the cache layout definition shared by commands.
 * Provides the cache root/paths discovery logic plus the shared JSON types.
@@ -101,7 +101,7 @@ Older cache entries may still contain:
 }
 ```
 
-`internal/precommit_cache` still reads that legacy field, but current writers now normalize back to `external_url` on rewrite.
+`pkg/gitrepo/pathcache` still reads that legacy field, but current writers now normalize back to `external_url` on rewrite.
 
 ## Rebuild Story
 

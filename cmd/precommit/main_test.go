@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/calypr/git-drs/internal/lfs"
-	"github.com/calypr/git-drs/internal/precommit_cache"
+	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	"github.com/calypr/git-drs/pkg/gitrepo/pathcache"
 )
 
 func TestHandleUpsertIgnoresNonLFSFile(t *testing.T) {
@@ -39,13 +39,13 @@ func TestHandleUpsertIgnoresNonLFSFile(t *testing.T) {
 		t.Fatalf("mkdir oids: %v", err)
 	}
 
-	cache := &precommit_cache.Cache{Root: cacheRoot, PathsDir: pathsDir, OIDsDir: oidsDir}
+	cache := &pathcache.Cache{Root: cacheRoot, PathsDir: pathsDir, OIDsDir: oidsDir}
 	now := time.Now().UTC().Format(time.RFC3339)
 	if err := handleUpsert(context.Background(), cache, "data/file.txt", now); err != nil {
 		t.Fatalf("handleUpsert: %v", err)
 	}
 
-	pathEntry := precommit_cache.PathEntryPath(cache, "data/file.txt")
+	pathEntry := pathcache.PathEntryPath(cache, "data/file.txt")
 	if _, err := os.Stat(pathEntry); !os.IsNotExist(err) {
 		t.Fatalf("expected no cache entry for non-LFS file, got err=%v", err)
 	}
@@ -65,29 +65,29 @@ func TestHandleUpsertClearsStaleLFSMappingsForPlainGitBlob(t *testing.T) {
 	}
 	gitCmd(t, repo, "add", "--", path)
 
-	cache, err := precommit_cache.Open(context.Background())
+	cache, err := pathcache.Open(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := precommit_cache.EnsureLayout(cache); err != nil {
+	if err := pathcache.EnsureLayout(cache); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	if err := precommit_cache.WritePathEntry(cache, precommit_cache.PathEntry{
+	if err := pathcache.WritePathEntry(cache, pathcache.PathEntry{
 		Path: path, LFSOID: "sha256:stale", UpdatedAt: now,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := precommit_cache.UpsertOIDPath(cache, "sha256:stale", "", path, "", now, false); err != nil {
+	if err := pathcache.UpsertOIDPath(cache, "sha256:stale", "", path, "", now, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := handleUpsert(context.Background(), cache, path, now); err != nil {
 		t.Fatalf("handle plain Git blob: %v", err)
 	}
-	if _, ok, err := precommit_cache.ReadPathEntry(cache, path); err != nil || ok {
+	if _, ok, err := pathcache.ReadPathEntry(cache, path); err != nil || ok {
 		t.Fatalf("expected stale path entry removed, ok=%v err=%v", ok, err)
 	}
-	oidEntry, err := precommit_cache.ReadOIDEntry(cache, "sha256:stale", now)
+	oidEntry, err := pathcache.ReadOIDEntry(cache, "sha256:stale", now)
 	if err != nil || len(oidEntry.Paths) != 0 {
 		t.Fatalf("expected stale OID path mapping removed, entry=%+v err=%v", oidEntry, err)
 	}
@@ -179,18 +179,18 @@ func TestHandleUpsertWritesLFSPointerCache(t *testing.T) {
 		t.Fatalf("mkdir oids: %v", err)
 	}
 
-	cache := &precommit_cache.Cache{Root: cacheRoot, PathsDir: pathsDir, OIDsDir: oidsDir}
+	cache := &pathcache.Cache{Root: cacheRoot, PathsDir: pathsDir, OIDsDir: oidsDir}
 	now := time.Now().UTC().Format(time.RFC3339)
 	if err := handleUpsert(context.Background(), cache, "data/file.bin", now); err != nil {
 		t.Fatalf("handleUpsert: %v", err)
 	}
 
-	pathEntry := precommit_cache.PathEntryPath(cache, "data/file.bin")
+	pathEntry := pathcache.PathEntryPath(cache, "data/file.bin")
 	pathData, err := os.ReadFile(pathEntry)
 	if err != nil {
 		t.Fatalf("read path entry: %v", err)
 	}
-	var pathCache precommit_cache.PathEntry
+	var pathCache pathcache.PathEntry
 	if err := json.Unmarshal(pathData, &pathCache); err != nil {
 		t.Fatalf("unmarshal path entry: %v", err)
 	}
@@ -201,12 +201,12 @@ func TestHandleUpsertWritesLFSPointerCache(t *testing.T) {
 		t.Fatalf("expected lfs oid sha256:deadbeef, got %q", pathCache.LFSOID)
 	}
 
-	oidEntry := precommit_cache.OIDEntryPath(cache, "sha256:deadbeef")
+	oidEntry := pathcache.OIDEntryPath(cache, "sha256:deadbeef")
 	oidData, err := os.ReadFile(oidEntry)
 	if err != nil {
 		t.Fatalf("read oid entry: %v", err)
 	}
-	var oidCache precommit_cache.OIDEntry
+	var oidCache pathcache.OIDEntry
 	if err := json.Unmarshal(oidData, &oidCache); err != nil {
 		t.Fatalf("unmarshal oid entry: %v", err)
 	}
@@ -239,21 +239,21 @@ func TestRunWritesTombstoneForDeletedLFSPointer(t *testing.T) {
 	gitCmd(t, repo, "add", "data/file.bin")
 	gitCmd(t, repo, "commit", "-m", "add pointer")
 
-	cache, err := precommit_cache.Open(context.Background())
+	cache, err := pathcache.Open(context.Background())
 	if err != nil {
 		t.Fatalf("open cache: %v", err)
 	}
-	if err := precommit_cache.EnsureLayout(cache); err != nil {
+	if err := pathcache.EnsureLayout(cache); err != nil {
 		t.Fatalf("ensure cache layout: %v", err)
 	}
-	if err := precommit_cache.WritePathEntry(cache, precommit_cache.PathEntry{
+	if err := pathcache.WritePathEntry(cache, pathcache.PathEntry{
 		Path:      "data/file.bin",
 		LFSOID:    "sha256:deadbeef",
 		UpdatedAt: "2026-01-01T00:00:00Z",
 	}); err != nil {
 		t.Fatalf("write path entry: %v", err)
 	}
-	if err := precommit_cache.UpsertOIDPath(cache, "sha256:deadbeef", "", "data/file.bin", "", "2026-01-01T00:00:00Z", false); err != nil {
+	if err := pathcache.UpsertOIDPath(cache, "sha256:deadbeef", "", "data/file.bin", "", "2026-01-01T00:00:00Z", false); err != nil {
 		t.Fatalf("write oid entry: %v", err)
 	}
 
@@ -265,10 +265,10 @@ func TestRunWritesTombstoneForDeletedLFSPointer(t *testing.T) {
 		t.Fatalf("run: %v", err)
 	}
 
-	if _, err := os.Stat(precommit_cache.PathEntryPath(cache, "data/file.bin")); !os.IsNotExist(err) {
+	if _, err := os.Stat(pathcache.PathEntryPath(cache, "data/file.bin")); !os.IsNotExist(err) {
 		t.Fatalf("expected deleted path entry to be removed, got err=%v", err)
 	}
-	tombstone := filepath.Join(cache.Root, "tombstones", precommit_cache.EncodePath("data/file.bin")+".json")
+	tombstone := filepath.Join(cache.Root, "tombstones", pathcache.EncodePath("data/file.bin")+".json")
 	data, err := os.ReadFile(tombstone)
 	if err != nil {
 		t.Fatalf("read tombstone: %v", err)
@@ -471,11 +471,11 @@ func TestRunCachesPointerWithNewlineInPath(t *testing.T) {
 	if err := run(context.Background()); err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	cache, err := precommit_cache.Open(context.Background())
+	cache, err := pathcache.Open(context.Background())
 	if err != nil {
 		t.Fatalf("open cache: %v", err)
 	}
-	entry, ok, err := precommit_cache.ReadPathEntry(cache, path)
+	entry, ok, err := pathcache.ReadPathEntry(cache, path)
 	if err != nil || !ok || entry.LFSOID != "sha256:"+oid {
 		t.Fatalf("missing pointer cache entry for %q: entry=%+v ok=%v err=%v", path, entry, ok, err)
 	}

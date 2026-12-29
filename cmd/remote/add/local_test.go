@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/calypr/git-drs/internal/gitrepo"
-	"github.com/calypr/git-drs/internal/testutils"
+	"github.com/calypr/git-drs/pkg/gitrepo"
+	"github.com/calypr/git-drs/tests/testutils"
 	"github.com/stretchr/testify/assert"
 )
 

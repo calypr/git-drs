@@ -10,12 +10,12 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/drslog"
-	"github.com/calypr/git-drs/internal/lfs"
-	"github.com/calypr/git-drs/internal/lookup"
-	"github.com/calypr/git-drs/internal/pathspec"
-	"github.com/calypr/git-drs/internal/remoteruntime"
+	"github.com/calypr/git-drs/pkg/drs/lookup"
+	"github.com/calypr/git-drs/pkg/drslog"
+	"github.com/calypr/git-drs/pkg/gitrepo"
+	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	remoteruntime "github.com/calypr/git-drs/pkg/remote"
+	"github.com/calypr/git-drs/pkg/remote/config"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
 
@@ -246,7 +246,7 @@ func matchesPointerPath(path string, patterns []string) bool {
 		if pattern == "" {
 			continue
 		}
-		if pathspec.MatchesPattern(path, pattern) {
+		if gitrepo.MatchesPattern(path, pattern) {
 			return true
 		}
 		if strings.ContainsAny(pattern, "*?[") {

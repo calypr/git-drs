@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/drsobject"
-	"github.com/calypr/git-drs/internal/gitrepo"
-	"github.com/calypr/git-drs/internal/globusauth"
-	"github.com/calypr/git-drs/internal/precommit_cache"
-	"github.com/calypr/git-drs/internal/remoteruntime"
+	"github.com/calypr/git-drs/pkg/drs/record"
+	"github.com/calypr/git-drs/pkg/gitrepo"
+	"github.com/calypr/git-drs/pkg/gitrepo/pathcache"
+	remoteruntime "github.com/calypr/git-drs/pkg/remote"
+	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/pkg/remote/globusauth"
 	sycloud "github.com/calypr/syfon/client/cloud"
 )
 
@@ -86,7 +86,7 @@ func TestGlobusDirectoryImportMaterializesMembersWithoutChecksums(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	obj, err := drsobject.ReadObject(gitrepo.DRSObjectsPath, oid)
+	obj, err := record.ReadObject(gitrepo.DRSObjectsPath, oid)
 	if err != nil || obj.AccessMethods == nil || string((*obj.AccessMethods)[0].Type) != "globus" {
 		t.Fatalf("Globus DRS object = %+v, %v", obj, err)
 	}
@@ -313,7 +313,7 @@ func TestRunAddURL_WritesPointerAndLFSObject(t *testing.T) {
 		t.Fatalf("expected no local LFS object payload at %s, got err=%v", lfsObject, err)
 	}
 
-	drsObject, err := drsobject.ReadObject(gitrepo.DRSObjectsPath, oid)
+	drsObject, err := record.ReadObject(gitrepo.DRSObjectsPath, oid)
 	if err != nil {
 		t.Fatalf("read drs object: %v", err)
 	}
@@ -443,12 +443,12 @@ func TestUpdatePrecommitCacheWritesEntries(t *testing.T) {
 	pathsDir := filepath.Join(cacheRoot, "paths")
 	oidDir := filepath.Join(cacheRoot, "oids")
 
-	pathEntryFile := filepath.Join(pathsDir, precommit_cache.EncodePath("data/file.bin")+".json")
+	pathEntryFile := filepath.Join(pathsDir, pathcache.EncodePath("data/file.bin")+".json")
 	pathData, err := os.ReadFile(pathEntryFile)
 	if err != nil {
 		t.Fatalf("read path entry: %v", err)
 	}
-	var pathEntry precommit_cache.PathEntry
+	var pathEntry pathcache.PathEntry
 	if err := json.Unmarshal(pathData, &pathEntry); err != nil {
 		t.Fatalf("unmarshal path entry: %v", err)
 	}
@@ -462,12 +462,12 @@ func TestUpdatePrecommitCacheWritesEntries(t *testing.T) {
 		t.Fatalf("expected updated_at to be set")
 	}
 
-	oidEntryFile := precommit_cache.OIDEntryPath(&precommit_cache.Cache{OIDsDir: oidDir}, oid)
+	oidEntryFile := pathcache.OIDEntryPath(&pathcache.Cache{OIDsDir: oidDir}, oid)
 	oidData, err := os.ReadFile(oidEntryFile)
 	if err != nil {
 		t.Fatalf("read oid entry: %v", err)
 	}
-	var oidEntry precommit_cache.OIDEntry
+	var oidEntry pathcache.OIDEntry
 	if err := json.Unmarshal(oidData, &oidEntry); err != nil {
 		t.Fatalf("unmarshal oid entry: %v", err)
 	}
@@ -512,13 +512,13 @@ func TestUpdatePrecommitCacheContentChanged(t *testing.T) {
 	cacheRoot := filepath.Join(repo, ".git", "drs", "pre-commit", "v1")
 	oidDir := filepath.Join(cacheRoot, "oids")
 
-	cache := &precommit_cache.Cache{OIDsDir: oidDir}
-	firstEntryFile := precommit_cache.OIDEntryPath(cache, firstOID)
+	cache := &pathcache.Cache{OIDsDir: oidDir}
+	firstEntryFile := pathcache.OIDEntryPath(cache, firstOID)
 	firstData, err := os.ReadFile(firstEntryFile)
 	if err != nil {
 		t.Fatalf("read first oid entry: %v", err)
 	}
-	var firstEntry precommit_cache.OIDEntry
+	var firstEntry pathcache.OIDEntry
 	if err := json.Unmarshal(firstData, &firstEntry); err != nil {
 		t.Fatalf("unmarshal first oid entry: %v", err)
 	}
@@ -526,12 +526,12 @@ func TestUpdatePrecommitCacheContentChanged(t *testing.T) {
 		t.Fatalf("expected old oid entry paths to be empty, got %v", firstEntry.Paths)
 	}
 
-	secondEntryFile := precommit_cache.OIDEntryPath(cache, secondOID)
+	secondEntryFile := pathcache.OIDEntryPath(cache, secondOID)
 	secondData, err := os.ReadFile(secondEntryFile)
 	if err != nil {
 		t.Fatalf("read second oid entry: %v", err)
 	}
-	var secondEntry precommit_cache.OIDEntry
+	var secondEntry pathcache.OIDEntry
 	if err := json.Unmarshal(secondData, &secondEntry); err != nil {
 		t.Fatalf("unmarshal second oid entry: %v", err)
 	}

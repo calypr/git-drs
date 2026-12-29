@@ -4,33 +4,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/gitrepo"
+	"github.com/calypr/git-drs/pkg/gitrepo"
+	"github.com/calypr/git-drs/pkg/remote/config"
 )
-
-func persistGen3Remote(remoteName, organization, project, endpoint string, scope gitrepo.ResolvedBucketScope, saveCredential func() error) error {
-	remote := config.Remote(remoteName)
-	remoteGen3 := config.RemoteSelect{
-		Gen3: &config.Gen3Remote{
-			Endpoint:      endpoint,
-			ProjectID:     project,
-			Organization:  organization,
-			Bucket:        strings.TrimSpace(scope.Bucket),
-			StoragePrefix: strings.TrimSpace(scope.Prefix),
-		},
-	}
-
-	if _, err := config.UpdateRemote(remote, remoteGen3); err != nil {
-		return fmt.Errorf("failed to update remote config: %w", err)
-	}
-	if err := saveCredential(); err != nil {
-		return fmt.Errorf("failed to configure/update Gen3 profile: %w", err)
-	}
-	if err := configureRepoRemote(remoteName, endpoint); err != nil {
-		return err
-	}
-	return nil
-}
 
 func persistLocalRemote(remoteName, url, organization, project string, scope gitrepo.ResolvedBucketScope) (*config.Config, error) {
 	remoteSelect := config.RemoteSelect{
@@ -47,20 +23,10 @@ func persistLocalRemote(remoteName, url, organization, project string, scope git
 	if err != nil {
 		return nil, err
 	}
-	if err := configureRepoRemote(remoteName, url); err != nil {
+	if err := gitrepo.ConfigureDRSRemote(remoteName, url); err != nil {
 		return nil, err
 	}
 	return newConfig, nil
-}
-
-func configureRepoRemote(remoteName, endpoint string) error {
-	if err := gitrepo.SetRemoteLFSURL(remoteName, endpoint); err != nil {
-		return fmt.Errorf("failed to configure lfs url for remote %q: %w", remoteName, err)
-	}
-	if err := gitrepo.ConfigureCredentialHelperForRepo(); err != nil {
-		return fmt.Errorf("failed to configure git credential helper: %w", err)
-	}
-	return nil
 }
 
 func configureLocalBasicAuth(remoteName, username, password string) error {

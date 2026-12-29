@@ -87,13 +87,13 @@ absent or ambiguous, and should normally remain `auto`.
 
 ### Preset catalog and overrides
 
-The built-in catalog is embedded from `internal/presets/presets.yaml` and can
+The built-in catalog is embedded from `pkg/remote/config/presets.yaml` and can
 be inspected with `git drs preset list` and `git drs preset show <alias>`.
 Legacy provider-specific add commands remain hidden compatibility shims.
 
 When this proposal is implemented, the built-in preset list should be
 maintained in a reviewed, version-controlled catalog in this repository. The
-proposed location is `internal/presets/presets.yaml`; choosing that path in this
+proposed location is `pkg/remote/config/presets.yaml`; choosing that path in this
 design does not create the file or implementation. The catalog should be
 embedded in each `git-drs` release. Each entry should contain only non-secret
 defaults: alias, endpoint, provider, authentication method, and optional

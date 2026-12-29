@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/calypr/git-drs/internal/testutils"
+	"github.com/calypr/git-drs/tests/testutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

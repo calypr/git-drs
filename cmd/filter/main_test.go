@@ -11,9 +11,9 @@ import (
 	"os/exec"
 	"testing"
 
-	internalfilter "github.com/calypr/git-drs/internal/filter"
-	"github.com/calypr/git-drs/internal/remoteruntime"
-	"github.com/calypr/git-drs/internal/resolver"
+	"github.com/calypr/git-drs/pkg/drs/resolver"
+	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
+	"github.com/calypr/git-drs/pkg/remote"
 )
 
 type recordingResolver struct {
@@ -57,7 +57,7 @@ func TestSmudgeHandlerUsesTerraResolver(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chdir(oldWD) })
 
 	r := &recordingResolver{accessURL: server.URL}
-	ctx := &remoteruntime.GitContext{}
+	ctx := &remote.GitContext{}
 	handler := makeSmudgeHandler(ctx, r, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	pointer := "version https://calypr.github.io/spec/v1\noid drs://example.org/object-1\nsize 13\n"
 	var output bytes.Buffer

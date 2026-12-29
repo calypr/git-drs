@@ -20,11 +20,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/gitrepo"
-	"github.com/calypr/git-drs/internal/lfs"
-	"github.com/calypr/git-drs/internal/remoteruntime"
-	"github.com/calypr/git-drs/internal/testutils"
+	"github.com/calypr/git-drs/pkg/gitrepo"
+	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	"github.com/calypr/git-drs/pkg/remote"
+	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/tests/testutils"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
 
@@ -208,8 +208,8 @@ func TestPullHydratesCompletedBatchBeforeLaterFailure(t *testing.T) {
 	})
 	loadCfg = func() (*config.Config, error) { return &config.Config{}, nil }
 	resolveRemote = func(*config.Config, string) (config.Remote, error) { return "mock", nil }
-	newRemoteClient = func(*config.Config, config.Remote, *slog.Logger) (*remoteruntime.GitContext, error) {
-		return &remoteruntime.GitContext{Capabilities: remoteruntime.Capabilities{Resolve: true, Download: true}}, nil
+	newRemoteClient = func(*config.Config, config.Remote, *slog.Logger) (*remote.GitContext, error) {
+		return &remote.GitContext{Capabilities: remote.Capabilities{Resolve: true, Download: true}}, nil
 	}
 	batchCalls := 0
 	runPullDownloadBatch = func(_ context.Context, _ *pullDownloadSession, batch []pendingPullDownload, _ bool) error {
@@ -299,7 +299,7 @@ func TestPullReusesVerifiedWorktreeAfterCachePrunedWithoutRemote(t *testing.T) {
 		loadCalls++
 		return nil, errors.New("offline config path must not be reached")
 	}
-	newRemoteClient = func(*config.Config, config.Remote, *slog.Logger) (*remoteruntime.GitContext, error) {
+	newRemoteClient = func(*config.Config, config.Remote, *slog.Logger) (*remote.GitContext, error) {
 		clientCalls++
 		return nil, errors.New("offline remote path must not be reached")
 	}

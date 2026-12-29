@@ -234,18 +234,18 @@ with repository helpers; provider clients handle remote APIs.
 | Source | Responsibility |
 | --- | --- |
 | [`../cmd/remote/add`](../cmd/remote/add/) | Provider selection, credentials, and repository bootstrap |
-| [`../internal/config`](../internal/config/) / [`../internal/remoteruntime`](../internal/remoteruntime/) | Persisted settings and live provider clients |
-| [`../internal/filter`](../internal/filter/) | Clean, smudge, and filter-process protocol |
-| [`../internal/lfs`](../internal/lfs/) | Pointer parsing, cache paths, and Git-history inventory |
-| [`../internal/drsobject`](../internal/drsobject/) | Local DRS metadata persistence |
-| [`../cmd/push`](../cmd/push/) / [`../internal/transfer/upload`](../internal/transfer/upload/) | Managed synchronization and uploads |
-| [`../cmd/pull`](../cmd/pull/) / [`../internal/transfer/download`](../internal/transfer/download/) | Hydration orchestration and downloads |
-| [`../internal/transfer/progress`](../internal/transfer/progress/) | Pull and push progress events and terminal output |
+| [`../pkg/remote/config`](../pkg/remote/config/) / [`../pkg/remote`](../pkg/remote/) | Persisted settings and live provider clients |
+| [`../pkg/gitrepo/filter`](../pkg/gitrepo/filter/) | Clean, smudge, and filter-process protocol |
+| [`../pkg/gitrepo/lfs`](../pkg/gitrepo/lfs/) | Pointer parsing, cache paths, and Git-history inventory |
+| [`../pkg/drs/record`](../pkg/drs/record/) | Local DRS metadata persistence |
+| [`../cmd/push`](../cmd/push/) / [`../pkg/transfer/upload`](../pkg/transfer/upload/) | Managed synchronization and uploads |
+| [`../cmd/pull`](../cmd/pull/) / [`../pkg/transfer/download`](../pkg/transfer/download/) | Hydration orchestration and downloads |
+| [`../pkg/transfer/progress`](../pkg/transfer/progress/) | Pull and push progress events and terminal output |
 | [`../cmd/addref`](../cmd/addref/) / [`../cmd/addurl`](../cmd/addurl/) | Reference creation and provider import |
-| [`../internal/resolver`](../internal/resolver/) / [`../internal/lookup`](../internal/lookup/) | Source resolution and scoped object lookup |
-| [`../internal/globusauth`](../internal/globusauth/) | Globus authorization and token refresh |
+| [`../pkg/drs/resolver`](../pkg/drs/resolver/) / [`../pkg/drs/lookup`](../pkg/drs/lookup/) | Source resolution and scoped object lookup |
+| [`../pkg/remote/globusauth`](../pkg/remote/globusauth/) | Globus authorization and token refresh |
 
-Start a code walkthrough with `../internal/filter/clean.go`, then
+Start a code walkthrough with `../pkg/gitrepo/filter/clean.go`, then
 `cmd/push/main.go` and `cmd/push/sync_refs.go`, followed by `cmd/pull/main.go`.
 
 ---

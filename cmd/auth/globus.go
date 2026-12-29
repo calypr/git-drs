@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/calypr/git-drs/internal/globusauth"
+	"github.com/calypr/git-drs/pkg/remote/globusauth"
 	"github.com/spf13/cobra"
 )
 

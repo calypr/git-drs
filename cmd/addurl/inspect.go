@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/calypr/git-drs/internal/remoteruntime"
+	"github.com/calypr/git-drs/pkg/remote"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
 	"github.com/calypr/syfon/client/apierror"
 	sycloud "github.com/calypr/syfon/client/cloud"
@@ -21,7 +21,7 @@ type inspectedObject struct {
 	info      *sycloud.ObjectInfo
 }
 
-func inspectRemoteObjectViaServer(ctx context.Context, drsCtx *remoteruntime.GitContext, input addURLInput) (*inspectedObject, error) {
+func inspectRemoteObjectViaServer(ctx context.Context, drsCtx *remote.GitContext, input addURLInput) (*inspectedObject, error) {
 	if drsCtx == nil || drsCtx.Client == nil {
 		return nil, fmt.Errorf("remote-backed add-url inspection requires a configured syfon client")
 	}

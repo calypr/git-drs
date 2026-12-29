@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/calypr/git-drs/internal/drslog"
+	"github.com/calypr/git-drs/pkg/drslog"
 )
 
 func TestPushArgumentErrorIsLoggedAtBoundary(t *testing.T) {

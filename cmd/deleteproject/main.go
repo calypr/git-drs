@@ -7,9 +7,9 @@ import (
 	"strings"
 
 	"github.com/calypr/git-drs/cmd/internal/confirm"
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/drslog"
-	"github.com/calypr/git-drs/internal/remoteruntime"
+	"github.com/calypr/git-drs/pkg/drslog"
+	remoteruntime "github.com/calypr/git-drs/pkg/remote"
+	"github.com/calypr/git-drs/pkg/remote/config"
 	syservices "github.com/calypr/syfon/client/services"
 	"github.com/spf13/cobra"
 )

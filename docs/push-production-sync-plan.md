@@ -255,7 +255,7 @@ Historical pointer discovery and payload discovery are separate operations.
 
 For every SHA-256 pointer requiring upload, resolve payload bytes in this order:
 
-1. The git-drs/Git LFS object cache derived from `internal/lfs.ObjectPath`.
+1. The git-drs/Git LFS object cache derived from `pkg/gitrepo/lfs.ObjectPath`.
 2. A current worktree path only if its size and SHA-256 verify against the pointer.
 3. Any explicitly supported configured local object source.
 
@@ -448,7 +448,7 @@ Expose advanced tuning only where operationally necessary. Defaults should work 
 - Execute exact planned refspecs.
 - Advance remote acknowledgments after confirmed Git success.
 
-### `internal/lfs/inventory.go`
+### `pkg/gitrepo/lfs/inventory.go`
 
 - Keep worktree/tip inventory helpers for `pull` and `ls-files`.
 - Move history-wide object traversal into `internal/gitobjects`.

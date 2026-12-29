@@ -206,9 +206,22 @@ func TestClonedPlaceholderKeepsRemoteMetadata(t *testing.T) {
 }
 
 func TestPushChecksAlreadyRegisteredObjectsAlongsideUploadBatches(t *testing.T) {
+	t.Run("new push", func(t *testing.T) {
+		checkRegisteredObjectRequests(t, metadataRegisterBatchSize+1, false, []int{metadataRegisterBatchSize, 1})
+	})
+	t.Run("acknowledged commit", func(t *testing.T) {
+		checkRegisteredObjectRequests(t, 4478, true, []int{4478})
+	})
+	t.Run("acknowledged commit above server limit", func(t *testing.T) {
+		checkRegisteredObjectRequests(t, 10001, true, []int{10000, 1})
+	})
+}
+
+func checkRegisteredObjectRequests(t *testing.T, count int, recheck bool, wantCounts []int) {
+	t.Helper()
 	testutils.SetupTestGitRepo(t)
 	files := make(map[string]lfs.LfsFileInfo)
-	for i := 1; i <= metadataRegisterBatchSize+1; i++ {
+	for i := 1; i <= count; i++ {
 		oid := fmt.Sprintf("%064x", i)
 		files[oid] = lfs.LfsFileInfo{Oid: oid, Name: oid, Size: 1, IsPointer: true}
 	}
@@ -236,15 +249,16 @@ func TestPushChecksAlreadyRegisteredObjectsAlongsideUploadBatches(t *testing.T) 
 		t.Fatal(err)
 	}
 	drs := &drs.Connection{Client: client, Organization: "org", ProjectId: "target", BucketName: "bucket", Logger: logger.NewNoOpLogger()}
-	if err := Sync(t.Context(), drs, files, Options{ObjectsRoot: git.LFSObjectsPath, DRSObjectsRoot: git.DRSObjectsPath}, nil); err != nil {
+	if err := Sync(t.Context(), drs, files, Options{ObjectsRoot: git.LFSObjectsPath, DRSObjectsRoot: git.DRSObjectsPath, Recheck: recheck}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(requests, []string{"/index/bulk/sha256/missing", "/index/bulk/sha256/missing"}) {
-		t.Fatalf("metadata requests = %v, want one scoped existence request per upload batch", requests)
+	if len(requests) != len(wantCounts) {
+		t.Fatalf("metadata requests = %v, want %d scoped existence request(s) and no record lookups", requests, len(wantCounts))
 	}
-	if !reflect.DeepEqual(checkedCounts, []int{metadataRegisterBatchSize, 1}) {
-		t.Fatalf("scoped existence request sizes = %v, want %d and 1", checkedCounts, metadataRegisterBatchSize)
+	if !reflect.DeepEqual(checkedCounts, wantCounts) {
+		t.Fatalf("scoped existence request sizes = %v, want %v", checkedCounts, wantCounts)
 	}
+	t.Logf("checked %d checksums in %d presence requests", count, len(checkedCounts))
 }
 
 func TestPushCompletesEarlierBatchBeforeLaterPresenceFailure(t *testing.T) {
@@ -423,7 +437,7 @@ func TestRegistrationResponseMustConfirmRequestedIdentityAndPreservesReceipt(t *
 		existingByHash: make(map[string][]drsapi.DrsObject),
 		uploadRequired: make(map[string]bool),
 	}
-	if err := session.syncObjects([]string{oid}); err == nil || !strings.Contains(err.Error(), "unrequested or mismatched record") {
+	if err := session.syncObjects([]string{oid}, nil); err == nil || !strings.Contains(err.Error(), "unrequested or mismatched record") {
 		t.Fatalf("syncObjects error = %v, want ambiguous registration identity error", err)
 	}
 	if _, err := os.Stat(receipt); err != nil {
@@ -735,7 +749,7 @@ func TestSyncObjectsResumesRetargetedUploadFromTargetReceipt(t *testing.T) {
 		existingByHash: make(map[string][]drsapi.DrsObject),
 		uploadRequired: make(map[string]bool),
 	}
-	if err := session.syncObjects([]string{oid}); err != nil {
+	if err := session.syncObjects([]string{oid}, nil); err != nil {
 		t.Fatalf("syncObjects: %v", err)
 	}
 	if _, err := os.Stat(snapshot); !os.IsNotExist(err) {

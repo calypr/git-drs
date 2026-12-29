@@ -58,8 +58,10 @@ A successful push can reuse a scoped Syfon record without checking the
 bucket object again. If a published file still cannot be downloaded, ask a
 project administrator to check the record and its mapped object in the
 Gecko storage audit. Keep the Git pointer and recover the original bytes.
-Before retrying, check whether the remote acknowledgment already covers the
-pointer. A normal push scans newly reachable pointers.
+If the remote acknowledgment already covers the current commit, rerun
+`git drs push` from that branch. It rechecks the current commit's pointers
+with Syfon's bulk checksum check when supported. It can restore missing
+records and their payloads from the checkout or local LFS cache.
 
 New repositories use multipart uploads at 128 MiB. If your repository has
 an older threshold, update it before retrying a large upload over a slow

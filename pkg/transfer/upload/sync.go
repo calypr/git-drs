@@ -19,18 +19,19 @@ import (
 )
 
 type batchSyncSession struct {
-	ctx            context.Context
-	rt             *pushRuntime
-	reporter       UploadProgressReporter
-	filesByOID     map[string]pushFile
-	oids           []string
-	drsObjByOID    map[string]*drsapi.DrsObject
-	localRecords   map[string]*drsapi.DrsObject
-	existingByHash map[string][]drsapi.DrsObject
-	presentInScope map[string]bool
-	uploadRequired map[string]bool
-	unavailable    []string
-	worktreeRoot   string
+	ctx              context.Context
+	rt               *pushRuntime
+	reporter         UploadProgressReporter
+	filesByOID       map[string]pushFile
+	oids             []string
+	drsObjByOID      map[string]*drsapi.DrsObject
+	localRecords     map[string]*drsapi.DrsObject
+	existingByHash   map[string][]drsapi.DrsObject
+	presentInScope   map[string]bool
+	noScopedPresence bool
+	uploadRequired   map[string]bool
+	unavailable      []string
+	worktreeRoot     string
 }
 
 func (s *batchSyncSession) debug(message string, args ...any) {
@@ -134,9 +135,18 @@ func (s *batchSyncSession) syncObjects(oids []string) error {
 			receipt += ".target-v2"
 		}
 		receipts[oid] = receipt
-		if _, err := os.Stat(receipt); err == nil && !s.rt.Tuning.ForceUpload {
+		if info, err := os.Lstat(receipt); err == nil && !s.rt.Tuning.ForceUpload {
+			if !info.Mode().IsRegular() {
+				return fmt.Errorf("upload receipt for oid %s is not a regular file", oid)
+			}
 			s.uploadRequired[oid] = false
 			s.debug("resuming metadata registration for uploaded payload", "oid", oid)
+			candidate := uploadCandidate{oid: oid, file: s.filesByOID[oid].info, obj: s.drsObjByOID[oid]}
+			if err := removeSnapshotAfterReceipt(s.rt, candidate); err != nil {
+				if log := logger.RepositoryLogger(s.rt.Logger); log != nil {
+					log.WarnContext(s.ctx, "could not remove retained upload snapshot", "oid", oid, "error", err)
+				}
+			}
 		} else if err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("check upload receipt for oid %s: %w", oid, err)
 		}

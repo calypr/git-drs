@@ -707,6 +707,26 @@ func TestSyncObjectsResumesRetargetedUploadFromTargetReceipt(t *testing.T) {
 		t.Fatalf("write target receipt: %v", err)
 	}
 
+	// Simulate a process that stopped after publishing the receipt but
+	// before cleaning up its staged payload.
+	snapshot, err := verifiedUploadSnapshotPath(rt, uploadCandidate{oid: oid, file: file, obj: localObject}, oid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(snapshot), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(snapshot, []byte(payload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lockPath, err := verifiedUploadSnapshotLockPath(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
 	session := &batchSyncSession{
 		ctx:            t.Context(),
 		rt:             rt,
@@ -718,10 +738,70 @@ func TestSyncObjectsResumesRetargetedUploadFromTargetReceipt(t *testing.T) {
 	if err := session.syncObjects([]string{oid}); err != nil {
 		t.Fatalf("syncObjects: %v", err)
 	}
+	if _, err := os.Stat(snapshot); !os.IsNotExist(err) {
+		t.Fatalf("snapshot after receipt-led registration: %v", err)
+	}
+
 	if registeredURL != "s3://bucket/new-key" {
 		t.Fatalf("registered access URL = %q, want retargeted URL", registeredURL)
 	}
 	if _, err := os.Stat(receipt); !os.IsNotExist(err) {
 		t.Fatalf("completed target receipt was not removed after registration, stat error = %v", err)
+	}
+}
+
+func TestOlderSyfonPresenceEndpointIsProbedOncePerPush(t *testing.T) {
+	oid := strings.Repeat("a", 64)
+	var presenceRequests, legacyRequests int
+	client, err := syclient.New("http://example.test", syclient.WithHTTPClient(&http.Client{
+		Transport: pushRetryRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			response := httptest.NewRecorder()
+			response.Header().Set("Content-Type", "application/json")
+			switch req.URL.Path {
+			case "/index/bulk/sha256/missing":
+				presenceRequests++
+				response.WriteHeader(http.StatusNotFound)
+			case "/index/bulk/hashes":
+				legacyRequests++
+				results := map[string][]internalapi.InternalRecord{
+					oid: {{
+						Did:              "existing-object",
+						ControlledAccess: &[]string{"/organization/org/project/project"},
+					}},
+				}
+				if err := json.NewEncoder(response).Encode(map[string]any{"results": results}); err != nil {
+					return nil, err
+				}
+			default:
+				return nil, fmt.Errorf("unexpected request %s", req.URL.Path)
+			}
+			return response.Result(), nil
+		}),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := &batchSyncSession{
+		ctx: t.Context(),
+		rt: &pushRuntime{
+			API:   &drs.Connection{Client: client, Organization: "org", ProjectId: "project"},
+			Scope: pushScope{Organization: "org", Project: "project"},
+		},
+		oids: []string{oid},
+	}
+	for range 3 {
+		presence, err := session.lookupScopedPresence()
+		if err != nil || presence != nil {
+			t.Fatalf("presence = %v, error = %v, want legacy fallback", presence, err)
+		}
+		if err := session.lookupMetadata(presence); err != nil {
+			t.Fatal(err)
+		}
+		if !session.presentInScope[oid] || len(session.existingByHash[oid]) != 1 {
+			t.Fatalf("legacy lookup failed to recover the scoped record: %+v", session.existingByHash)
+		}
+	}
+	if presenceRequests != 1 || legacyRequests != 3 {
+		t.Fatalf("requests: presence=%d legacy=%d, want 1 and 3", presenceRequests, legacyRequests)
 	}
 }

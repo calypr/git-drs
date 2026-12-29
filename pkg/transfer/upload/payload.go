@@ -222,11 +222,6 @@ func (s *batchSyncSession) uploadCandidate(ctx context.Context, c uploadCandidat
 	if err != nil {
 		return fmt.Errorf("upload %s (oid %s): %w", c.file.Name, c.oid, err)
 	}
-	if c.receipt != "" {
-		if err := writePushMarker(c.receipt); err != nil {
-			return fmt.Errorf("record upload receipt for oid %s: %w", c.oid, err)
-		}
-	}
 	if err := clearPendingPushUpload(s.rt, c.oid); err != nil {
 		return fmt.Errorf("clear pending upload for oid %s: %w", c.oid, err)
 	}
@@ -487,6 +482,12 @@ func uploadVerifiedSnapshot(rt *pushRuntime, ctx context.Context, candidate uplo
 	}
 	if expectedLocation != "" && location != expectedLocation {
 		return fmt.Errorf("multipart completion did not confirm the new storage location %s for oid %s", expectedLocation, candidate.oid)
+	}
+	// Keep the verified bytes until the retry path can rely on the receipt.
+	if candidate.receipt != "" {
+		if err := writePushMarker(candidate.receipt); err != nil {
+			return fmt.Errorf("record upload receipt for oid %s: %w", candidate.oid, err)
+		}
 	}
 	if err := removeVerifiedUploadSnapshot(snapshotPath); err != nil {
 		log.WarnContext(ctx, "uploaded payload but could not remove verified upload snapshot", "snapshot", snapshotPath, "error", err)

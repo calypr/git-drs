@@ -447,3 +447,28 @@ func removeVerifiedUploadSnapshot(path string) error {
 	}
 	return syncPushMarkerDirectory(filepath.Dir(path))
 }
+
+func removeSnapshotAfterReceipt(rt *pushRuntime, candidate uploadCandidate) error {
+	checksum := uploadChecksumForCandidate(candidate.file, candidate.obj)
+	path, err := verifiedUploadSnapshotPath(rt, candidate, checksum)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(path); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	lockPath, err := verifiedUploadSnapshotLockPath(path)
+	if err != nil {
+		return err
+	}
+	lock := flock.New(lockPath)
+	defer lock.Close()
+	acquired, err := lock.TryLock()
+	if err != nil || !acquired {
+		return err
+	}
+	return removeVerifiedUploadSnapshot(path)
+}

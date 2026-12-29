@@ -28,6 +28,9 @@ const metadataExistenceBatchSize = 10000
 const metadataRegisterBatchSize = 250
 
 func (s *batchSyncSession) lookupScopedPresence() (map[string]bool, error) {
+	if s.noScopedPresence {
+		return nil, nil
+	}
 	if strings.TrimSpace(s.rt.Scope.Organization) == "" || strings.TrimSpace(s.rt.Scope.Project) == "" {
 		s.debug("bulk missing sha256 check requires an organization and project; using legacy metadata lookup")
 		return nil, nil
@@ -40,6 +43,7 @@ func (s *batchSyncSession) lookupScopedPresence() (map[string]bool, error) {
 		missing, err := lookup.MissingSHA256ForScope(s.ctx, s.rt.API.Client, s.rt.API.Organization, s.rt.API.ProjectId, batch)
 		if err != nil {
 			if errors.Is(err, lookup.ErrBulkMissingSHA256Unsupported) {
+				s.noScopedPresence = true
 				s.status("DRS: remote Syfon does not support bulk SHA-256 existence checks; falling back to legacy metadata lookup")
 				s.debug("bulk missing sha256 endpoint unsupported; using legacy metadata lookup")
 				return nil, nil

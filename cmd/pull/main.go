@@ -20,6 +20,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -204,7 +205,7 @@ var Cmd = &cobra.Command{
 				defer cancel()
 			}
 			if err := flushPendingIndex(flushCtx); err != nil {
-				retErr = errors.Join(retErr, fmt.Errorf("refresh Git index for completed pull batches: %w", err))
+				retErr = errors.Join(retErr, fmt.Errorf("refresh Git index for completed pull objects: %w", err))
 			}
 		}()
 
@@ -254,11 +255,10 @@ var Cmd = &cobra.Command{
 
 		session := pullDownloadSession{
 			drs: drsCtx, options: downloadOptions, anvil: anvil, progress: progress,
-			results: make(map[string]pullDownloadResult),
 		}
 		readOnly := drsCtx != nil && drsCtx.IsReadOnly()
 		if cachedPlaceholders && len(plan.pendingDownloads) == 0 && alreadyHydratedInGit(ctx, pointers, worktreeRoot) {
-			if err := savePlaceholderChecksums(ctx, drsCtx, plan.cachedFiles, session.results, objectsRoot, gitPaths.DRSObjectsDir()); err != nil {
+			if err := savePlaceholderChecksums(ctx, drsCtx, plan.cachedFiles, nil, objectsRoot, gitPaths.DRSObjectsDir()); err != nil {
 				return err
 			}
 			for _, file := range pointers {
@@ -267,7 +267,7 @@ var Cmd = &cobra.Command{
 			return nil
 		}
 		if len(plan.cachedFiles) > 0 {
-			if err := finishCachedPullFiles(ctx, drsCtx, plan.cachedFiles, &session, objectsRoot, gitPaths.DRSObjectsDir(), worktreeRoot, readOnly); err != nil {
+			if err := finishCachedPullFiles(ctx, drsCtx, plan.cachedFiles, progress, objectsRoot, gitPaths.DRSObjectsDir(), worktreeRoot, readOnly); err != nil {
 				return err
 			}
 		}
@@ -286,24 +286,38 @@ var Cmd = &cobra.Command{
 		for _, file := range plan.worktreeFiles {
 			verifiedWorktreePaths[file.Name] = struct{}{}
 		}
+		var completionMu sync.Mutex
 		for batch := range slices.Chunk(plan.pendingDownloads, pullDownloadBatchSize) {
-			if err := runPullDownloadBatch(ctx, &session, batch, single); err != nil {
-				return err
-			}
 			batchFiles := filesForPendingPulls(pointersByOID, batch, verifiedWorktreePaths)
-			receipts, err := hydrateCachedPullFiles(ctx, drsCtx, batchFiles, &session, objectsRoot, gitPaths.DRSObjectsDir(), readOnly)
-			if err != nil {
-				return err
-			}
-			pendingIndexFiles = append(pendingIndexFiles, batchFiles...)
-			pendingIndexReceipts = append(pendingIndexReceipts, receipts...)
-			for _, file := range batchFiles {
-				progress.OnCompleted(toPullFile(file))
-			}
-			if len(pendingIndexFiles) >= pullIndexRefreshFileLimit {
-				if err := flushPendingIndex(ctx); err != nil {
+			checkoutIndex := newPullCheckoutIndex(worktreeRoot, batchFiles)
+			session.complete = func(ctx context.Context, pending pendingPullDownload, result pullDownloadResult) error {
+				completionMu.Lock()
+				defer completionMu.Unlock()
+				files := filesForPendingPulls(pointersByOID, []pendingPullDownload{pending}, verifiedWorktreePaths)
+				results := map[string]pullDownloadResult{pending.file.Oid: result}
+				if err := savePlaceholderChecksums(ctx, drsCtx, files, results, objectsRoot, gitPaths.DRSObjectsDir()); err != nil {
 					return err
 				}
+				indexed, err := checkoutIndex.pointers(ctx)
+				if err != nil {
+					return err
+				}
+				receipts, err := checkoutWithIndexedPointers(ctx, files, progress, readOnly, objectsRoot, results, worktreeRoot, indexed)
+				if err != nil {
+					return err
+				}
+				pendingIndexFiles = append(pendingIndexFiles, files...)
+				pendingIndexReceipts = append(pendingIndexReceipts, receipts...)
+				for _, file := range files {
+					progress.OnCompleted(toPullFile(file))
+				}
+				if len(pendingIndexFiles) >= pullIndexRefreshFileLimit {
+					return flushPendingIndex(ctx)
+				}
+				return nil
+			}
+			if err := runPullDownloadBatch(ctx, &session, batch, single); err != nil {
+				return err
 			}
 		}
 		if err := flushPendingIndex(ctx); err != nil {
@@ -422,24 +436,20 @@ func filesForPendingPulls(byOID map[string][]pointerFile, pending []pendingPullD
 	return selected
 }
 
-func hydrateCachedPullFiles(ctx context.Context, drsCtx *drs.Connection, files []pointerFile, session *pullDownloadSession, objectsRoot, drsObjectsRoot string, readOnly bool) ([]filter.IndexRefreshReceipt, error) {
-	if err := savePlaceholderChecksums(ctx, drsCtx, files, session.results, objectsRoot, drsObjectsRoot); err != nil {
-		return nil, err
+func finishCachedPullFiles(ctx context.Context, drsCtx *drs.Connection, files []pointerFile, progress *transferprogress.PullProgressRenderer, objectsRoot, drsObjectsRoot, worktreeRoot string, readOnly bool) error {
+	if err := savePlaceholderChecksums(ctx, drsCtx, files, nil, objectsRoot, drsObjectsRoot); err != nil {
+		return err
 	}
-	return checkoutDownloadedFiles(ctx, files, session.progress, readOnly, objectsRoot, session.results)
-}
-
-func finishCachedPullFiles(ctx context.Context, drsCtx *drs.Connection, files []pointerFile, session *pullDownloadSession, objectsRoot, drsObjectsRoot, worktreeRoot string, readOnly bool) error {
-	receipts, err := hydrateCachedPullFiles(ctx, drsCtx, files, session, objectsRoot, drsObjectsRoot, readOnly)
+	receipts, err := checkoutDownloadedFiles(ctx, files, progress, readOnly, objectsRoot, nil)
 	if err != nil {
 		return err
 	}
-	session.progress.OnIndexRefreshStart()
+	progress.OnIndexRefreshStart()
 	if err := refreshPullFiles(ctx, worktreeRoot, files, receipts); err != nil {
 		return err
 	}
 	for _, file := range files {
-		session.progress.OnCompleted(toPullFile(file))
+		progress.OnCompleted(toPullFile(file))
 	}
 	return nil
 }

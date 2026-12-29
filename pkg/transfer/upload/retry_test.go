@@ -389,6 +389,60 @@ func TestUploadFileForObjectRejectsCorruptCachedPayload(t *testing.T) {
 	}
 }
 
+func TestUploadKeepsVerifiedSnapshotUntilReceiptIsSaved(t *testing.T) {
+	const payload = "verified upload bytes"
+	oid := fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
+	source := writeUploadTestFile(t, payload)
+	backend := &capturePushUploadBackend{}
+	rt := &pushRuntime{
+		Backend:        backend,
+		Logger:         slog.Default(),
+		DRSObjectsRoot: filepath.Join(t.TempDir(), "drs", "objects"),
+		Scope:          pushScope{Organization: "org", Project: "project", Bucket: "bucket"},
+	}
+	candidate := uploadCandidate{
+		oid: oid, size: int64(len(payload)), sources: []string{source},
+		file: lfs.LfsFileInfo{Oid: oid, Name: source, Size: int64(len(payload))},
+		obj:  &drsapi.DrsObject{Id: "receipt-test", Size: int64(len(payload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: oid}}},
+	}
+	var err error
+	candidate.receipt, err = uploadedPushReceiptPath(rt, oid, candidate.file, candidate.obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(candidate.receipt, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := verifiedUploadSnapshotPath(rt, candidate, oid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := uploadFileForCandidate(rt, t.Context(), candidate); err == nil || !strings.Contains(err.Error(), "record upload receipt") {
+		t.Fatalf("upload error = %v, want receipt failure", err)
+	}
+	if string(backend.uploaded) != payload {
+		t.Fatalf("uploaded bytes = %q, want %q", backend.uploaded, payload)
+	}
+	if data, err := os.ReadFile(snapshot); err != nil || string(data) != payload {
+		t.Fatalf("retained snapshot = %q, %v", data, err)
+	}
+	if err := os.Remove(source); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(candidate.receipt); err != nil {
+		t.Fatal(err)
+	}
+	if err := uploadFileForCandidate(rt, t.Context(), candidate); err != nil {
+		t.Fatalf("retry from retained snapshot: %v", err)
+	}
+	if _, err := os.Stat(candidate.receipt); err != nil {
+		t.Fatalf("receipt was not saved: %v", err)
+	}
+	if _, err := os.Stat(snapshot); !os.IsNotExist(err) {
+		t.Fatalf("snapshot after durable receipt: %v", err)
+	}
+}
+
 func TestUploadUsesVerifiedSnapshotWhenSourceChangesBeforeSDKRead(t *testing.T) {
 	const payload = "original verified payload"
 	sum := sha256.Sum256([]byte(payload))

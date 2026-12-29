@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -49,6 +50,55 @@ func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress 
 			return nil, fmt.Errorf("failed to inspect indexed checkout pointers: %w", err)
 		}
 	}
+	return checkoutWithIndexedPointers(ctx, files, progress, readOnly, objectsRoot, downloads, worktreeRoot, indexedPointers)
+}
+
+type pullCheckoutIndex struct {
+	root  string
+	path  string
+	paths []string
+	stat  os.FileInfo
+	index map[string]lfs.IndexPointer
+}
+
+func newPullCheckoutIndex(root string, files []pointerFile) *pullCheckoutIndex {
+	paths := make([]string, 0, len(files))
+	for _, file := range files {
+		paths = append(paths, file.Name)
+	}
+	return &pullCheckoutIndex{root: root, paths: paths}
+}
+
+func (i *pullCheckoutIndex) pointers(ctx context.Context) (map[string]lfs.IndexPointer, error) {
+	if i.path == "" {
+		cmd := exec.CommandContext(ctx, "git", "rev-parse", "--path-format=absolute", "--git-path", "index")
+		cmd.Dir = i.root
+		out, err := cmd.Output()
+		if err != nil {
+			return nil, fmt.Errorf("resolve checkout index: %w", err)
+		}
+		i.path = strings.TrimSuffix(string(out), "\n")
+	}
+	before, _ := os.Stat(i.path)
+	if filter.SameIndexRefreshFile(i.stat, before) {
+		return i.index, nil
+	}
+	indexed, err := lfs.ReadIndexPointers(ctx, i.root, i.paths)
+	if err != nil {
+		return nil, fmt.Errorf("inspect indexed checkout pointers: %w", err)
+	}
+	after, _ := os.Stat(i.path)
+	if filter.SameIndexRefreshFile(before, after) {
+		i.index, i.stat = indexed, after
+	} else {
+		// Git replaced the index during the read, or file identities are
+		// unavailable on this filesystem. Reload on the next checkout.
+		i.index, i.stat = nil, nil
+	}
+	return indexed, nil
+}
+
+func checkoutWithIndexedPointers(ctx context.Context, files []pointerFile, progress *transferprogress.PullProgressRenderer, readOnly bool, objectsRoot string, downloads map[string]pullDownloadResult, worktreeRoot string, indexedPointers map[string]lfs.IndexPointer) ([]filter.IndexRefreshReceipt, error) {
 	receipts := make([]filter.IndexRefreshReceipt, 0, len(files))
 	for _, f := range files {
 		if strings.TrimSpace(f.Name) == "" || strings.TrimSpace(f.Oid) == "" {
@@ -83,7 +133,7 @@ func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress 
 			return nil, fmt.Errorf("refusing to checkout %s: %w", f.Name, err)
 		}
 		indexed, ok := indexedPointers[f.Name]
-		if hasGitRoot && (!ok || !indexedCheckoutPointerMatches(indexed.Info, f)) {
+		if indexedPointers != nil && (!ok || !indexedCheckoutPointerMatches(indexed.Info, f)) {
 			return nil, fmt.Errorf("refusing to checkout %s: indexed pointer differs from the selected pointer", f.Name)
 		}
 		if info, statErr := os.Lstat(dstPath); statErr == nil {

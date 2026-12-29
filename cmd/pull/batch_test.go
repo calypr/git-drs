@@ -154,8 +154,46 @@ func TestPullSignsEachBatchBeforeDownloadingIt(t *testing.T) {
 	if err := Cmd.ParseFlags([]string{"-r", "-I", "data"}); err != nil {
 		t.Fatal(err)
 	}
+	heldOID := fmt.Sprintf("%x", sha256.Sum256([]byte(payloads["object-00"])))
+	objectsRoot, err := cache.ResolveObjectsRoot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	heldPath, err := cache.ObjectPath(objectsRoot, heldOID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := cache.LockDownload(t.Context(), heldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	peerPath := filepath.Join(repo, "data", "nested", "object-01.bin")
+	peerHydrated := make(chan bool, 1)
+	go func() {
+		defer held.Close()
+		deadline := time.NewTimer(5 * time.Second)
+		defer deadline.Stop()
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			if content, err := os.ReadFile(peerPath); err == nil && string(content) == payloads["object-01"] {
+				peerHydrated <- true
+				return
+			}
+			select {
+			case <-tick.C:
+			case <-deadline.C:
+				peerHydrated <- false
+				return
+			}
+		}
+	}()
 	if err := Cmd.RunE(Cmd, []string{"origin"}); err != nil {
 		t.Fatal(err)
+	}
+	if !<-peerHydrated {
+		t.Fatal("the contended cache lock stalled another object's checkout")
 	}
 	for path, want := range paths {
 		got, err := os.ReadFile(path)
@@ -220,7 +258,7 @@ func TestPullHydratesCompletedBatchBeforeLaterFailure(t *testing.T) {
 		return &drs.Connection{Capabilities: drs.Capabilities{Resolve: true, Download: true}}, nil
 	}
 	batchCalls := 0
-	runPullDownloadBatch = func(_ context.Context, _ *pullDownloadSession, batch []pendingPullDownload, _ bool) error {
+	runPullDownloadBatch = func(ctx context.Context, session *pullDownloadSession, batch []pendingPullDownload, _ bool) error {
 		batchCalls++
 		if batchCalls == 2 {
 			return errors.New("mock later batch failure")
@@ -234,6 +272,9 @@ func TestPullHydratesCompletedBatchBeforeLaterFailure(t *testing.T) {
 				return err
 			}
 			rememberVerifiedPath(pending.cachePath, pending.file)
+			if err := session.finishObject(ctx, pending, pullDownloadResult{}); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
@@ -365,5 +406,82 @@ func TestPullWaitsForCacheWriterAndReusesItsDownload(t *testing.T) {
 	}
 	if err := session.downloadBatch(t.Context(), batch, true); err != nil {
 		t.Fatalf("pull should reuse the newly cached object without a DRS client: %v", err)
+	}
+}
+
+func TestPullUsesCachedPayloadForPointerOnlyCheckout(t *testing.T) {
+	resetPullFlagsForTest()
+	t.Cleanup(resetPullFlagsForTest)
+	repo := testutils.SetupTestGitRepo(t)
+	gitDRS := buildGitDRSBinaryForTest(t)
+	runGitCmdTest(t, repo, "config", "filter.drs.clean", gitDRS+" clean -- %f")
+	if err := os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("*.bin filter=drs\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("payload already in the local object cache")
+	oid := fmt.Sprintf("%x", sha256.Sum256(payload))
+	file := filepath.Join(repo, "data.bin")
+	writePointerFile(t, file, oid, fmt.Sprint(len(payload)))
+	runGitCmdTest(t, repo, "add", ".")
+	runGitCmdTest(t, repo, "commit", "-m", "Commit pointer without hydration")
+
+	objectsRoot, err := cache.ResolveObjectsRoot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := cache.ObjectPath(objectsRoot, oid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	oldLoad, oldRemote, oldClient, oldBatch := loadCfg, resolveRemote, newRemoteClient, runPullDownloadBatch
+	t.Cleanup(func() {
+		loadCfg, resolveRemote, newRemoteClient, runPullDownloadBatch = oldLoad, oldRemote, oldClient, oldBatch
+	})
+	loadCfg = func() (*drs.Config, error) { return &drs.Config{}, nil }
+	resolveRemote = func(*drs.Config, string) (drs.Remote, error) { return "fixture", nil }
+	newRemoteClient = func(*drs.Config, drs.Remote, *slog.Logger) (*drs.Connection, error) {
+		return &drs.Connection{Capabilities: drs.Capabilities{Resolve: true, Download: true}}, nil
+	}
+	runPullDownloadBatch = func(context.Context, *pullDownloadSession, []pendingPullDownload, bool) error {
+		return errors.New("cached payload must not need a download")
+	}
+
+	if err := Cmd.RunE(Cmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(file); err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("hydrated bytes = %q, %v", got, err)
+	}
+	show := exec.Command("git", "show", ":data.bin")
+	show.Dir = repo
+	if indexed, err := show.Output(); err != nil || !bytes.Contains(indexed, []byte("oid sha256:"+oid)) {
+		t.Fatalf("checkout changed staged pointer: %q, %v", indexed, err)
+	}
+}
+
+func TestPullCheckoutIndexReloadsAfterGitStagesDifferentPointer(t *testing.T) {
+	repo := testutils.SetupTestGitRepo(t)
+	runGitCmdTest(t, repo, "config", "filter.drs.clean", "cat")
+	path := filepath.Join(repo, "data.bin")
+	first, second := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	writePointerFile(t, path, first, "10")
+	runGitCmdTest(t, repo, "add", "data.bin")
+	index := newPullCheckoutIndex(repo, []pointerFile{{Name: "data.bin"}})
+	pointers, err := index.pointers(t.Context())
+	if err != nil || pointers["data.bin"].Info.Oid != first {
+		t.Fatalf("initial index pointer = %+v, %v", pointers, err)
+	}
+	writePointerFile(t, path, second, "10")
+	runGitCmdTest(t, repo, "add", "data.bin")
+	pointers, err = index.pointers(t.Context())
+	if err != nil || pointers["data.bin"].Info.Oid != second {
+		t.Fatalf("updated index pointer = %+v, %v", pointers, err)
 	}
 }

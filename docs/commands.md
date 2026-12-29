@@ -317,6 +317,9 @@ from the repository root it selects the whole checkout.
 HTTP downloads for files up to 32 MiB use two concurrent transfers by default.
 Use `--jobs 1` on a constrained connection or set `--jobs` to a value from 1
 to 4. Larger files transfer one at a time.
+Pull resolves access in bounded batches and checks out each successful
+object as it finishes. A slow, locked, or failed object can leave the
+command waiting or returning an error while other objects in the batch finish.
 
 Access-method policy:
 

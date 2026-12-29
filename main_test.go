@@ -2,11 +2,17 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/calypr/git-drs/pkg/logger"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
 
@@ -30,4 +36,107 @@ func TestVersionOutsideRepository(t *testing.T) {
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	require.Empty(t, entries, "version should not create repository or log files")
+}
+
+func TestCLIRepositoryLogging(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "git-drs")
+	build := exec.Command("go", "build", "-o", binary, ".")
+	output, err := build.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+
+	outside, repo := t.TempDir(), t.TempDir()
+	env := slices.DeleteFunc(os.Environ(), func(value string) bool {
+		return strings.HasPrefix(value, "GIT_")
+	})
+	env = append(env, "GIT_CEILING_DIRECTORIES="+filepath.Dir(outside),
+		"GIT_CONFIG_GLOBAL="+filepath.Join(outside, "fixture-gitconfig"),
+		"GIT_CONFIG_NOSYSTEM=1")
+	init := exec.Command("git", "init", "-q")
+	init.Dir = repo
+	init.Env = env
+	output, err = init.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+
+	run := func(dir string, args ...string) (string, error) {
+		t.Helper()
+		command := exec.Command(binary, args...)
+		command.Dir = dir
+		command.Env = env
+		output, err := command.CombinedOutput()
+		return string(output), err
+	}
+	out, err := run(outside, "--help")
+	require.NoError(t, err, "%s", out)
+	require.Contains(t, out, "Available Commands:")
+	out, err = run(outside, "install")
+	require.NoError(t, err, "%s", out)
+
+	for _, args := range [][]string{
+		{"pull", "--jobs", "0"},
+		{"pull", "--jobs", "token=fixture-secret"},
+		{"credential-helper", "invalid"},
+		{"unknown-fixture-command"},
+	} {
+		out, err := run(repo, args...)
+		require.Error(t, err, "%s", out)
+		require.NotContains(t, out, "command failed", "the structured summary belongs to the repository log")
+	}
+	out, err = run(outside, "add-url", "missing-fixture.tsv", "--repo", repo)
+	require.Error(t, err)
+	require.Contains(t, out, "missing-fixture.tsv")
+
+	path := filepath.Join(repo, ".git", "drs", "git-drs.log")
+	contents, err := os.ReadFile(path)
+	require.NoError(t, err)
+	log := string(contents)
+	require.Equal(t, 5, bytes.Count(contents, []byte(`msg="command failed"`)), log)
+	require.Contains(t, log, "--jobs must be between")
+	require.Contains(t, log, "unsupported action: invalid")
+	require.Contains(t, log, "unknown-fixture-command")
+	require.Contains(t, log, "missing-fixture.tsv")
+	require.Contains(t, log, "[REDACTED]")
+	require.NotContains(t, log, "fixture-secret")
+
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.Mkdir(path, 0o700))
+	out, err = run(repo, "install")
+	require.NoError(t, err, "%s", out)
+	require.Contains(t, out, "Warning: could not open git-drs log")
+}
+
+func TestExecuteCommandUsesSelectedRepositoryOnPreRunAndFlagFailure(t *testing.T) {
+	caller, target := t.TempDir(), t.TempDir()
+	t.Chdir(caller)
+	for _, dir := range []string{caller, target} {
+		init := exec.Command("git", "init", "-q")
+		init.Dir = dir
+		output, err := init.CombinedOutput()
+		require.NoError(t, err, "%s", output)
+	}
+
+	for _, args := range [][]string{
+		{"--repo", target},
+		{"--repo", target, "--jobs", "invalid"},
+	} {
+		command := &cobra.Command{
+			Use: "fixture",
+			RunE: func(_ *cobra.Command, _ []string) error {
+				logger.GetLogger().Info("entered fixture")
+				return errors.New("fixture failed")
+			},
+		}
+		command.SetOut(io.Discard)
+		command.SetErr(io.Discard)
+		command.Flags().String("repo", ".", "")
+		command.Flags().Int("jobs", 1, "")
+		command.SetArgs(args)
+		require.Equal(t, 1, executeCommand(command))
+	}
+	contents, err := os.ReadFile(filepath.Join(target, ".git", "drs", "git-drs.log"))
+	require.NoError(t, err)
+	require.Equal(t, 2, bytes.Count(contents, []byte(`msg="command failed"`)))
+	require.Contains(t, string(contents), "entered fixture")
+	require.Contains(t, string(contents), "invalid")
+	_, err = os.Stat(filepath.Join(caller, ".git", "drs", "git-drs.log"))
+	require.True(t, os.IsNotExist(err))
 }

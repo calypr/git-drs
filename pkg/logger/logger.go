@@ -1,18 +1,18 @@
 package logger
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
 
-	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/syfon/client/logs"
 )
 
@@ -20,7 +20,7 @@ var globalLogger *slog.Logger
 var globalFileLogger *slog.Logger
 var globalRepositoryLogger *slog.Logger
 var globalLogFile io.Closer
-var globalLoggerOnce sync.Once
+var discardLogger = NewNoOpLogger()
 var globalLoggerMu sync.RWMutex
 var GIT_TRANSFER_TRACE int
 var modulePathSuffixOnce sync.Once
@@ -53,19 +53,56 @@ func TraceEnabled() bool {
 // NewLogger creates the global slog logger, writing to filename and optionally stderr.
 // An empty filename uses the repository's default log path.
 func NewLogger(filename string, logToStderr bool) (*slog.Logger, error) {
-	var writers []io.Writer
-
 	if filename == "" {
-		paths, err := git.ResolveRepositoryPaths(context.Background())
+		var err error
+		filename, err = repositoryLogPath("")
 		if err != nil {
 			return nil, fmt.Errorf("resolve repository log path: %w", err)
 		}
-		filename = paths.DRSLogFile()
-		if err := os.MkdirAll(filepath.Dir(filename), 0755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(filename), 0o755); err != nil {
 			return nil, err
 		}
 	}
+	return openLogger(filename, logToStderr, resolveLogLevel(""))
+}
 
+// StartCommandLog opens the selected repository log or uses stderr alone.
+func StartCommandLog(repository string) error {
+	filename, err := repositoryLogPath(repository)
+	if err == nil {
+		err = os.MkdirAll(filepath.Dir(filename), 0o755)
+		if err == nil {
+			_, err = openLogger(filename, true, resolveLogLevel(repository))
+			if err == nil {
+				return nil
+			}
+		}
+	} else {
+		var status *exec.ExitError
+		if errors.As(err, &status) && status.ExitCode() == 128 {
+			// Commands can run without a Git checkout.
+			err = nil
+		}
+	}
+	configureLoggers(nil, true, slog.LevelInfo)
+	return err
+}
+
+func repositoryLogPath(repository string) (string, error) {
+	cmd := exec.Command("git", "rev-parse", "--path-format=absolute", "--git-path", "drs/git-drs.log")
+	cmd.Dir = repository
+	out, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+	path := strings.TrimSuffix(string(out), "\n")
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("Git returned invalid repository log path %q", path)
+	}
+	return filepath.Clean(path), nil
+}
+
+func openLogger(filename string, logToStderr bool, level slog.Level) (*slog.Logger, error) {
 	_, httpDebug := os.LookupEnv("GIT_DRS_DEBUG")
 	mode := os.FileMode(0644)
 	if httpDebug {
@@ -81,16 +118,18 @@ func NewLogger(filename string, logToStderr bool) (*slog.Logger, error) {
 			return nil, fmt.Errorf("restrict HTTP debug log permissions: %w", err)
 		}
 	}
-	writers = append(writers, file)
+	return configureLoggers(file, logToStderr, level), nil
+}
 
+func configureLoggers(file *os.File, logToStderr bool, level slog.Level) *slog.Logger {
+	var writers []io.Writer
+	if file != nil {
+		writers = append(writers, file)
+	}
 	if logToStderr {
 		writers = append(writers, os.Stderr)
 	}
-
-	multiWriter := io.MultiWriter(writers...)
-
-	level := resolveLogLevel()
-	handler := slog.NewTextHandler(multiWriter, &slog.HandlerOptions{
+	handler := slog.NewTextHandler(io.MultiWriter(writers...), &slog.HandlerOptions{
 		AddSource:   true,
 		Level:       level,
 		ReplaceAttr: replaceLogAttr,
@@ -98,14 +137,21 @@ func NewLogger(filename string, logToStderr bool) (*slog.Logger, error) {
 	core := slog.New(logs.NewProgressHandler(handler)).With("pid", os.Getpid())
 
 	globalLoggerMu.Lock()
-	globalLogFile = file
+	defer globalLoggerMu.Unlock()
+	if globalLogFile != nil {
+		_ = globalLogFile.Close()
+	}
 	globalLogger = core
-	globalRepositoryLogger = slog.New(slog.NewTextHandler(file, &slog.HandlerOptions{Level: level, ReplaceAttr: replaceLogAttr})).With("pid", os.Getpid())
-	// File-only diagnostics must never be mirrored to the console.
-	globalFileLogger = slog.New(slog.NewTextHandler(file, &slog.HandlerOptions{ReplaceAttr: replaceLogAttr})).With("pid", os.Getpid())
-	globalLoggerMu.Unlock()
-
-	return globalLogger, nil
+	globalLogFile = nil
+	globalRepositoryLogger = nil
+	globalFileLogger = nil
+	if file != nil {
+		globalLogFile = file
+		globalRepositoryLogger = slog.New(slog.NewTextHandler(file, &slog.HandlerOptions{Level: level, ReplaceAttr: replaceLogAttr})).With("pid", os.Getpid())
+		// File-only diagnostics must never be mirrored to the console.
+		globalFileLogger = slog.New(slog.NewTextHandler(file, &slog.HandlerOptions{ReplaceAttr: replaceLogAttr})).With("pid", os.Getpid())
+	}
+	return core
 }
 
 // RepositoryLogger writes only to the repository log and honors drs.loglevel.
@@ -118,14 +164,14 @@ func RepositoryLogger(fallback *slog.Logger) *slog.Logger {
 	return fallback
 }
 
-// GetLogger returns the global logger, initializing a no-op logger when needed.
+// GetLogger returns the active logger or a no-op logger before initialization.
 func GetLogger() *slog.Logger {
-	globalLoggerOnce.Do(func() {
-		if globalLogger == nil {
-			globalLogger = NewNoOpLogger()
-		}
-	})
-	return globalLogger
+	globalLoggerMu.RLock()
+	defer globalLoggerMu.RUnlock()
+	if globalLogger != nil {
+		return globalLogger
+	}
+	return discardLogger
 }
 
 // InfoFile writes an informational diagnostic only to the configured log file.
@@ -142,13 +188,13 @@ func InfoFile(message string, args ...any) {
 func Close() error {
 	globalLoggerMu.Lock()
 	defer globalLoggerMu.Unlock()
-	if globalLogFile != nil {
-		err := globalLogFile.Close()
-
-		globalLogFile = nil
-		globalFileLogger = nil
-		globalRepositoryLogger = nil
-		return err
+	file := globalLogFile
+	globalLogFile = nil
+	globalLogger = nil
+	globalFileLogger = nil
+	globalRepositoryLogger = nil
+	if file != nil {
+		return file.Close()
 	}
 	return nil
 }
@@ -162,32 +208,19 @@ func NewNoOpLogger() *slog.Logger {
 }
 
 // resolveLogLevel returns the configured log level, or info by default.
-func resolveLogLevel() slog.Level {
+func resolveLogLevel(repository string) slog.Level {
 	if TraceEnabled() {
 		return slog.LevelDebug
 	}
 
-	level, ok := readLogLevelFromGitConfig()
-	if ok {
-		return level
+	cmd := exec.Command("git", "config", "--get", "drs.loglevel")
+	cmd.Dir = repository
+	if value, err := cmd.Output(); err == nil {
+		if level, ok := parseLogLevel(string(value)); ok {
+			return level
+		}
 	}
-
 	return slog.LevelInfo
-}
-
-// readLogLevelFromGitConfig reads drs.loglevel from the repository config.
-// It returns false when the setting is absent or invalid.
-func readLogLevelFromGitConfig() (slog.Level, bool) {
-	val, err := git.ConfigString("drs.loglevel")
-	if err != nil || val == "" {
-		return slog.LevelInfo, false
-	}
-
-	parsed, ok := parseLogLevel(val)
-	if !ok {
-		return slog.LevelInfo, false
-	}
-	return parsed, true
 }
 
 // parseLogLevel maps a textual level name to slog.Level.

@@ -20,7 +20,7 @@ func TestHTTPAttemptsPersistFailuresWithoutFullTracing(t *testing.T) {
 	}
 	t.Setenv("GIT_CONFIG_COUNT", "1")
 	t.Setenv("GIT_CONFIG_KEY_0", "drs.loglevel")
-	t.Setenv("GIT_CONFIG_VALUE_0", "info")
+	t.Setenv("GIT_CONFIG_VALUE_0", "error")
 	path := filepath.Join(t.TempDir(), "git-drs.log")
 	if _, err := NewLogger(path, false); err != nil {
 		t.Fatal(err)
@@ -77,7 +77,7 @@ func TestHTTPAttemptsPersistFailuresWithoutFullTracing(t *testing.T) {
 	for _, want := range []string{
 		`msg="HTTP attempt failed"`, "http_attempt_id=", "url=https://example.test/object",
 		"oid=test-oid", "remote=test", "part_number=3", "status=503", "s3_request_id=storage-request", "retry_after=5",
-		`phase="wait for response headers"`, "timeout=true",
+		`phase="wait for response headers"`, "timeout=true", "level=ERROR",
 		`msg="HTTP response body failed"`, "status=200", "unexpected EOF", "elapsed=",
 	} {
 		if !strings.Contains(trace, want) {

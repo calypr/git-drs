@@ -79,7 +79,7 @@ func (t *httpAttemptTransport) CloseIdleConnections() {
 func (t *httpAttemptTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
 	log := httpLogger(ctx)
-	if log == nil || !log.Enabled(ctx, slog.LevelWarn) {
+	if log == nil || !log.Enabled(ctx, slog.LevelError) {
 		return t.base.RoundTrip(req)
 	}
 
@@ -128,18 +128,18 @@ func (t *httpAttemptTransport) RoundTrip(req *http.Request) (*http.Response, err
 		var networkError net.Error
 		fields = append(fields, "phase", phase.Load(), "error", signedurl.RedactError(err, rawURL),
 			"timeout", errors.As(err, &networkError) && networkError.Timeout(), "canceled", errors.Is(err, context.Canceled))
-		log.WarnContext(ctx, "HTTP attempt failed", fields...)
+		log.ErrorContext(ctx, "HTTP attempt failed", fields...)
 		return resp, err
 	}
 	if resp != nil {
 		if resp.StatusCode >= http.StatusBadRequest {
-			log.WarnContext(ctx, "HTTP attempt failed", fields...)
+			log.ErrorContext(ctx, "HTTP attempt failed", fields...)
 		} else {
 			log.DebugContext(ctx, "HTTP attempt finished", fields...)
 		}
 		if resp.Body != nil && resp.Body != http.NoBody && resp.StatusCode != http.StatusSwitchingProtocols {
 			resp.Body = &attemptResponseBody{ReadCloser: resp.Body, report: func(readErr error, bytesRead int64) {
-				log.WarnContext(ctx, "HTTP response body failed", "elapsed", time.Since(start),
+				log.ErrorContext(ctx, "HTTP response body failed", "elapsed", time.Since(start),
 					"bytes_read", bytesRead, "error", signedurl.RedactError(readErr, rawURL))
 			}}
 		}

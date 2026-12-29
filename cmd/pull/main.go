@@ -1,6 +1,7 @@
 package pull
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -693,6 +694,7 @@ func savePlaceholderChecksums(ctx context.Context, drsCtx *remoteruntime.GitCont
 
 func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress *internaltransfer.PullProgressRenderer, readOnly bool, objectsRoot string, unverifiedDownloads map[string]bool) ([]internalfilter.IndexRefreshReceipt, error) {
 	worktreeRoot, err := gitrepo.GitTopLevel()
+	hasGitRoot := err == nil
 	if err != nil {
 		// Unit-level callers may provide an isolated checkout directory without
 		// initializing Git. The command path always has an inventory from Git,
@@ -700,6 +702,19 @@ func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress 
 		worktreeRoot, err = os.Getwd()
 		if err != nil {
 			return nil, fmt.Errorf("resolve checkout worktree root: %w", err)
+		}
+	}
+	indexedPointers := map[string]lfs.LfsFileInfo{}
+	if hasGitRoot {
+		paths := make([]string, 0, len(files))
+		for _, file := range files {
+			if file.Name != "" {
+				paths = append(paths, file.Name)
+			}
+		}
+		indexedPointers, err = lfs.ReadIndexPointerInfos(ctx, worktreeRoot, paths)
+		if err != nil {
+			return nil, fmt.Errorf("failed to inspect indexed checkout pointers: %w", err)
 		}
 	}
 	receipts := make([]internalfilter.IndexRefreshReceipt, 0, len(files))
@@ -740,22 +755,56 @@ func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress 
 			src.Close()
 			return nil, fmt.Errorf("refusing to checkout %s: %w", f.Name, err)
 		}
-		if !freshDownload && expectedPointerSHA256(f) != "" {
-			if info, statErr := os.Lstat(dstPath); statErr == nil && info.Mode().IsRegular() && info.Size() == f.Size {
-				progress.OnExistingFileVerificationStart(toPullFile(f))
-				before := info
-				if verifyPointerAtPathWithProgress(dstPath, f, func(n int64) { progress.OnExistingFileProgress(f.Name, n) }) == nil {
-					if after, statErr := os.Lstat(dstPath); statErr == nil {
-						if receipt, ok := internalfilter.NewIndexRefreshReceipt(f.Name, f.Oid, expectedPointerSHA256(f), f.Size, after); ok && receipt.Matches(f.Name, before) {
-							receipts = append(receipts, receipt)
+		indexed, ok := indexedPointers[f.Name]
+		if hasGitRoot && (!ok || !indexedCheckoutPointerMatches(indexed, f)) {
+			src.Close()
+			return nil, fmt.Errorf("refusing to checkout %s: indexed pointer differs from the selected pointer", f.Name)
+		}
+		if info, statErr := os.Lstat(dstPath); statErr == nil {
+			if !info.Mode().IsRegular() {
+				src.Close()
+				return nil, fmt.Errorf("refusing to checkout over non-regular file %s", f.Name)
+			}
+			if info.Size() == f.Size {
+				if expectedSHA := expectedPointerSHA256(f); expectedSHA != "" {
+					progress.OnExistingFileVerificationStart(toPullFile(f))
+					if verifyPointerAtPathWithProgress(dstPath, f, func(n int64) { progress.OnExistingFileProgress(f.Name, n) }) == nil {
+						if after, statErr := os.Lstat(dstPath); statErr == nil && internalfilter.SameIndexRefreshFile(info, after) {
+							if receipt, ok := internalfilter.NewIndexRefreshReceipt(f.Name, f.Oid, expectedSHA, f.Size, after); ok {
+								receipts = append(receipts, receipt)
+							}
 						}
+						if err := src.Close(); err != nil {
+							return nil, fmt.Errorf("close cached object for %s: %w", f.Name, err)
+						}
+						continue
 					}
-					if err := src.Close(); err != nil {
-						return nil, fmt.Errorf("close cached object for %s: %w", f.Name, err)
+				} else {
+					same, compareErr := filesHaveSameContent(dstPath, srcPath)
+					if compareErr != nil {
+						src.Close()
+						return nil, fmt.Errorf("failed to verify existing checkout file %s: %w", f.Name, compareErr)
 					}
-					continue
+					if same {
+						if err := src.Close(); err != nil {
+							return nil, fmt.Errorf("close cached object for %s: %w", f.Name, err)
+						}
+						continue
+					}
 				}
 			}
+			matchesPointer, pointerErr := checkoutFileMatchesPointer(dstPath, f)
+			if pointerErr != nil {
+				src.Close()
+				return nil, fmt.Errorf("failed to inspect checkout file %s: %w", f.Name, pointerErr)
+			}
+			if !matchesPointer {
+				src.Close()
+				return nil, fmt.Errorf("refusing to overwrite modified checkout file %s", f.Name)
+			}
+		} else if !os.IsNotExist(statErr) {
+			src.Close()
+			return nil, fmt.Errorf("failed to inspect checkout path %s: %w", f.Name, statErr)
 		}
 		progress.OnCheckoutStart(toPullFile(f))
 		if dir := filepath.Dir(dstPath); dir != "." {
@@ -867,6 +916,9 @@ func replaceCheckoutFile(ctx context.Context, dstPath string, src io.ReadCloser,
 	if err != nil {
 		return internalfilter.IndexRefreshReceipt{}, false, err
 	}
+	if err := checkCheckoutDestination(dstPath, stagePath, pointer); err != nil {
+		return internalfilter.IndexRefreshReceipt{}, false, err
+	}
 	if err := ctx.Err(); err != nil {
 		return internalfilter.IndexRefreshReceipt{}, false, err
 	}
@@ -885,6 +937,126 @@ func replaceCheckoutFile(ctx context.Context, dstPath string, src io.ReadCloser,
 		return internalfilter.IndexRefreshReceipt{}, false, nil
 	}
 	return receipt, true, nil
+}
+
+// checkCheckoutDestination permits a missing path, the pointer that pull is
+// hydrating, or bytes identical to the verified staged payload. Any other
+// existing content may be a user's edit and must not be replaced.
+func checkCheckoutDestination(dstPath, payloadPath string, pointer pointerFile) error {
+	info, err := os.Lstat(dstPath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("refusing to overwrite non-regular checkout path %s", dstPath)
+	}
+	if payloadPath != "" && info.Size() == pointer.Size {
+		same, compareErr := filesHaveSameContent(dstPath, payloadPath)
+		if compareErr != nil {
+			return compareErr
+		}
+		if same {
+			return nil
+		}
+	}
+	matches, err := checkoutFileMatchesPointer(dstPath, pointer)
+	if err != nil {
+		return err
+	}
+	if !matches {
+		return fmt.Errorf("refusing to overwrite modified checkout file %s", dstPath)
+	}
+	return nil
+}
+
+func checkoutFileMatchesPointer(path string, file pointerFile) (bool, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > lfs.MaxPointerFileBytes {
+		return false, nil
+	}
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	return checkoutPointerBytesMatch(content, file), nil
+}
+
+func checkoutPointerBytesMatch(content []byte, file pointerFile) bool {
+	oid, size, ok := lfs.ParseLFSPointer(content)
+	if !ok || size != file.Size || lfs.IsPlaceholderPointer(content) != file.Placeholder {
+		return false
+	}
+	wantOID := strings.TrimSpace(file.Oid)
+	if lfs.IsDRSURI(wantOID) {
+		if oid != wantOID {
+			return false
+		}
+	} else if !strings.EqualFold(hash.NormalizeChecksum(oid), hash.NormalizeChecksum(wantOID)) {
+		return false
+	}
+	if wantSHA := expectedPointerSHA256(file); wantSHA != "" {
+		for _, line := range strings.Split(string(content), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 2 && strings.EqualFold(fields[0], "sha256") && !strings.EqualFold(hash.NormalizeChecksum(fields[1]), hash.NormalizeChecksum(wantSHA)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func indexedCheckoutPointerMatches(info lfs.LfsFileInfo, file pointerFile) bool {
+	if info.Size != file.Size || info.Placeholder != file.Placeholder {
+		return false
+	}
+	if lfs.IsDRSURI(info.Oid) || lfs.IsDRSURI(file.Oid) {
+		if info.Oid != file.Oid {
+			return false
+		}
+	} else if !strings.EqualFold(hash.NormalizeChecksum(info.Oid), hash.NormalizeChecksum(file.Oid)) {
+		return false
+	}
+	if info.SHA256 != "" && !strings.EqualFold(hash.NormalizeChecksum(info.SHA256), hash.NormalizeChecksum(file.SHA256)) {
+		return false
+	}
+	return true
+}
+
+func filesHaveSameContent(firstPath, secondPath string) (bool, error) {
+	first, err := os.Open(firstPath)
+	if err != nil {
+		return false, err
+	}
+	defer first.Close()
+	second, err := os.Open(secondPath)
+	if err != nil {
+		return false, err
+	}
+	defer second.Close()
+	firstBuf := make([]byte, 64<<10)
+	secondBuf := make([]byte, len(firstBuf))
+	for {
+		firstN, firstErr := first.Read(firstBuf)
+		secondN, secondErr := second.Read(secondBuf)
+		if firstN != secondN || !bytes.Equal(firstBuf[:firstN], secondBuf[:secondN]) {
+			return false, nil
+		}
+		if firstErr == io.EOF || secondErr == io.EOF {
+			return firstErr == io.EOF && secondErr == io.EOF, nil
+		}
+		if firstErr != nil {
+			return false, firstErr
+		}
+		if secondErr != nil {
+			return false, secondErr
+		}
+	}
 }
 
 func alreadyHydratedInGit(ctx context.Context, files []pointerFile, worktreeRoot string) bool {
@@ -912,17 +1084,29 @@ func alreadyHydratedInGit(ctx context.Context, files []pointerFile, worktreeRoot
 	if len(paths) == 0 {
 		return false
 	}
-	flagArgs := append([]string{"ls-files", "-v", "-z", "--"}, paths...)
-	flags, err := exec.CommandContext(ctx, "git", flagArgs...).Output()
+	cmd := exec.CommandContext(ctx, "git", "ls-files", "-v", "-z")
+	cmd.Dir = worktreeRoot
+	flags, err := cmd.Output()
 	if err != nil {
 		return false
 	}
+	wanted := make(map[string]struct{}, len(paths))
+	for _, path := range paths {
+		wanted[path] = struct{}{}
+	}
 	listed := make(map[string]struct{}, len(paths))
 	for _, entry := range strings.Split(strings.TrimSuffix(string(flags), "\x00"), "\x00") {
-		if len(entry) < 3 || entry[:2] != "H " {
+		if len(entry) < 3 {
+			continue
+		}
+		path := entry[2:]
+		if _, ok := wanted[path]; !ok {
+			continue
+		}
+		if entry[:2] != "H " {
 			return false
 		}
-		listed[entry[2:]] = struct{}{}
+		listed[path] = struct{}{}
 	}
 	if len(listed) != len(paths) {
 		return false
@@ -937,13 +1121,48 @@ func alreadyHydratedInGit(ctx context.Context, files []pointerFile, worktreeRoot
 		return false
 	}
 	defer os.Remove(manifestPath)
-	args := append([]string{"diff-files", "--quiet", "--"}, paths...)
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Env = commandEnvWithOverrides(os.Environ(), map[string]string{
-		internalfilter.IndexRefreshEnv:         "1",
-		internalfilter.IndexRefreshReceiptsEnv: manifestPath,
-	})
-	return cmd.Run() == nil
+	for _, batch := range gitPathspecBatches(paths) {
+		args := append([]string{"diff-files", "--quiet", "--"}, batch...)
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = worktreeRoot
+		cmd.Env = commandEnvWithOverrides(os.Environ(), map[string]string{
+			internalfilter.IndexRefreshEnv:         "1",
+			internalfilter.IndexRefreshReceiptsEnv: manifestPath,
+		})
+		if err := cmd.Run(); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+const (
+	gitPathspecBatchByteLimit  = 16 << 10
+	gitPathspecBatchCountLimit = 128
+)
+
+func gitPathspecBatches(paths []string) [][]string {
+	var batches [][]string
+	var batch []string
+	bytesUsed := 0
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		pathspec := ":(literal)" + path
+		pathBytes := len(pathspec) + 1
+		if len(batch) > 0 && (len(batch) >= gitPathspecBatchCountLimit || bytesUsed+pathBytes > gitPathspecBatchByteLimit) {
+			batches = append(batches, batch)
+			batch = nil
+			bytesUsed = 0
+		}
+		batch = append(batch, pathspec)
+		bytesUsed += pathBytes
+	}
+	if len(batch) > 0 {
+		batches = append(batches, batch)
+	}
+	return batches
 }
 
 func refreshGitIndexForHydratedFiles(files []pointerFile, receipts []internalfilter.IndexRefreshReceipt) error {
@@ -965,13 +1184,24 @@ func refreshGitIndexForHydratedFiles(files []pointerFile, receipts []internalfil
 	if len(paths) == 0 {
 		return nil
 	}
+	worktreeRoot, err := gitrepo.GitTopLevel()
+	if err != nil {
+		return fmt.Errorf("resolve git worktree root for index refresh: %w", err)
+	}
 
 	// Re-run Git's clean filter on the just-hydrated paths so the index/worktree
 	// bookkeeping matches stock LFS behavior. The hydrated bytes were already
 	// verified against the pointer OID/size above, so this should be a
 	// semantic no-op that only clears the false-dirty state.
-	args := append([]string{"add", "--"}, paths...)
-	cmd := exec.Command("git", args...)
+	cmd := exec.Command("git", "add", "--pathspec-from-file=-", "--pathspec-file-nul")
+	cmd.Dir = worktreeRoot
+	var pathspecs bytes.Buffer
+	for _, path := range paths {
+		pathspecs.WriteString(":(literal)")
+		pathspecs.WriteString(path)
+		pathspecs.WriteByte(0)
+	}
+	cmd.Stdin = &pathspecs
 	trustedReceipts := make([]internalfilter.IndexRefreshReceipt, 0, len(receipts))
 	for _, receipt := range receipts {
 		path := filepath.ToSlash(filepath.Clean(receipt.Path))

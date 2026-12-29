@@ -103,27 +103,40 @@ var Cmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("failed to resolve pushed refs: %w", err)
 		}
-		exclusions := []string{}
-		if state.AckOID != "" && !pushForceUpload {
-			exclusions = append(exclusions, state.AckOID)
-		}
+		recheck := state.AckOID == state.TargetOID && !pushForceUpload
 		log = log.With("ref", state.RemoteRef, "commit", state.TargetOID)
 		stage = "scan Git pointers"
-		log.InfoContext(ctx, "scanning Git pointers", "previous_sync_commit", state.AckOID)
-		lfsFiles, err := lfs.PointerInventoryForObjects(ctx, []string{state.TargetOID}, exclusions)
+		log.InfoContext(ctx, "scanning Git pointers", "previous_sync_commit", state.AckOID, "recheck", recheck)
+		var lfsFiles map[string]lfs.LfsFileInfo
+		if recheck {
+			// The acknowledgment predates any remote metadata loss. Scan the
+			// current tree so a retry can recover files still used by the branch.
+			root, rootErr := git.WorktreeRoot(ctx)
+			if rootErr != nil {
+				return fmt.Errorf("resolve worktree for DRS recheck: %w", rootErr)
+			}
+			lfsFiles, err = lfs.GetReachablePointerFilesForRefInRepository(ctx, root, state.TargetOID, log)
+		} else {
+			var exclusions []string
+			if state.AckOID != "" && !pushForceUpload {
+				exclusions = append(exclusions, state.AckOID)
+			}
+			lfsFiles, err = lfs.PointerInventoryForObjects(ctx, []string{state.TargetOID}, exclusions)
+			if err == nil && len(exclusions) > 0 {
+				err = lfs.AddReachablePlaceholders(ctx, state.TargetOID, lfsFiles)
+			}
+		}
 		if err != nil {
 			return fmt.Errorf("failed to discover LFS files to push: %w", err)
 		}
-		if state.AckOID != "" && !pushForceUpload {
-			if err := lfs.AddReachablePlaceholders(ctx, state.TargetOID, lfsFiles); err != nil {
-				return fmt.Errorf("failed to discover placeholder files to push: %w", err)
-			}
-		}
 		uniqueOIDs := countUniqueOIDs(lfsFiles)
-		if state.AckOID == "" {
+		switch {
+		case recheck:
+			fmt.Fprintf(os.Stdout, "DRS: rechecking %d tracked pointer(s) (%d unique object(s)) at %s\n", len(lfsFiles), uniqueOIDs, state.TargetOID[:12])
+		case state.AckOID == "":
 			fmt.Fprintf(os.Stdout, "DRS: no synchronization baseline for %s; bootstrapping full Git history and checking %d unique object(s)\n", state.RemoteRef, uniqueOIDs)
 			fmt.Fprintln(os.Stdout, "DRS: this full Git history scan and bulk existence check is normally needed once per branch; it repeats only when the remote synchronization ref is missing or behind")
-		} else {
+		default:
 			fmt.Fprintf(os.Stdout, "DRS: checking %d new reachable pointer(s) (%d unique object(s)) since synchronization %s\n", len(lfsFiles), uniqueOIDs, state.AckOID[:12])
 		}
 		progress := transferprogress.NewUpload(cmd.ErrOrStderr())
@@ -136,6 +149,7 @@ var Cmd = &cobra.Command{
 			if err != nil {
 				return err
 			}
+			options.Recheck = recheck
 		}
 		if err := upload.Sync(ctx, drsClient, lfsFiles, options, pushReporter{progress}); err != nil {
 			if finishErr := progress.Finish(); finishErr != nil {

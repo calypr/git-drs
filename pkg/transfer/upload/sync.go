@@ -52,6 +52,7 @@ type Options struct {
 	ObjectsRoot    string
 	DRSObjectsRoot string
 	WorktreeRoot   string
+	Recheck        bool // Prefetch scoped presence for every normalized OID before processing batches.
 }
 
 func Sync(ctx context.Context, cl *drs.Connection, files map[string]lfs.LfsFileInfo, options Options, reporter UploadProgressReporter) error {
@@ -72,10 +73,20 @@ func Sync(ctx context.Context, cl *drs.Connection, files map[string]lfs.LfsFileI
 	log.InfoContext(ctx, "checking push metadata", "objects", len(session.oids))
 	oids := session.oids
 	total := len(oids)
+	var scopedPresence map[string]bool
+	if options.Recheck {
+		// Rechecks need the full presence snapshot before processing any batch so
+		// every 250-object batch can reuse these results without another request.
+		var presenceErr error
+		scopedPresence, presenceErr = session.lookupScopedPresence()
+		if presenceErr != nil {
+			return presenceErr
+		}
+	}
 	for start := 0; start < total; start += metadataRegisterBatchSize {
 		end := min(start+metadataRegisterBatchSize, total)
 		session.status("DRS: synchronizing objects %d-%d of %d", start+1, end, total)
-		if err := session.syncObjects(oids[start:end]); err != nil {
+		if err := session.syncObjects(oids[start:end], scopedPresence); err != nil {
 			return err
 		}
 	}
@@ -94,14 +105,17 @@ func (s *batchSyncSession) status(format string, args ...any) {
 	}
 }
 
-func (s *batchSyncSession) syncObjects(oids []string) error {
+func (s *batchSyncSession) syncObjects(oids []string, scopedPresence map[string]bool) error {
 	s.oids = oids
 	clear(s.drsObjByOID)
 	clear(s.localRecords)
 	clear(s.uploadRequired)
-	scopedPresence, err := s.lookupScopedPresence()
-	if err != nil {
-		return err
+	if scopedPresence == nil {
+		var err error
+		scopedPresence, err = s.lookupScopedPresence()
+		if err != nil {
+			return err
+		}
 	}
 	if err := s.lookupMetadata(scopedPresence); err != nil {
 		return err

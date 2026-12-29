@@ -8,10 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/calypr/git-drs/pkg/drs/lookup"
-	"github.com/calypr/git-drs/pkg/drs/terra"
-	"github.com/calypr/git-drs/tests/testutils"
-	"github.com/stretchr/testify/require"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,12 +19,16 @@ import (
 	"time"
 
 	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/lookup"
+	"github.com/calypr/git-drs/pkg/drs/terra"
+	"github.com/calypr/git-drs/tests/testutils"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
 	syclient "github.com/calypr/syfon/client"
 	sycommon "github.com/calypr/syfon/client/common"
 	sytransfer "github.com/calypr/syfon/client/transfer"
 	sydownload "github.com/calypr/syfon/client/transfer/download"
+	"github.com/stretchr/testify/require"
 )
 
 type downloadRoundTripFunc func(*http.Request) (*http.Response, error)

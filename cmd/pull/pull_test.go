@@ -14,8 +14,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"github.com/calypr/git-drs/pkg/drs/lookup"
-	"github.com/stretchr/testify/require"
 	"hash/crc32"
 	"io"
 	"log/slog"
@@ -33,11 +31,13 @@ import (
 	"time"
 
 	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/lookup"
 	"github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/drs/terra"
 	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/lfs"
 	"github.com/calypr/git-drs/pkg/lfs/cache"
+	"github.com/stretchr/testify/require"
 
 	"github.com/calypr/git-drs/pkg/git/filter"
 

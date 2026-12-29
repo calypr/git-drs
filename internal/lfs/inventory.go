@@ -195,21 +195,26 @@ func trackedLfsFilesFromPaths(ctx context.Context, repoDir string, paths []strin
 		}
 		indexMisses = append(indexMisses, path)
 	}
-	indexFiles, err := ReadIndexPointerInfos(ctx, repoDir, indexMisses)
+	indexFiles, err := ReadIndexPointers(ctx, repoDir, indexMisses)
 	if err != nil {
 		return nil, err
 	}
-	for path, info := range indexFiles {
-		files[path] = info
+	for path, pointer := range indexFiles {
+		files[path] = pointer.Info
 	}
 	return files, nil
 }
 
-// ReadIndexPointerInfos returns pointer metadata for exact paths whose index
+type IndexPointer struct {
+	Info    LfsFileInfo
+	Content string
+}
+
+// ReadIndexPointers returns pointers for exact paths whose index
 // entries are stage-zero regular files. Paths are matched as raw Git path
 // bytes and never passed as command-line arguments.
-func ReadIndexPointerInfos(ctx context.Context, repoDir string, paths []string) (map[string]LfsFileInfo, error) {
-	files := make(map[string]LfsFileInfo, len(paths))
+func ReadIndexPointers(ctx context.Context, repoDir string, paths []string) (map[string]IndexPointer, error) {
+	files := make(map[string]IndexPointer, len(paths))
 	if len(paths) == 0 {
 		return files, nil
 	}
@@ -263,7 +268,7 @@ func ReadIndexPointerInfos(ctx context.Context, repoDir string, paths []string) 
 			continue
 		}
 		for _, path := range pathsByOID[oid] {
-			files[path] = LfsFileInfo{
+			files[path] = IndexPointer{Content: blob, Info: LfsFileInfo{
 				Name:        path,
 				Size:        pointer.Size,
 				IsPointer:   false,
@@ -272,7 +277,7 @@ func ReadIndexPointerInfos(ctx context.Context, repoDir string, paths []string) 
 				Version:     pointer.Version,
 				SHA256:      pointer.SHA256,
 				Placeholder: pointer.Placeholder,
-			}
+			}}
 		}
 	}
 	return files, nil

@@ -25,7 +25,7 @@ func TestResolvePointerSourceReturnsWorktreeValidationError(t *testing.T) {
 	}
 	worktreePath := filepath.Join(blockedParent, "payload.bin")
 
-	path, available, err := resolveUploadSourcePathAt(context.Background(), filepath.Join(root, "lfs", "objects"), oid, worktreePath, true)
+	path, available, err := resolveUploadSourcePathsAt(context.Background(), filepath.Join(root, "lfs", "objects"), oid, []string{worktreePath}, true)
 	if available || path != "" {
 		t.Fatalf("source = %q, available=%v; want unavailable", path, available)
 	}
@@ -76,7 +76,7 @@ func TestResolveNonPointerSourceStillPrefersCachedPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, available, err := resolveUploadSourcePathAt(context.Background(), objectsRoot, oid, filepath.Join(t.TempDir(), "missing-worktree-file"), false)
+	got, available, err := resolveUploadSourcePathsAt(context.Background(), objectsRoot, oid, []string{filepath.Join(t.TempDir(), "missing-worktree-file")}, false)
 	if err != nil || !available || got != cachePath {
 		t.Fatalf("source=%q available=%v err=%v; want cached source %q", got, available, err, cachePath)
 	}
@@ -106,8 +106,8 @@ func TestUnavailablePointerIsLoggedAndRemainsRetryable(t *testing.T) {
 			DRSObjectsRoot: filepath.Join(root, "drs", "objects"),
 		},
 		oids: []string{oid},
-		filesByOID: map[string]lfs.LfsFileInfo{
-			oid: {Name: worktreePath, Oid: oid, Size: 12, IsPointer: true},
+		filesByOID: map[string]pushFile{
+			oid: {info: lfs.LfsFileInfo{Name: worktreePath, Oid: oid, Size: 12, IsPointer: true}, paths: []string{worktreePath}},
 		},
 		drsObjByOID:    map[string]*drsapi.DrsObject{oid: {Id: "did:example:payload"}},
 		existingByHash: map[string][]drsapi.DrsObject{},

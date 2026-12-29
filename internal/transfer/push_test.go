@@ -48,7 +48,7 @@ func TestBatchSyncSessionNormalizeFilesDeduplicatesByOID(t *testing.T) {
 	if _, ok := session.filesByOID[oid]; !ok {
 		t.Fatalf("missing normalized oid %s in %+v", oid, session.filesByOID)
 	}
-	if got := session.worktreePathsByOID[oid]; !reflect.DeepEqual(got, []string{"data/a.dat", "data/b.dat"}) {
+	if got := session.filesByOID[oid].paths; !reflect.DeepEqual(got, []string{"data/a.dat", "data/b.dat"}) {
 		t.Fatalf("worktree aliases for oid %s = %v", oid, got)
 	}
 }
@@ -101,7 +101,7 @@ func TestAddURLObjectDoesNotProduceUploadCandidate(t *testing.T) {
 	session := &batchSyncSession{
 		rt:             &pushRuntime{DRSObjectsRoot: gitrepo.DRSObjectsPath},
 		oids:           []string{oid},
-		filesByOID:     map[string]lfs.LfsFileInfo{oid: {Oid: oid, Name: "data/external.dat"}},
+		filesByOID:     map[string]pushFile{oid: {info: lfs.LfsFileInfo{Oid: oid, Name: "data/external.dat"}, paths: []string{"data/external.dat"}}},
 		uploadRequired: map[string]bool{oid: false},
 	}
 	candidates, err := session.identifyUploadCandidates()
@@ -118,7 +118,7 @@ func TestPlaceholderMetadataUsesTemporaryChecksumType(t *testing.T) {
 	realOID := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	session := &batchSyncSession{
 		rt:         &pushRuntime{Scope: pushScope{Organization: "example", Project: "tutorial"}},
-		filesByOID: map[string]lfs.LfsFileInfo{oid: {Oid: oid, Placeholder: true}},
+		filesByOID: map[string]pushFile{oid: {info: lfs.LfsFileInfo{Oid: oid, Placeholder: true}}},
 	}
 	obj, err := scopedDRSObjectForPush(session.rt, oid, "data/file.dat", 10, &drsapi.DrsObject{
 		Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: realOID}},
@@ -161,7 +161,7 @@ func TestClonedPlaceholderKeepsRemoteMetadata(t *testing.T) {
 	session := &batchSyncSession{
 		ctx:            t.Context(),
 		rt:             &pushRuntime{Scope: pushScope{Organization: "example", Project: "tutorial", Bucket: "target"}},
-		filesByOID:     map[string]lfs.LfsFileInfo{oid: {Oid: oid, Name: "data/file.dat", Size: 10, Placeholder: true}},
+		filesByOID:     map[string]pushFile{oid: {info: lfs.LfsFileInfo{Oid: oid, Name: "data/file.dat", Size: 10, Placeholder: true}, paths: []string{"data/file.dat"}}},
 		oids:           []string{oid},
 		drsObjByOID:    make(map[string]*drsapi.DrsObject),
 		existingByHash: map[string][]drsapi.DrsObject{oid: {match}},
@@ -330,7 +330,7 @@ func TestForceUploadKeepsExistingScopedDID(t *testing.T) {
 			Tuning:         pushTuning{ForceUpload: true},
 			DRSObjectsRoot: t.TempDir(),
 		},
-		filesByOID:     map[string]lfs.LfsFileInfo{oid: {Oid: oid, Name: "data/file.bin", Size: 10}},
+		filesByOID:     map[string]pushFile{oid: {info: lfs.LfsFileInfo{Oid: oid, Name: "data/file.bin", Size: 10}, paths: []string{"data/file.bin"}}},
 		oids:           []string{oid},
 		drsObjByOID:    make(map[string]*drsapi.DrsObject),
 		uploadRequired: make(map[string]bool),
@@ -363,7 +363,7 @@ func TestForceUploadRejectsMissingScopedRecord(t *testing.T) {
 			Tuning:         pushTuning{ForceUpload: true},
 			DRSObjectsRoot: t.TempDir(),
 		},
-		filesByOID:     map[string]lfs.LfsFileInfo{oid: {Oid: oid, Name: "data/file.bin", Size: 10}},
+		filesByOID:     map[string]pushFile{oid: {info: lfs.LfsFileInfo{Oid: oid, Name: "data/file.bin", Size: 10}, paths: []string{"data/file.bin"}}},
 		oids:           []string{oid},
 		drsObjByOID:    make(map[string]*drsapi.DrsObject),
 		existingByHash: make(map[string][]drsapi.DrsObject),

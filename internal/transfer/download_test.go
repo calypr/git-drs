@@ -68,7 +68,7 @@ func TestResumableDownloadPreservesPartialAndUsesRangeOnRetry(t *testing.T) {
 	access := ResolvedAccess{AccessURL: drsapi.AccessURL{Url: "https://signed.example/object"}}
 	opts := sydownload.DownloadOptions{MultipartThreshold: 1, Concurrency: 2, RetryStrategy: immediateDownloadRetry{}}
 	ctx := WithResumableDownload(context.Background())
-	err = DownloadResolvedToPathWithAccess(ctx, &remoteruntime.GitContext{Client: client}, oid, path, object, access, opts)
+	err = DownloadResolvedToPath(ctx, &remoteruntime.GitContext{Client: client}, oid, path, object, access, opts)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("interrupted download error = %v, want context.Canceled", err)
 	}
@@ -83,7 +83,7 @@ func TestResumableDownloadPreservesPartialAndUsesRangeOnRetry(t *testing.T) {
 		}
 		return nil
 	})
-	if err := DownloadResolvedToPathWithAccess(ctx, &remoteruntime.GitContext{Client: client}, oid, path, object, access, opts); err != nil {
+	if err := DownloadResolvedToPath(ctx, &remoteruntime.GitContext{Client: client}, oid, path, object, access, opts); err != nil {
 		t.Fatalf("resumed download: %v", err)
 	}
 	checkpointData, err := os.ReadFile(path + ".syfon-download.json")
@@ -138,7 +138,7 @@ func TestResumableDownloadRetriesMidStreamFailureAtSavedOffset(t *testing.T) {
 		}
 		return nil
 	})
-	err = DownloadResolvedToPathWithAccess(ctx, &remoteruntime.GitContext{Client: client}, oid, path, object, access,
+	err = DownloadResolvedToPath(ctx, &remoteruntime.GitContext{Client: client}, oid, path, object, access,
 		sydownload.DownloadOptions{MultipartThreshold: 1, Concurrency: 2, RetryStrategy: immediateDownloadRetry{}})
 	if err != nil {
 		t.Fatalf("download with in-command resume: %v", err)
@@ -192,7 +192,7 @@ func TestResumableDownloadRestartsPreallocatedIncompleteFile(t *testing.T) {
 	object := &drsapi.DrsObject{Id: "object", Size: int64(len(payload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: oid}}}
 	access := ResolvedAccess{AccessURL: drsapi.AccessURL{Url: "https://signed.example/object"}}
 	ctx := WithResumableDownload(context.Background())
-	if err := DownloadResolvedToPathWithAccess(ctx, &remoteruntime.GitContext{Client: client}, oid, path, object, access, sydownload.DownloadOptions{MultipartThreshold: 1}); err != nil {
+	if err := DownloadResolvedToPath(ctx, &remoteruntime.GitContext{Client: client}, oid, path, object, access, sydownload.DownloadOptions{MultipartThreshold: 1}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(path)
@@ -229,7 +229,7 @@ func TestResumableDownloadResetsProgressWhenServerIgnoresRange(t *testing.T) {
 	})
 	object := &drsapi.DrsObject{Id: "object", Size: int64(len(payload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: oid}}}
 	access := ResolvedAccess{AccessURL: drsapi.AccessURL{Url: "https://signed.example/object"}}
-	if err := DownloadResolvedToPathWithAccess(ctx, &remoteruntime.GitContext{Client: client}, oid, path, object, access, sydownload.DownloadOptions{}); err != nil {
+	if err := DownloadResolvedToPath(ctx, &remoteruntime.GitContext{Client: client}, oid, path, object, access, sydownload.DownloadOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(path)
@@ -283,7 +283,7 @@ func TestDownloadToCachePathDispatchesDRSOIDToURIResolver(t *testing.T) {
 	}
 }
 
-func TestBulkAccessURLsForObjects(t *testing.T) {
+func TestBulkResolvedAccessURLsForObjects(t *testing.T) {
 	accessID := "s3"
 	methods := []drsapi.AccessMethod{{Type: drsapi.AccessMethodTypeS3, AccessId: &accessID}}
 	var gotMethod, gotPath string
@@ -306,11 +306,11 @@ func TestBulkAccessURLsForObjects(t *testing.T) {
 	}
 	client := raw
 
-	got, err := BulkAccessURLsForObjects(context.Background(), &remoteruntime.GitContext{Client: client}, []drsapi.DrsObject{
+	got, err := BulkResolvedAccessURLsForObjects(context.Background(), &remoteruntime.GitContext{Client: client}, []drsapi.DrsObject{
 		{Id: "obj-1", AccessMethods: &methods},
 	})
 	if err != nil {
-		t.Fatalf("BulkAccessURLsForObjects returned error: %v", err)
+		t.Fatalf("BulkResolvedAccessURLsForObjects returned error: %v", err)
 	}
 	if gotMethod != http.MethodGet {
 		t.Fatalf("expected GET, got %s", gotMethod)
@@ -318,7 +318,7 @@ func TestBulkAccessURLsForObjects(t *testing.T) {
 	if gotPath != "/ga4gh/drs/v1/objects/obj-1/access/s3" {
 		t.Fatalf("unexpected path: %s", gotPath)
 	}
-	if got["obj-1"].Url != "https://signed.example/obj-1" {
+	if got["obj-1"].AccessURL.Url != "https://signed.example/obj-1" {
 		t.Fatalf("unexpected resolved URL: %+v", got)
 	}
 }
@@ -418,14 +418,14 @@ func TestAccessURLForHashScopeFiltersByScope(t *testing.T) {
 	client := raw
 	ctx := &remoteruntime.GitContext{Client: client, Organization: "org1", ProjectId: "proj1"}
 
-	accessURL, obj, err := AccessURLForHashScope(context.Background(), ctx, "sha256:abc")
+	accessURL, obj, err := ResolvedAccessURLForHashScope(context.Background(), ctx, "sha256:abc")
 	if err != nil {
 		t.Fatalf("AccessURLForHashScope returned error: %v", err)
 	}
 	if obj == nil || obj.Id != "obj-project" {
 		t.Fatalf("expected project-scoped record to win, got %+v", obj)
 	}
-	if accessURL == nil || accessURL.Url != "https://signed.example/project" {
+	if accessURL.AccessURL.Url != "https://signed.example/project" {
 		t.Fatalf("unexpected access URL: %+v", accessURL)
 	}
 }
@@ -482,7 +482,7 @@ func TestDownloadResolvedToPathRangeIgnoredRestartsDownload(t *testing.T) {
 	obj := &drsapi.DrsObject{Id: "obj-1", Size: int64(len(payload))}
 	headers := []string{"X-Provider-Token: secret"}
 	accessURL := &drsapi.AccessURL{Url: "https://signed.example/download/object.bin", Headers: &headers}
-	err = DownloadResolvedToPath(context.Background(), drsCtx, "obj-1", dstPath, obj, accessURL, sydownload.DownloadOptions{
+	err = DownloadResolvedToPath(context.Background(), drsCtx, "obj-1", dstPath, obj, ResolvedAccess{AccessURL: *accessURL}, sydownload.DownloadOptions{
 		MultipartThreshold: int64(len(payload) + 1),
 		Concurrency:        2,
 		ChunkSize:          8,
@@ -530,7 +530,7 @@ func TestDownloadResolvedToPathReturnsHTTPErrorBeforeWritingBody(t *testing.T) {
 	obj := &drsapi.DrsObject{Id: "obj-1", Size: 685585}
 	accessURL := &drsapi.AccessURL{Url: "https://signed.example/download/object.bin"}
 
-	err = DownloadResolvedToPath(context.Background(), drsCtx, "obj-1", dstPath, obj, accessURL, sydownload.DownloadOptions{
+	err = DownloadResolvedToPath(context.Background(), drsCtx, "obj-1", dstPath, obj, ResolvedAccess{AccessURL: *accessURL}, sydownload.DownloadOptions{
 		MultipartThreshold: 685586,
 		Concurrency:        2,
 		ChunkSize:          8,
@@ -587,7 +587,7 @@ func TestDownloadResolvedToPathRetriesTransientHTTPError(t *testing.T) {
 		"obj-1",
 		dstPath,
 		&drsapi.DrsObject{Id: "obj-1", Size: int64(len(payload))},
-		&drsapi.AccessURL{Url: "https://signed.example/object.bin"},
+		ResolvedAccess{AccessURL: drsapi.AccessURL{Url: "https://signed.example/object.bin"}},
 		sydownload.DownloadOptions{
 			MultipartThreshold: int64(len(payload) + 1),
 			Concurrency:        1,
@@ -668,7 +668,7 @@ func TestDownloadResolvedToPathRefreshesExpiredAccessURL(t *testing.T) {
 		"obj-1",
 		dstPath,
 		&drsapi.DrsObject{Id: "obj-1", Size: int64(len(want)), AccessMethods: &methods},
-		&drsapi.AccessURL{Url: "https://signed.example/download/expired"},
+		ResolvedAccess{AccessURL: drsapi.AccessURL{Url: "https://signed.example/download/expired"}, AccessID: accessID},
 		sydownload.DownloadOptions{
 			MultipartThreshold: 1,
 			Concurrency:        2,
@@ -726,7 +726,7 @@ func TestDownloadResolvedToPathRefreshesSelectedAccessWithHeaders(t *testing.T) 
 		t.Fatal(err)
 	}
 	selectedAccessID := selectedID
-	err = DownloadResolvedToPathWithAccess(
+	err = DownloadResolvedToPath(
 		context.Background(),
 		&remoteruntime.GitContext{Client: client},
 		"obj-1",
@@ -736,7 +736,7 @@ func TestDownloadResolvedToPathRefreshesSelectedAccessWithHeaders(t *testing.T) 
 		sydownload.DownloadOptions{MultipartThreshold: 1 << 20, Concurrency: 1, ChunkSize: 1 << 20, RetryStrategy: immediateDownloadRetry{}},
 	)
 	if err != nil {
-		t.Fatalf("DownloadResolvedToPathWithAccess returned error: %v", err)
+		t.Fatalf("DownloadResolvedToPath returned error: %v", err)
 	}
 	if refreshPath != "/ga4gh/drs/v1/objects/obj-1/access/"+selectedID {
 		t.Fatalf("refresh path = %q, want selected access ID", refreshPath)

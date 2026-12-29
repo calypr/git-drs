@@ -31,7 +31,7 @@ type ResolvedAccess struct {
 	AccessID  string
 }
 
-// BulkAccessURLsForObjects plans each object before any transfer begins. DRS
+// BulkResolvedAccessURLsForObjects plans each object before any transfer begins. DRS
 // /access resolution is planning because it may reveal the Globus source used
 // for destination routing.
 func BulkResolvedAccessURLsForObjects(ctx context.Context, drsCtx *remoteruntime.GitContext, objects []drsapi.DrsObject) (map[string]ResolvedAccess, error) {
@@ -185,21 +185,6 @@ func splitBulkAccessRequest(request drsapi.BulkObjectAccessId) (drsapi.BulkObjec
 	rightItems := []requestItem{{BulkObjectId: items[0].BulkObjectId, BulkAccessIds: &rightIDs}}
 	return drsapi.BulkObjectAccessId{BulkObjectAccessIds: &leftItems, Passports: request.Passports},
 		drsapi.BulkObjectAccessId{BulkObjectAccessIds: &rightItems, Passports: request.Passports}, true
-}
-
-// BulkAccessURLsForObjects is retained as a leaf compatibility adapter. New
-// transfer paths must use BulkResolvedAccessURLsForObjects so refresh retains
-// the exact access ID and headers selected during planning.
-func BulkAccessURLsForObjects(ctx context.Context, drsCtx *remoteruntime.GitContext, objects []drsapi.DrsObject) (map[string]drsapi.AccessURL, error) {
-	resolved, err := BulkResolvedAccessURLsForObjects(ctx, drsCtx, objects)
-	if resolved == nil {
-		return nil, err
-	}
-	out := make(map[string]drsapi.AccessURL, len(resolved))
-	for objectID, access := range resolved {
-		out[objectID] = access.AccessURL
-	}
-	return out, err
 }
 
 type bulkAccessPlan struct {
@@ -422,14 +407,6 @@ func planResolvedAccess(ctx context.Context, drsCtx *remoteruntime.GitContext, o
 		diagnostics = append(diagnostics, fmt.Sprintf("%s=disabled (not advertised)", policy.method))
 	}
 	return ResolvedAccess{}, fmt.Errorf("%w: object %s: no usable access method for %s: %s", ErrAccessMethodSelection, obj.Id, policy.mode, strings.Join(diagnostics, "; "))
-}
-
-func planAccessURL(ctx context.Context, drsCtx *remoteruntime.GitContext, obj drsapi.DrsObject) (*drsapi.AccessURL, error) {
-	resolved, err := planResolvedAccess(ctx, drsCtx, obj)
-	if err != nil {
-		return nil, err
-	}
-	return &resolved.AccessURL, nil
 }
 
 func accessURLForMethod(ctx context.Context, drsCtx *remoteruntime.GitContext, objectID string, method *drsapi.AccessMethod) (ResolvedAccess, error) {

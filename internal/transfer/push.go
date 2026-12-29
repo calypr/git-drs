@@ -29,23 +29,27 @@ import (
 )
 
 type batchSyncSession struct {
-	ctx                context.Context
-	rt                 *pushRuntime
-	reporter           UploadProgressReporter
-	filesByOID         map[string]lfs.LfsFileInfo
-	worktreePathsByOID map[string][]string
-	oids               []string
-	drsObjByOID        map[string]*drsapi.DrsObject
-	existingByHash     map[string][]drsapi.DrsObject
-	presentInScope     map[string]bool
-	uploadRequired     map[string]bool
-	unavailable        []string
+	ctx            context.Context
+	rt             *pushRuntime
+	reporter       UploadProgressReporter
+	filesByOID     map[string]pushFile
+	oids           []string
+	drsObjByOID    map[string]*drsapi.DrsObject
+	existingByHash map[string][]drsapi.DrsObject
+	presentInScope map[string]bool
+	uploadRequired map[string]bool
+	unavailable    []string
 }
 
 func (s *batchSyncSession) debug(message string, args ...any) {
 	if s != nil && s.rt != nil && s.rt.Logger != nil {
 		s.rt.Logger.DebugContext(s.ctx, message, args...)
 	}
+}
+
+type pushFile struct {
+	info  lfs.LfsFileInfo
+	paths []string
 }
 
 type uploadCandidate struct {
@@ -137,7 +141,7 @@ func (s *batchSyncSession) syncObjects(oids []string, scopedPresence map[string]
 			}
 			retargeted[oid] = firstAccessURL(existing) != firstAccessURL(s.drsObjByOID[oid])
 		}
-		receipt, err := uploadedPushReceiptPath(s.rt, oid, s.filesByOID[oid], s.drsObjByOID[oid])
+		receipt, err := uploadedPushReceiptPath(s.rt, oid, s.filesByOID[oid].info, s.drsObjByOID[oid])
 		if err != nil {
 			return err
 		}
@@ -184,8 +188,7 @@ func (s *batchSyncSession) syncObjects(oids []string, scopedPresence map[string]
 }
 
 func (s *batchSyncSession) normalizeFiles(files map[string]lfs.LfsFileInfo) {
-	s.filesByOID = make(map[string]lfs.LfsFileInfo, len(files))
-	s.worktreePathsByOID = make(map[string][]string, len(files))
+	s.filesByOID = make(map[string]pushFile, len(files))
 	paths := make([]string, 0, len(files))
 	for path := range files {
 		paths = append(paths, path)
@@ -208,15 +211,16 @@ func (s *batchSyncSession) normalizeFiles(files map[string]lfs.LfsFileInfo) {
 		if f.Name == "" {
 			f.Name = path
 		}
-		if _, exists := s.filesByOID[oid]; !exists {
+		entry, exists := s.filesByOID[oid]
+		if !exists {
 			f.Oid = oid
-			s.filesByOID[oid] = f
+			entry.info = f
 			s.oids = append(s.oids, oid)
 		}
-		candidatePath := f.Name
-		if candidatePath != "" && !slices.Contains(s.worktreePathsByOID[oid], candidatePath) {
-			s.worktreePathsByOID[oid] = append(s.worktreePathsByOID[oid], candidatePath)
+		if f.Name != "" && !slices.Contains(entry.paths, f.Name) {
+			entry.paths = append(entry.paths, f.Name)
 		}
+		s.filesByOID[oid] = entry
 	}
 	sort.Strings(s.oids)
 }
@@ -422,7 +426,7 @@ func (s *batchSyncSession) planMetadataRegistration() ([]pushRegistration, error
 			// resolve the object by checksum.
 			localObj, readErr := localdrsobject.ReadObject(s.rt.DRSObjectsRoot, oid)
 			localSHA256 := objectSHA256(obj)
-			if s.filesByOID[oid].Placeholder && readErr != nil && (localSHA256 == "" || strings.EqualFold(localSHA256, oid)) {
+			if s.filesByOID[oid].info.Placeholder && readErr != nil && (localSHA256 == "" || strings.EqualFold(localSHA256, oid)) {
 				s.drsObjByOID[oid] = match
 				s.uploadRequired[oid] = s.rt.Tuning.ForceUpload || pendingUpload
 				continue
@@ -431,7 +435,7 @@ func (s *batchSyncSession) planMetadataRegistration() ([]pushRegistration, error
 			if readErr == nil && localObj != nil {
 				localURL = firstAccessURL(localObj)
 			}
-			placeholderRegistered := !s.filesByOID[oid].Placeholder || hasPlaceholderChecksum(match, oid)
+			placeholderRegistered := !s.filesByOID[oid].info.Placeholder || hasPlaceholderChecksum(match, oid)
 			remoteSHA256 := objectSHA256(match)
 			if localSHA256 != "" && remoteSHA256 != "" && !strings.EqualFold(localSHA256, remoteSHA256) {
 				return nil, fmt.Errorf("local sha256 %s conflicts with remote sha256 %s for placeholder oid %s", localSHA256, remoteSHA256, oid)
@@ -536,7 +540,7 @@ func (s *batchSyncSession) registerMetadata(registrations []pushRegistration) er
 
 func (s *batchSyncSession) metadataRecordForOID(oid string, obj *drsapi.DrsObject) internalapi.InternalRecord {
 	record := localdrsobject.ConvertToInternalRecord(obj, s.rt.Scope.Organization, s.rt.Scope.Project)
-	if s.filesByOID[oid].Placeholder {
+	if s.filesByOID[oid].info.Placeholder {
 		hashes := internalapi.HashInfo{"git-drs-placeholder": localdrsobject.PlaceholderChecksumValue(oid)}
 		if record.Hashes != nil {
 			for checksumType, checksum := range *record.Hashes {
@@ -583,7 +587,7 @@ func (s *batchSyncSession) findReusableRecord(records []drsapi.DrsObject) *drsap
 }
 
 func (s *batchSyncSession) buildReusableScopedObject(oid string, existing *drsapi.DrsObject) (*drsapi.DrsObject, error) {
-	file := s.filesByOID[oid]
+	file := s.filesByOID[oid].info
 	obj, err := scopedDRSObjectForPush(s.rt, oid, file.Name, file.Size, existing)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build scoped reusable object for oid %s: %w", oid, err)
@@ -595,7 +599,7 @@ func (s *batchSyncSession) buildReusableScopedObject(oid string, existing *drsap
 }
 
 func (s *batchSyncSession) getOrCreateDRSObjectCandidate(oid string) (*drsapi.DrsObject, error) {
-	file := s.filesByOID[oid]
+	file := s.filesByOID[oid].info
 	if localObj, err := localdrsobject.ReadObject(s.rt.DRSObjectsRoot, oid); err == nil && localObj != nil {
 		obj, err := scopedDRSObjectForPush(s.rt, oid, file.Name, file.Size, localObj)
 		if err != nil {
@@ -742,12 +746,9 @@ func (s *batchSyncSession) identifyUploadCandidates() ([]uploadCandidate, error)
 			continue
 		}
 
-		file := s.filesByOID[oid]
-		worktreePaths := s.worktreePathsByOID[oid]
-		if len(worktreePaths) == 0 {
-			worktreePaths = []string{file.Name}
-		}
-		srcPath, canUpload, err := resolveUploadSourcePathsAt(s.ctx, s.rt.ObjectsRoot, oid, worktreePaths, file.IsPointer)
+		entry := s.filesByOID[oid]
+		file := entry.info
+		srcPath, canUpload, err := resolveUploadSourcePathsAt(s.ctx, s.rt.ObjectsRoot, oid, entry.paths, file.IsPointer)
 		if ctxErr := s.ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}

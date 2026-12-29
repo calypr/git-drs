@@ -332,12 +332,12 @@ func TestPlanAccessURLFallsBackAfterGlobusAccessResolution(t *testing.T) {
 	t.Setenv(globusDestCollectionEnv, "")
 	drsCtx := &remoteruntime.GitContext{Client: raw, AccessMethodPolicy: "prefer:globus"}
 
-	got, err := planAccessURL(t.Context(), drsCtx, drsapi.DrsObject{Id: "object-1", AccessMethods: &methods})
-	if err != nil || got.Url != httpsURL.Url {
+	got, err := planResolvedAccess(t.Context(), drsCtx, drsapi.DrsObject{Id: "object-1", AccessMethods: &methods})
+	if err != nil || got.AccessURL.Url != httpsURL.Url {
 		t.Fatalf("planned URL = %+v, %v; want HTTPS fallback", got, err)
 	}
 	drsCtx.AccessMethodPolicy = "require:globus"
-	if _, err := planAccessURL(t.Context(), drsCtx, drsapi.DrsObject{Id: "object-1", AccessMethods: &methods}); err == nil || !strings.Contains(err.Error(), "destination_collection_unmapped") {
+	if _, err := planResolvedAccess(t.Context(), drsCtx, drsapi.DrsObject{Id: "object-1", AccessMethods: &methods}); err == nil || !strings.Contains(err.Error(), "destination_collection_unmapped") {
 		t.Fatalf("required Globus error = %v", err)
 	}
 }
@@ -360,8 +360,8 @@ func TestPlanAccessURLRejectsHostlessHTTP(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := planAccessURL(t.Context(), &remoteruntime.GitContext{Client: raw}, drsapi.DrsObject{Id: "object-1", AccessMethods: &methods})
-		if err != nil || got.Url != "https://signed.example/object" || requestPath != "/ga4gh/drs/v1/objects/object-1/access/signed" {
+		got, err := planResolvedAccess(t.Context(), &remoteruntime.GitContext{Client: raw}, drsapi.DrsObject{Id: "object-1", AccessMethods: &methods})
+		if err != nil || got.AccessURL.Url != "https://signed.example/object" || requestPath != "/ga4gh/drs/v1/objects/object-1/access/signed" {
 			t.Fatalf("planned URL = %+v, path = %q, error = %v", got, requestPath, err)
 		}
 	})
@@ -371,8 +371,8 @@ func TestPlanAccessURLRejectsHostlessHTTP(t *testing.T) {
 			{Type: drsapi.AccessMethodTypeHttps, AccessUrl: &drsapi.AccessURL{Url: "https:///object"}},
 			{Type: drsapi.AccessMethodTypeHttps, AccessUrl: &drsapi.AccessURL{Url: "https://public.example/object"}},
 		}
-		got, err := planAccessURL(t.Context(), &remoteruntime.GitContext{}, drsapi.DrsObject{Id: "object-1", AccessMethods: &methods})
-		if err != nil || got.Url != "https://public.example/object" {
+		got, err := planResolvedAccess(t.Context(), &remoteruntime.GitContext{}, drsapi.DrsObject{Id: "object-1", AccessMethods: &methods})
+		if err != nil || got.AccessURL.Url != "https://public.example/object" {
 			t.Fatalf("planned URL = %+v, error = %v", got, err)
 		}
 	})
@@ -417,7 +417,7 @@ func TestBulkAccessRequestAggregatesSelectionDiagnostics(t *testing.T) {
 	t.Setenv(globusauth.TransferTokenEnv, "token")
 	t.Setenv(globusDestCollectionEnv, "")
 	drsCtx := &remoteruntime.GitContext{Client: &syclient.Client{}, AccessMethodPolicy: "require:globus"}
-	_, err := BulkAccessURLsForObjects(t.Context(), drsCtx, objects)
+	_, err := BulkResolvedAccessURLsForObjects(t.Context(), drsCtx, objects)
 	if err == nil || !strings.Contains(err.Error(), "object one") || !strings.Contains(err.Error(), "object two") {
 		t.Fatalf("error=%v", err)
 	}

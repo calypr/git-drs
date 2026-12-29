@@ -186,7 +186,7 @@ func (c *Client) downloadFile(ctx context.Context, oid, dst string) error {
 		accessURLs, bulkErr := internaltransfer.BulkResolvedAccessURLsForObjects(ctx, c.runtime, []drsapi.DrsObject{object})
 		if bulkErr == nil {
 			if access, ok := accessURLs[object.Id]; ok {
-				return internaltransfer.DownloadResolvedToPathWithAccess(ctx, c.runtime, oid, dst, &object, access, sydownload.DownloadOptions{
+				return internaltransfer.DownloadResolvedToPath(ctx, c.runtime, oid, dst, &object, access, sydownload.DownloadOptions{
 					MultipartThreshold: 5 * 1024 * 1024,
 					Concurrency:        2,
 					ChunkSize:          64 * 1024 * 1024,

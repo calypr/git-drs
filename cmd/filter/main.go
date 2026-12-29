@@ -91,10 +91,13 @@ func runFilter(cmd *cobra.Command, _ []string) error {
 		drsCtx.LFSObjectsRoot = objectsRoot
 		drsCtx.RepositoryRoot = worktreeRoot
 	}
-	// Build the filter and register handlers.
+	clean, err := internalfilter.NewCleanHandler(ctx, lfsRoot, drsObjectsRoot, logger)
+	if err != nil {
+		return err
+	}
 	f := internalfilter.NewGitFilter(os.Stdin, os.Stdout, logger).
 		OnSmudge(makeSmudgeHandlerWithRoot(drsCtx, terraResolver, objectsRoot, logger)).
-		OnClean(makeCleanHandler(lfsRoot, drsObjectsRoot, logger))
+		OnClean(clean)
 
 	return f.Run(ctx)
 }
@@ -121,30 +124,12 @@ func makeSmudgeHandlerWithRoot(drsCtx *remoteruntime.GitContext, terraResolver r
 		if drsCtx != nil && !internalfilter.ShouldSkipSmudge() {
 			downloadFn = func(callCtx context.Context, oid, cachePath string) error {
 				if terraResolver != nil {
-					return resolver.DownloadToCache(callCtx, terraResolver, normalizeDRSOID(oid), cachePath)
+					return resolver.DownloadToCache(callCtx, terraResolver, lfs.NormalizeDRSURI(oid), cachePath)
 				}
 				return internaltransfer.DownloadToCachePath(internaltransfer.WithResumableDownload(callCtx), drsCtx, oid, cachePath)
 			}
 		}
 		return internalfilter.SmudgeContentWithObjectsRoot(ctx, objectsRoot, req.Pathname, ptr, dst, logger, downloadFn)
-	}
-}
-
-func normalizeDRSOID(oid string) string {
-	if len(oid) >= 2 && oid[:2] == "//" {
-		return "drs:" + oid
-	}
-	return oid
-}
-
-// --------------------------------------------------------------------------
-// Clean handler — stage: real file content → LFS pointer
-// --------------------------------------------------------------------------
-
-func makeCleanHandler(lfsRoot, drsObjectsRoot string, logger *slog.Logger) internalfilter.CleanFunc {
-	return func(ctx context.Context, req internalfilter.FilterRequest, content io.Reader, dst io.Writer) error {
-		logger.Debug("clean", "pathname", req.Pathname)
-		return internalfilter.CleanContentWithRoots(ctx, lfsRoot, drsObjectsRoot, req.Pathname, content, dst, logger)
 	}
 }
 

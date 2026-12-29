@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -63,6 +65,51 @@ func CleanContentWithRoots(ctx context.Context, lfsRoot, drsObjectsRoot, pathnam
 			return cleanIndexedPointerForRefresh(ctx, lfsRoot, pathname, content, dst, receipts)
 		}
 	}
+	return cleanContent(ctx, lfsRoot, drsObjectsRoot, pathname, content, dst, logger)
+}
+
+// NewCleanHandler snapshots the selected index pointers once for a Git filter
+// process. Git holds the index lock during add, and the clean handler still
+// checks the worktree bytes or receipt for every request.
+func NewCleanHandler(ctx context.Context, lfsRoot, drsObjectsRoot string, logger *slog.Logger) (CleanFunc, error) {
+	var paths map[string]struct{}
+	var receipts map[string]IndexRefreshReceipt
+	var pointers map[string]lfs.IndexPointer
+	if os.Getenv(IndexRefreshEnv) == "1" {
+		var err error
+		paths, receipts, err = readIndexRefreshManifest()
+		if err != nil {
+			return nil, fmt.Errorf("clean: load index refresh manifest: %w", err)
+		}
+		root, err := gitrepo.GitTopLevel()
+		if err != nil {
+			return nil, fmt.Errorf("clean: resolve index refresh worktree: %w", err)
+		}
+		pointers, err = lfs.ReadIndexPointers(ctx, root, slices.Collect(maps.Keys(paths)))
+		if err != nil {
+			return nil, fmt.Errorf("clean: load indexed pointers: %w", err)
+		}
+	}
+	return func(ctx context.Context, req FilterRequest, content io.Reader, dst io.Writer) error {
+		path := req.Pathname
+		if paths != nil {
+			refreshPath, err := normalizeIndexRefreshPath(path)
+			if err != nil {
+				return err
+			}
+			if _, selected := paths[refreshPath]; selected {
+				indexed, ok := pointers[refreshPath]
+				if !ok {
+					return fmt.Errorf("refresh index: %s is not an indexed DRS pointer", refreshPath)
+				}
+				return cleanRefreshPointer(lfsRoot, refreshPath, content, dst, []byte(indexed.Content), receipts, hashIndexedRefreshContent)
+			}
+		}
+		return cleanContent(ctx, lfsRoot, drsObjectsRoot, path, content, dst, logger)
+	}, nil
+}
+
+func cleanContent(ctx context.Context, lfsRoot, drsObjectsRoot, pathname string, content io.Reader, dst io.Writer, logger *slog.Logger) (retErr error) {
 	objDir := filepath.Join(lfsRoot, "objects")
 	if err := os.MkdirAll(objDir, 0o755); err != nil {
 		return fmt.Errorf("clean: mkdir LFS objects: %w", err)
@@ -166,6 +213,10 @@ func cleanIndexedPointerForRefreshWithHasher(ctx context.Context, lfsRoot, pathn
 	if err != nil {
 		return fmt.Errorf("refresh index: read indexed pointer for %s: %w", pathname, err)
 	}
+	return cleanRefreshPointer(lfsRoot, pathname, content, dst, pointer, receipts, hashContent)
+}
+
+func cleanRefreshPointer(lfsRoot, pathname string, content io.Reader, dst io.Writer, pointer []byte, receipts map[string]IndexRefreshReceipt, hashContent func(io.Reader) (int64, string, error)) error {
 	pointerOID, pointerSize, ok := lfs.ParseLFSPointer(pointer)
 	if !ok {
 		return fmt.Errorf("refresh index: %s is not an indexed DRS pointer", pathname)

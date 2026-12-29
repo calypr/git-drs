@@ -27,14 +27,6 @@ import (
 	sydownload "github.com/calypr/syfon/client/transfer/download"
 )
 
-func AccessURLForHashScope(ctx context.Context, drsCtx *remoteruntime.GitContext, checksum string) (*drsapi.AccessURL, *drsapi.DrsObject, error) {
-	resolved, object, err := ResolvedAccessURLForHashScope(ctx, drsCtx, checksum)
-	if err != nil {
-		return nil, nil, err
-	}
-	return &resolved.AccessURL, object, nil
-}
-
 func ResolvedAccessURLForHashScope(ctx context.Context, drsCtx *remoteruntime.GitContext, checksum string) (ResolvedAccess, *drsapi.DrsObject, error) {
 	records, err := lookup.ObjectsByHashForScope(ctx, drsCtx, checksum)
 	if err != nil {
@@ -52,14 +44,6 @@ func ResolvedAccessURLForHashScope(ctx context.Context, drsCtx *remoteruntime.Gi
 		return ResolvedAccess{}, nil, err
 	}
 	return access, &match, nil
-}
-
-func AccessURLForDRSURI(ctx context.Context, drsCtx *remoteruntime.GitContext, drsURI string) (*drsapi.AccessURL, *drsapi.DrsObject, error) {
-	access, obj, err := ResolvedAccessURLForDRSURI(ctx, drsCtx, drsURI)
-	if err != nil {
-		return nil, nil, err
-	}
-	return &access.AccessURL, obj, nil
 }
 
 func ResolvedAccessURLForDRSURI(ctx context.Context, drsCtx *remoteruntime.GitContext, drsURI string) (ResolvedAccess, *drsapi.DrsObject, error) {
@@ -101,7 +85,7 @@ func DownloadDRSURIToCachePath(ctx context.Context, drsCtx *remoteruntime.GitCon
 	if err != nil {
 		return err
 	}
-	return DownloadResolvedToCachePathWithAccess(ctx, drsCtx, drsURI, cachePath, obj, access)
+	return DownloadResolvedToCachePath(ctx, drsCtx, drsURI, cachePath, obj, access)
 }
 
 func DownloadToCachePath(ctx context.Context, drsCtx *remoteruntime.GitContext, oid, cachePath string) error {
@@ -117,7 +101,7 @@ func DownloadToCachePath(ctx context.Context, drsCtx *remoteruntime.GitContext, 
 	if err != nil {
 		return err
 	}
-	return DownloadResolvedToCachePathWithAccess(ctx, drsCtx, oid, cachePath, match, access)
+	return DownloadResolvedToCachePath(ctx, drsCtx, oid, cachePath, match, access)
 }
 
 // DownloadToPath resolves a DRS object by checksum and writes its payload to
@@ -129,19 +113,14 @@ func DownloadToPath(ctx context.Context, drsCtx *remoteruntime.GitContext, oid, 
 	if err != nil {
 		return err
 	}
-	return DownloadResolvedToPathWithAccess(ctx, drsCtx, oid, dstPath, match, access, sydownload.DownloadOptions{
+	return DownloadResolvedToPath(ctx, drsCtx, oid, dstPath, match, access, sydownload.DownloadOptions{
 		MultipartThreshold: 5 * 1024 * 1024,
 		Concurrency:        2,
 		ChunkSize:          64 * 1024 * 1024,
 	})
 }
 
-func DownloadResolvedToCachePath(ctx context.Context, drsCtx *remoteruntime.GitContext, oid, cachePath string, obj *drsapi.DrsObject, accessURL *drsapi.AccessURL) error {
-	access := compatibilityResolvedAccess(obj, accessURL)
-	return DownloadResolvedToCachePathWithAccess(ctx, drsCtx, oid, cachePath, obj, access)
-}
-
-func DownloadResolvedToCachePathWithAccess(ctx context.Context, drsCtx *remoteruntime.GitContext, oid, cachePath string, obj *drsapi.DrsObject, access ResolvedAccess, cacheRoots ...string) error {
+func DownloadResolvedToCachePath(ctx context.Context, drsCtx *remoteruntime.GitContext, oid, cachePath string, obj *drsapi.DrsObject, access ResolvedAccess, cacheRoots ...string) error {
 	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
 		return fmt.Errorf("mkdir for cache path: %w", err)
 	}
@@ -152,52 +131,14 @@ func DownloadResolvedToCachePathWithAccess(ctx context.Context, drsCtx *remoteru
 	if isGlobusURL(access.AccessURL.Url) {
 		return downloadGlobusResolved(ctx, drsCtx, access.AccessURL.Url, cachePath, oid, obj, cacheRoots...)
 	}
-	return DownloadResolvedToPathWithAccess(ctx, drsCtx, oid, cachePath, obj, access, sydownload.DownloadOptions{
+	return DownloadResolvedToPath(ctx, drsCtx, oid, cachePath, obj, access, sydownload.DownloadOptions{
 		MultipartThreshold: 5 * 1024 * 1024,
 		Concurrency:        2,
 		ChunkSize:          64 * 1024 * 1024,
 	})
 }
 
-func DownloadResolvedToPath(ctx context.Context, drsCtx *remoteruntime.GitContext, oid, dstPath string, obj *drsapi.DrsObject, accessURL *drsapi.AccessURL, opts sydownload.DownloadOptions) error {
-	access := compatibilityResolvedAccess(obj, accessURL)
-	return DownloadResolvedToPathWithAccess(ctx, drsCtx, oid, dstPath, obj, access, opts)
-}
-
-// compatibilityResolvedAccess preserves refresh support for callers of the
-// legacy URL-only helpers when the access method is unambiguous. Production
-// planning paths carry ResolvedAccess directly and never infer this identity.
-func compatibilityResolvedAccess(obj *drsapi.DrsObject, accessURL *drsapi.AccessURL) ResolvedAccess {
-	var resolved ResolvedAccess
-	if accessURL == nil {
-		return resolved
-	}
-	resolved.AccessURL = cloneAccessURL(*accessURL, strings.TrimSpace(accessURL.Url))
-	if obj == nil || obj.AccessMethods == nil {
-		return resolved
-	}
-
-	var onlyAccessID string
-	for _, method := range *obj.AccessMethods {
-		if method.AccessId == nil || strings.TrimSpace(*method.AccessId) == "" {
-			continue
-		}
-		accessID := strings.TrimSpace(*method.AccessId)
-		if method.AccessUrl != nil && strings.TrimSpace(method.AccessUrl.Url) == resolved.AccessURL.Url {
-			resolved.AccessID = accessID
-			return resolved
-		}
-		if onlyAccessID == "" {
-			onlyAccessID = accessID
-		} else if onlyAccessID != accessID {
-			return resolved
-		}
-	}
-	resolved.AccessID = onlyAccessID
-	return resolved
-}
-
-func DownloadResolvedToPathWithAccess(ctx context.Context, drsCtx *remoteruntime.GitContext, oid, dstPath string, obj *drsapi.DrsObject, access ResolvedAccess, opts sydownload.DownloadOptions, cacheRoots ...string) error {
+func DownloadResolvedToPath(ctx context.Context, drsCtx *remoteruntime.GitContext, oid, dstPath string, obj *drsapi.DrsObject, access ResolvedAccess, opts sydownload.DownloadOptions, cacheRoots ...string) error {
 	if isResumableDownload(ctx) {
 		opts.MultipartThreshold = int64(1<<63 - 1)
 		opts.Concurrency = 1

@@ -324,7 +324,7 @@ func TestTrackedLfsInventoryBatchesHydratedIndexMissesAndPreservesPaths(t *testi
 	}
 }
 
-func TestReadIndexPointerInfosIgnoresUnmergedStages(t *testing.T) {
+func TestReadIndexPointersIgnoresUnmergedStages(t *testing.T) {
 	repo := t.TempDir()
 	gitTestCommand(t, repo, "init", "-q")
 	content := []byte("version https://git-lfs.github.com/spec/v1\noid sha256:" + strings.Repeat("a", 64) + "\nsize 7\n")
@@ -346,7 +346,7 @@ func TestReadIndexPointerInfosIgnoresUnmergedStages(t *testing.T) {
 		t.Fatalf("git update-index --index-info: %v\n%s", err, output)
 	}
 
-	files, err := ReadIndexPointerInfos(context.Background(), repo, []string{"conflict.bin"})
+	files, err := ReadIndexPointers(context.Background(), repo, []string{"conflict.bin"})
 	if err != nil {
 		t.Fatal(err)
 	}

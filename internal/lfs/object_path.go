@@ -34,7 +34,7 @@ func cacheKeyForOID(oid string) (string, error) {
 	}
 
 	if IsDRSURI(oid) {
-		sum := sha256.Sum256([]byte("git-drs-anvil-ref:v1\n" + normalizeDRSURI(oid)))
+		sum := sha256.Sum256([]byte("git-drs-anvil-ref:v1\n" + NormalizeDRSURI(oid)))
 		return hex.EncodeToString(sum[:]), nil
 	}
 
@@ -48,7 +48,8 @@ func IsDRSURI(uri string) bool {
 	return strings.HasPrefix(strings.ToLower(uri), "drs://") || strings.HasPrefix(uri, "//")
 }
 
-func normalizeDRSURI(uri string) string {
+// NormalizeDRSURI expands the URI form stored in Git pointers.
+func NormalizeDRSURI(uri string) string {
 	uri = strings.TrimSpace(uri)
 	if strings.HasPrefix(uri, "//") {
 		return "drs:" + uri

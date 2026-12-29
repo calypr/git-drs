@@ -232,19 +232,6 @@ func uploadKeyFromObject(obj *drsapi.DrsObject, bucket string, storagePrefix str
 	return ""
 }
 
-func resolveUploadSourcePath(oid string, worktreePath string, isPointer bool) (string, bool, error) {
-	ctx := context.Background()
-	objectsRoot, err := lfs.ResolveObjectsRoot(ctx)
-	if err != nil {
-		return "", false, fmt.Errorf("resolve LFS objects root: %w", err)
-	}
-	return resolveUploadSourcePathAt(ctx, objectsRoot, oid, worktreePath, isPointer)
-}
-
-func resolveUploadSourcePathAt(ctx context.Context, objectsRoot string, oid string, worktreePath string, isPointer bool) (string, bool, error) {
-	return resolveUploadSourcePathsAt(ctx, objectsRoot, oid, []string{worktreePath}, isPointer)
-}
-
 func resolveUploadSourcePathsAt(ctx context.Context, objectsRoot string, oid string, worktreePaths []string, isPointer bool) (string, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return "", false, err

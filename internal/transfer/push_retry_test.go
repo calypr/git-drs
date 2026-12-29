@@ -196,7 +196,7 @@ func TestMetadataRegistrationResumesAfterSuccessfulUpload(t *testing.T) {
 				DRSObjectsRoot: filepath.Join(root, "drs", "objects"),
 			},
 			oids:           []string{oid},
-			filesByOID:     map[string]lfs.LfsFileInfo{oid: {Oid: oid, Name: "data/payload.bin", Size: int64(len(payload)), IsPointer: true}},
+			filesByOID:     map[string]pushFile{oid: {info: lfs.LfsFileInfo{Oid: oid, Name: "data/payload.bin", Size: int64(len(payload)), IsPointer: true}, paths: []string{"data/payload.bin"}}},
 			drsObjByOID:    make(map[string]*drsapi.DrsObject),
 			existingByHash: make(map[string][]drsapi.DrsObject),
 			presentInScope: make(map[string]bool),
@@ -348,7 +348,7 @@ func TestUploadFileForObjectRejectsCorruptCachedPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	source, canUpload, err := resolveUploadSourcePathAt(t.Context(), objectsRoot, oid, "data.bin", true)
+	source, canUpload, err := resolveUploadSourcePathsAt(t.Context(), objectsRoot, oid, []string{"data.bin"}, true)
 	if err != nil || !canUpload || source != cachePath {
 		t.Fatalf("push source = %q, canUpload=%v, err=%v; want corrupt cache path selected for validation", source, canUpload, err)
 	}

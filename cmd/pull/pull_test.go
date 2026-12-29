@@ -1228,7 +1228,7 @@ func TestFreshDownloadIsVerifiedDuringAtomicCheckout(t *testing.T) {
 			}
 			progress := internaltransfer.NewPullProgressRenderer(io.Discard)
 			progress.OnPlan(toPullFiles([]pointerFile{file}))
-			unverified := map[string]bool{file.Oid: true}
+			unverified := map[string]pullDownloadResult{file.Oid: {verifyOnCheckout: true}}
 			_, err = checkoutDownloadedFiles(t.Context(), []pointerFile{file}, progress, false, cacheRoot, unverified)
 			got, readErr := os.ReadFile(file.Name)
 			if readErr != nil {
@@ -1236,11 +1236,11 @@ func TestFreshDownloadIsVerifiedDuringAtomicCheckout(t *testing.T) {
 			}
 			_, markerErr := os.Stat(cacheVerificationPath(cachePath))
 			if tc.valid {
-				if err != nil || !bytes.Equal(got, payload) || unverified[file.Oid] || markerErr != nil {
-					t.Fatalf("valid checkout: err=%v content=%q pending=%v marker=%v", err, got, unverified[file.Oid], markerErr)
+				if err != nil || !bytes.Equal(got, payload) || unverified[file.Oid].verifyOnCheckout || markerErr != nil {
+					t.Fatalf("valid checkout: err=%v content=%q pending=%v marker=%v", err, got, unverified[file.Oid].verifyOnCheckout, markerErr)
 				}
-			} else if err == nil || !bytes.Equal(got, pointer) || !unverified[file.Oid] || !os.IsNotExist(markerErr) {
-				t.Fatalf("corrupt checkout: err=%v content=%q pending=%v marker=%v", err, got, unverified[file.Oid], markerErr)
+			} else if err == nil || !bytes.Equal(got, pointer) || !unverified[file.Oid].verifyOnCheckout || !os.IsNotExist(markerErr) {
+				t.Fatalf("corrupt checkout: err=%v content=%q pending=%v marker=%v", err, got, unverified[file.Oid].verifyOnCheckout, markerErr)
 			}
 		})
 	}
@@ -1560,8 +1560,17 @@ func TestRefreshGitIndexForHydratedFilesClearsDirtyStatus(t *testing.T) {
 	}
 	t.Setenv(internalfilter.IndexRefreshEnv, "stale")
 	t.Setenv(internalfilter.IndexRefreshReceiptsEnv, filepath.Join(t.TempDir(), "stale-manifest.json"))
-	if err := refreshGitIndexForHydratedFiles(files, receipts); err != nil {
+	tracePath := filepath.Join(t.TempDir(), "index-refresh.trace")
+	t.Setenv("GIT_TRACE", tracePath)
+	if err := refreshGitIndexForHydratedFiles(t.Context(), repo, files, receipts); err != nil {
 		t.Fatalf("refreshGitIndexForHydratedFiles: %v", err)
+	}
+	trace, err := os.ReadFile(tracePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(trace), "built-in: git show :") || !strings.Contains(string(trace), "built-in: git cat-file --batch") {
+		t.Fatalf("index refresh did not batch indexed pointer reads:\n%s", trace)
 	}
 	entries, err := os.ReadDir(tmpDir)
 	if err != nil {
@@ -1650,7 +1659,7 @@ func TestRefreshGitIndexPreservesLeadingSpacePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chdir(oldWD) })
-	if err := refreshGitIndexForHydratedFiles([]pointerFile{{Name: path}}, nil); err != nil {
+	if err := refreshGitIndexForHydratedFiles(t.Context(), repo, []pointerFile{{Name: path}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	staged := runGitOutputTest(t, repo, "diff", "--cached", "--name-only", "-z")
@@ -1686,7 +1695,7 @@ func TestGitIndexHelpersUseLiteralPathsFromSubdirectory(t *testing.T) {
 	if !alreadyHydratedInGit(context.Background(), files, repo) {
 		t.Fatal("exact selected path should be clean when called from data/")
 	}
-	if err := refreshGitIndexForHydratedFiles(files, nil); err != nil {
+	if err := refreshGitIndexForHydratedFiles(t.Context(), repo, files, nil); err != nil {
 		t.Fatal(err)
 	}
 	status := runGitOutputTest(t, repo, "status", "--short")
@@ -1712,7 +1721,7 @@ func TestGitIndexHelpersBatchLargePathSets(t *testing.T) {
 		}
 		files = append(files, pointerFile{Name: name, Oid: "test-oid", Size: 1})
 	}
-	if err := refreshGitIndexForHydratedFiles(files, nil); err != nil {
+	if err := refreshGitIndexForHydratedFiles(t.Context(), repo, files, nil); err != nil {
 		t.Fatalf("refresh large path set: %v", err)
 	}
 	if !alreadyHydratedInGit(context.Background(), files, repo) {

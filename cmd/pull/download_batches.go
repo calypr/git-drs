@@ -7,9 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/calypr/git-drs/internal/config"
 	"github.com/calypr/git-drs/internal/lfs"
-	"github.com/calypr/git-drs/internal/lookup"
 	"github.com/calypr/git-drs/internal/remoteruntime"
 	"github.com/calypr/git-drs/internal/resolver"
 	"github.com/calypr/git-drs/internal/transfer"
@@ -23,12 +21,24 @@ type pendingPullDownload struct {
 }
 
 type pullDownloadSession struct {
-	remote              config.Remote
-	drs                 *remoteruntime.GitContext
-	anvil               resolver.Resolver
-	progress            *transfer.PullProgressRenderer
-	placeholderRecords  map[string]drsapi.DrsObject
-	unverifiedDownloads map[string]bool
+	drs      *remoteruntime.GitContext
+	anvil    resolver.Resolver
+	progress *transfer.PullProgressRenderer
+	results  map[string]pullDownloadResult
+}
+
+type pullDownloadResult struct {
+	record           *drsapi.DrsObject
+	verifyOnCheckout bool
+}
+
+func (s *pullDownloadSession) needsCheckoutVerification() bool {
+	for _, result := range s.results {
+		if result.verifyOnCheckout {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pendingPullDownload, single bool) error {
@@ -65,148 +75,47 @@ func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pending
 		return nil
 	}
 
-	objects, access, err := s.resolveBatch(ctx, active, single)
+	requests := make([]transfer.DownloadRequest, len(active))
+	for i, download := range active {
+		f := download.file
+		requests[i] = transfer.DownloadRequest{OID: f.Oid, CachePath: download.cachePath, Placeholder: f.Placeholder}
+	}
+	results, err := transfer.DownloadBatch(ctx, s.drs, s.anvil, requests, single, s.progress.OnStage, func(i int, external bool) (context.Context, error) {
+		download := active[i]
+		f := download.file
+		if external {
+			s.progress.OnExternalTransferStart(toPullFile(f))
+			return ctx, nil
+		}
+		if download.initial.exists && !transfer.IncompleteDownloadCheckpoint(download.cachePath, f.Size) {
+			if err := os.Remove(download.cachePath); err != nil && !os.IsNotExist(err) {
+				return nil, fmt.Errorf("remove incomplete cached object %s: %w", download.cachePath, err)
+			}
+		}
+		s.progress.OnDownloadStart(toPullFile(f))
+		return progressContextForPointer(ctx, s.progress, f), nil
+	})
 	if err != nil {
 		return err
 	}
-	s.progress.OnStage("Waiting for download")
-	var globusDownloads []transfer.GlobusDownload
-	globusOIDs := make(map[string]bool)
-	for _, download := range active {
+	for i, result := range results {
+		download := active[i]
 		f := download.file
-		obj := objects[f.Oid]
-		url := access[obj.Id].AccessURL.Url
-		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(url)), "globus://") {
+		if f.Placeholder && result.Object != nil {
+			s.results[f.Oid] = pullDownloadResult{record: result.Object}
+		}
+		if result.Globus {
 			continue
 		}
-		globusDownloads = append(globusDownloads, transfer.GlobusDownload{
-			OID: f.Oid, CachePath: download.cachePath, Object: &obj, AccessURL: url, Placeholder: f.Placeholder,
-			ObjectsRoot: s.drs.LFSObjectsRoot, RepositoryRoot: s.drs.RepositoryRoot,
-		})
-		globusOIDs[f.Oid] = true
-		s.progress.OnExternalTransferStart(toPullFile(f))
-	}
-	if err := transfer.DownloadGlobusBatch(ctx, s.drs, globusDownloads); err != nil {
-		return fmt.Errorf("Globus batch download failed: %w", err)
-	}
-	for _, download := range active {
-		f := download.file
-		obj, found := objects[f.Oid]
-		if f.Placeholder && found {
-			s.placeholderRecords[f.Oid] = obj
-		}
-		if !globusOIDs[f.Oid] {
-			if err := s.downloadObject(ctx, download, objects, access); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func (s *pullDownloadSession) resolveBatch(ctx context.Context, batch []pendingPullDownload, single bool) (map[string]drsapi.DrsObject, map[string]transfer.ResolvedAccess, error) {
-	objects := make(map[string]drsapi.DrsObject, len(batch))
-	if single && s.anvil == nil {
-		oid := batch[0].file.Oid
-		s.progress.OnStage("Resolving DRS record and download access")
-		var access transfer.ResolvedAccess
-		var obj *drsapi.DrsObject
-		var err error
-		if lfs.IsDRSURI(oid) {
-			access, obj, err = transfer.ResolvedAccessURLForDRSURI(ctx, s.drs, normalizeDRSPointerOID(oid))
-		} else {
-			access, obj, err = transfer.ResolvedAccessURLForHashScope(ctx, s.drs, oid)
-		}
-		if err != nil {
-			return nil, nil, fmt.Errorf("resolve DRS record and download access for %s: %w", oid, err)
-		}
-		objects[oid] = *obj
-		return objects, map[string]transfer.ResolvedAccess{obj.Id: access}, nil
-	}
-
-	checksums := make([]string, 0, len(batch))
-	for _, download := range batch {
-		oid := download.file.Oid
-		if !lfs.IsDRSURI(oid) {
-			checksums = append(checksums, oid)
+		if result.Object != nil && !f.Placeholder && !lfs.IsDRSURI(f.Oid) && expectedPointerSHA256(f) != "" {
+			s.results[f.Oid] = pullDownloadResult{verifyOnCheckout: true}
 			continue
 		}
-		if s.anvil == nil {
-			obj, err := transfer.GetObjectForDRSURI(ctx, s.drs, normalizeDRSPointerOID(oid))
-			if err != nil {
-				return nil, nil, fmt.Errorf("look up DRS record %s: %w", oid, err)
-			}
-			objects[oid] = obj
+		if err := verifyPointerAtPathWithProgress(download.cachePath, f, func(n int64) { s.progress.OnVerificationProgress(f.Name, n) }); err != nil {
+			_ = os.Remove(download.cachePath)
+			return fmt.Errorf("downloaded invalid cached object for oid %s: %w", f.Oid, err)
 		}
+		rememberVerifiedPath(download.cachePath, f)
 	}
-	if len(checksums) > 0 {
-		if s.anvil != nil {
-			return nil, nil, fmt.Errorf("remote %q can only hydrate DRS URI pointers; selected file has a SHA-256 pointer", s.remote)
-		}
-		s.progress.OnStage("Looking up DRS records")
-		records, err := lookup.ObjectsByHashesForScope(ctx, s.drs, checksums)
-		if err != nil {
-			return nil, nil, fmt.Errorf("look up DRS records by checksum: %w", err)
-		}
-		for _, oid := range checksums {
-			if len(records[oid]) == 0 {
-				return nil, nil, fmt.Errorf("no matching DRS record found for oid %s in the configured scope", oid)
-			}
-			objects[oid] = records[oid][0]
-		}
-	}
-	if len(objects) == 0 {
-		return objects, nil, nil
-	}
-	s.progress.OnStage("Requesting download access")
-	toSign := make([]drsapi.DrsObject, 0, len(objects))
-	for _, download := range batch {
-		if obj, found := objects[download.file.Oid]; found {
-			toSign = append(toSign, obj)
-		}
-	}
-	access, err := transfer.BulkResolvedAccessURLsForObjects(ctx, s.drs, toSign)
-	if err != nil {
-		return nil, nil, fmt.Errorf("resolve download access: %w", err)
-	}
-	return objects, access, nil
-}
-
-func (s *pullDownloadSession) downloadObject(ctx context.Context, download pendingPullDownload, objects map[string]drsapi.DrsObject, accesses map[string]transfer.ResolvedAccess) error {
-	f, dstPath := download.file, download.cachePath
-	if download.initial.exists && !transfer.IncompleteDownloadCheckpoint(dstPath, f.Size) {
-		if err := os.Remove(dstPath); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("failed to remove incomplete cached object %s: %w", dstPath, err)
-		}
-	}
-	s.progress.OnDownloadStart(toPullFile(f))
-	downloadCtx := progressContextForPointer(ctx, s.progress, f)
-	if obj, ok := objects[f.Oid]; ok {
-		access, ok := accesses[obj.Id]
-		if !ok {
-			return fmt.Errorf("download access was not resolved for DRS record %s", obj.Id)
-		}
-		if err := transfer.DownloadResolvedToCachePathWithAccess(downloadCtx, s.drs, f.Oid, dstPath, &obj, access); err != nil {
-			debugCtx := buildPullDownloadDebugContext(ctx, s.drs, f.Oid)
-			return fmt.Errorf("failed to download oid %s to %s: %w\npull-debug: %s", f.Oid, dstPath, err, debugCtx)
-		}
-		if !f.Placeholder && !lfs.IsDRSURI(f.Oid) && expectedPointerSHA256(f) != "" {
-			s.unverifiedDownloads[f.Oid] = true
-			return nil
-		}
-	} else {
-		if s.anvil == nil || !lfs.IsDRSURI(f.Oid) {
-			return fmt.Errorf("DRS record was not resolved for oid %s", f.Oid)
-		}
-		if err := resolver.DownloadToCache(downloadCtx, s.anvil, normalizeDRSPointerOID(f.Oid), dstPath); err != nil {
-			debugCtx := buildPullDownloadDebugContext(ctx, s.drs, f.Oid)
-			return fmt.Errorf("failed to download DRS URI %s to %s: %w\npull-debug: %s", f.Oid, dstPath, err, debugCtx)
-		}
-	}
-	if err := verifyPointerAtPathWithProgress(dstPath, f, func(n int64) { s.progress.OnVerificationProgress(f.Name, n) }); err != nil {
-		_ = os.Remove(dstPath)
-		return fmt.Errorf("downloaded invalid cached object for oid %s: %w", f.Oid, err)
-	}
-	rememberVerifiedPath(dstPath, f)
 	return nil
 }

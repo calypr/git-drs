@@ -575,3 +575,102 @@ func TestForceUploadRejectsMissingScopedRecord(t *testing.T) {
 		t.Fatalf("force upload error = %v, want missing scoped record error", err)
 	}
 }
+
+func TestSyncObjectsResumesRetargetedUploadFromTargetReceipt(t *testing.T) {
+	const (
+		oid     = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		payload = "retarget payload"
+	)
+	root := t.TempDir()
+	objectsRoot := filepath.Join(root, "drs", "objects")
+	controlled := []string{"/organization/org/project/project"}
+	hashes := internalapi.HashInfo{"sha256": oid}
+	oldMethods := []drsapi.AccessMethod{{Type: drsapi.AccessMethodTypeS3, AccessUrl: &drsapi.AccessURL{Url: "s3://bucket/old-key"}}}
+	newMethods := []drsapi.AccessMethod{{Type: drsapi.AccessMethodTypeS3, AccessUrl: &drsapi.AccessURL{Url: "s3://bucket/new-key"}}}
+	localObject := &drsapi.DrsObject{
+		Id:               "did:example:retargeted",
+		Size:             int64(len(payload)),
+		Checksums:        []drsapi.Checksum{{Type: "sha256", Checksum: oid}},
+		AccessMethods:    &newMethods,
+		ControlledAccess: &controlled,
+	}
+	if err := localdrsobject.WriteObject(objectsRoot, localObject, oid); err != nil {
+		t.Fatalf("write local DRS object: %v", err)
+	}
+
+	var registeredURL string
+	client, err := syclient.New("http://example.test", syclient.WithHTTPClient(&http.Client{
+		Transport: pushRetryRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			response := httptest.NewRecorder()
+			response.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/index/bulk/sha256/missing":
+				_, _ = response.Write([]byte(`{"checked":1,"missing_sha256":[]}`))
+			case "/index/bulk/hashes":
+				remote := internalapi.InternalRecord{Did: localObject.Id, ControlledAccess: &controlled, Hashes: &hashes, AccessMethods: &oldMethods}
+				if err := json.NewEncoder(response).Encode(struct {
+					Results map[string][]internalapi.InternalRecord `json:"results"`
+				}{Results: map[string][]internalapi.InternalRecord{oid: {remote}}}); err != nil {
+					return nil, err
+				}
+			case "/index/bulk":
+				var request internalapi.BulkCreateRequest
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					return nil, err
+				}
+				if len(request.Records) != 1 || request.Records[0].AccessMethods == nil || len(*request.Records[0].AccessMethods) == 0 {
+					return nil, fmt.Errorf("unexpected retarget registration: %+v", request.Records)
+				}
+				registeredURL = (*request.Records[0].AccessMethods)[0].AccessUrl.Url
+				response.WriteHeader(http.StatusCreated)
+				if err := json.NewEncoder(response).Encode(struct {
+					Records []internalapi.InternalRecord `json:"records"`
+				}{Records: request.Records}); err != nil {
+					return nil, err
+				}
+			default:
+				return nil, fmt.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			}
+			return response.Result(), nil
+		}),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := &pushRuntime{
+		API:            &remoteruntime.GitContext{Client: client, Endpoint: "http://example.test", Organization: "org", ProjectId: "project"},
+		Logger:         drslog.NewNoOpLogger(),
+		Scope:          pushScope{Organization: "org", Project: "project", Bucket: "bucket"},
+		DRSObjectsRoot: objectsRoot,
+	}
+	file := lfs.LfsFileInfo{Oid: oid, Name: "data/file.bin", Size: int64(len(payload)), IsPointer: true}
+	if err := markPendingPushUpload(rt, oid); err != nil {
+		t.Fatalf("mark interrupted upload pending: %v", err)
+	}
+	receipt, err := uploadedPushReceiptPath(rt, oid, file, localObject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt += ".target-v2"
+	if err := writePushMarker(receipt); err != nil {
+		t.Fatalf("write target receipt: %v", err)
+	}
+
+	session := &batchSyncSession{
+		ctx:            t.Context(),
+		rt:             rt,
+		filesByOID:     map[string]pushFile{oid: {info: file, paths: []string{file.Name}}},
+		drsObjByOID:    make(map[string]*drsapi.DrsObject),
+		existingByHash: make(map[string][]drsapi.DrsObject),
+		uploadRequired: make(map[string]bool),
+	}
+	if err := session.syncObjects([]string{oid}); err != nil {
+		t.Fatalf("syncObjects: %v", err)
+	}
+	if registeredURL != "s3://bucket/new-key" {
+		t.Fatalf("registered access URL = %q, want retargeted URL", registeredURL)
+	}
+	if _, err := os.Stat(receipt); !os.IsNotExist(err) {
+		t.Fatalf("completed target receipt was not removed after registration, stat error = %v", err)
+	}
+}

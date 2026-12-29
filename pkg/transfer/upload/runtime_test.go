@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -166,5 +167,27 @@ func TestUploadFileForObjectRequiresBackend(t *testing.T) {
 	err := uploadFileForCandidate(rt, context.Background(), uploadCandidate{obj: uploadTestObject(7), src: path})
 	if err == nil || !strings.Contains(err.Error(), "upload backend is required") {
 		t.Fatalf("uploadFileForObject error = %v, want missing backend error", err)
+	}
+}
+
+func TestStageVerifiedUploadSourceCleansPartialSnapshotOnChecksumMismatch(t *testing.T) {
+	source := writeUploadTestFile(t, "changed payload")
+	snapshotDir := filepath.Join(t.TempDir(), "staging")
+	snapshot := filepath.Join(snapshotDir, "payload")
+	wantChecksum := sha256.Sum256([]byte("expected payload"))
+
+	_, err := stageVerifiedUploadSource(t.Context(), source, snapshot, hex.EncodeToString(wantChecksum[:]), int64(len("changed payload")))
+	if err == nil || !strings.Contains(err.Error(), "changed or does not match SHA-256") {
+		t.Fatalf("stageVerifiedUploadSource error = %v, want checksum mismatch", err)
+	}
+	if _, err := os.Stat(snapshot); !os.IsNotExist(err) {
+		t.Fatalf("failed stage left a published snapshot, stat error = %v", err)
+	}
+	entries, err := os.ReadDir(snapshotDir)
+	if err != nil {
+		t.Fatalf("read staging directory: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("failed stage left temporary files: %v", entries)
 	}
 }

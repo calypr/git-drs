@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/lfs"
 
@@ -263,7 +263,7 @@ func TestInitializeRepoInLinkedWorktree(t *testing.T) {
 		t.Fatalf("clean produced invalid pointer: %q", pointerOutput.String())
 	}
 	objectsRoot := filepath.Join(commonDir, "drs", "lfs", "objects")
-	if _, err := drs.ReadObject(objectsRoot, oid); err != nil {
+	if _, err := record.ReadObject(objectsRoot, oid); err != nil {
 		t.Fatalf("read pointer metadata from shared object store: %v", err)
 	}
 	cachePath, err := lfs.ObjectPath(filepath.Join(commonDir, "lfs", "objects"), oid)

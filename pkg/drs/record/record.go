@@ -1,4 +1,4 @@
-package drs
+package record
 
 import (
 	"encoding/hex"
@@ -24,19 +24,6 @@ var UUIDNamespace = uuid.MustParse("6ba7b810-9dad-11d1-80b4-00c04fd430c8")
 
 func NormalizeOid(raw string) string {
 	return hash.NormalizeChecksum(raw)
-}
-
-// UnsupportedAccessScheme identifies native cloud URLs the client cannot download.
-func UnsupportedAccessScheme(rawURL string) string {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return ""
-	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme == "gs" || scheme == "s3" {
-		return scheme
-	}
-	return ""
 }
 
 // PlaceholderChecksumValue keeps the synthetic OID out of Syfon's SHA-256

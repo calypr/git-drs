@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/calypr/git-drs/pkg/drs/record"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/calypr/syfon/apigen/errorapi"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
@@ -161,14 +162,14 @@ func ObjectsByHashes(ctx context.Context, client *syclient.Client, checksums []s
 		if len(resp.JSON200.Results[normalized]) != 0 {
 			continue
 		}
-		if query := PlaceholderChecksumValue(normalized); query != "" {
+		if query := record.PlaceholderChecksumValue(normalized); query != "" {
 			placeholderQueries[query] = normalized
 		}
 	}
 	if len(placeholderQueries) > 0 {
 		queries := make([]string, 0, len(placeholderQueries))
 		for _, normalized := range queryChecksums {
-			if query := PlaceholderChecksumValue(normalized); query != "" && placeholderQueries[query] != "" {
+			if query := record.PlaceholderChecksumValue(normalized); query != "" && placeholderQueries[query] != "" {
 				queries = append(queries, query)
 			}
 		}

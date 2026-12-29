@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/record"
 
 	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
@@ -142,7 +143,7 @@ func TestRunManifestPersistsResolvedObjectMetadata(t *testing.T) {
 	if err := runManifest(cmd, manifest); err != nil {
 		t.Fatalf("runManifest: %v", err)
 	}
-	obj, err := drs.ReadObject(git.DRSObjectsPath, checksum)
+	obj, err := record.ReadObject(git.DRSObjectsPath, checksum)
 	if err != nil {
 		t.Fatalf("read persisted manifest object: %v", err)
 	}

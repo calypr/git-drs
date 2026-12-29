@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"github.com/calypr/git-drs/pkg/drs"
+	drsrecord "github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/lfs"
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
 
@@ -367,7 +368,7 @@ func verifyGlobusDownload(ctx context.Context, dstPath, oid string, obj *drsapi.
 }
 
 func globusExpectedSHA256(oid string, obj *drsapi.DrsObject, placeholder bool) string {
-	placeholder = placeholder || drs.HasPlaceholderChecksum(obj, oid)
+	placeholder = placeholder || drsrecord.HasPlaceholderChecksum(obj, oid)
 	if !placeholder {
 		want := strings.ToLower(hash.NormalizeChecksum(oid))
 		if decoded, err := hex.DecodeString(want); err == nil && len(decoded) == sha256.Size {

@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/drs/terra"
 	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/lfs"
@@ -345,14 +346,14 @@ func TestSavePlaceholderChecksumsPersistsLocally(t *testing.T) {
 	if err := os.WriteFile(cachePath, payload, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := drs.WriteObject(git.DRSObjectsPath, &drsapi.DrsObject{Id: "object-1"}, temporaryOID); err != nil {
+	if err := record.WriteObject(git.DRSObjectsPath, &drsapi.DrsObject{Id: "object-1"}, temporaryOID); err != nil {
 		t.Fatal(err)
 	}
 	files := []pointerFile{{Oid: temporaryOID, Size: int64(len(payload)), Placeholder: true}}
 	if err := savePlaceholderChecksums(t.Context(), nil, files, nil, git.LFSObjectsPath, git.DRSObjectsPath); err != nil {
 		t.Fatal(err)
 	}
-	obj, err := drs.ReadObject(git.DRSObjectsPath, temporaryOID)
+	obj, err := record.ReadObject(git.DRSObjectsPath, temporaryOID)
 	if err != nil || objectSHA256(obj) != realOID || files[0].SHA256 != realOID {
 		t.Fatalf("saved object = %+v, files = %+v, err = %v", obj, files, err)
 	}

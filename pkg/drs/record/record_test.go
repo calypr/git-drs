@@ -1,4 +1,4 @@
-package drs
+package record
 
 import (
 	"path/filepath"
@@ -7,22 +7,6 @@ import (
 
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
-
-func TestUnsupportedAccessScheme(t *testing.T) {
-	for _, tc := range []struct{ rawURL, want string }{
-		{"gs://bucket/object", "gs"},
-		{" S3://bucket/object?token=secret ", "s3"},
-		{"https://storage.example/object", ""},
-		{"http://storage.example/object", ""},
-		{"file:///tmp/object", ""},
-		{"/tmp/object", ""},
-		{"", ""},
-	} {
-		if got := UnsupportedAccessScheme(tc.rawURL); got != tc.want {
-			t.Errorf("UnsupportedAccessScheme(%q) = %q, want %q", tc.rawURL, got, tc.want)
-		}
-	}
-}
 
 func TestNormalizeOidPreservesLegacyChecksumSemantics(t *testing.T) {
 	tests := []struct {

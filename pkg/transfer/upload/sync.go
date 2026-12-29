@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/lfs"
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
 
@@ -174,7 +175,7 @@ func (s *batchSyncSession) normalizeFiles(files map[string]lfs.LfsFileInfo) {
 	sort.Strings(paths)
 	for _, path := range paths {
 		f := files[path]
-		oid := drs.NormalizeOid(f.Oid)
+		oid := record.NormalizeOid(f.Oid)
 		if oid == "" {
 			continue
 		}

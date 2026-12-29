@@ -270,6 +270,19 @@ func bulkAccessRequest(drsCtx *drs.Connection, options Options, objects []drsapi
 	return plan, true
 }
 
+// unsupportedAccessScheme identifies native cloud URLs the client cannot download.
+func unsupportedAccessScheme(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme == "gs" || scheme == "s3" {
+		return scheme
+	}
+	return ""
+}
+
 func skipUnsupportedAccessMethod(objectID string, method drsapi.AccessMethod) bool {
 	rawURL, accessID := "", ""
 	if method.AccessUrl != nil {
@@ -278,7 +291,7 @@ func skipUnsupportedAccessMethod(objectID string, method drsapi.AccessMethod) bo
 	if method.AccessId != nil {
 		accessID = *method.AccessId
 	}
-	scheme := drs.UnsupportedAccessScheme(rawURL)
+	scheme := unsupportedAccessScheme(rawURL)
 	if scheme == "" {
 		return false
 	}

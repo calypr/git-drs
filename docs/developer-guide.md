@@ -29,7 +29,8 @@ The important command split is:
 | `pkg/git/setup` | Repository initialization and hook installation |
 | `pkg/lfs` | Pointer inventory and local payload cache |
 | `pkg/lfs/pointer` | Git LFS and Git DRS pointer formats |
-| `pkg/drs` | Remote configuration, connections, scoped lookups, and local records |
+| `pkg/drs` | Remote configuration, connections, and scoped record lookup |
+| `pkg/drs/record` | DRS object construction, checksums, and local metadata storage |
 | `pkg/drs/reconcile` | Record copying, registration, and verification |
 | `pkg/drs/terra` | Terra DRS Hub and AnVIL metadata and access resolution |
 | `pkg/transfer/globus` | Globus credentials and transfer jobs |

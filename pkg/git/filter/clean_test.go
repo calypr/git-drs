@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/lfs"
 
@@ -35,7 +35,7 @@ func TestCleanContentPassesThroughExistingPointer(t *testing.T) {
 	oid := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	pointer := "version https://git-lfs.github.com/spec/v1\noid sha256:" + oid + "\nsize 21\n"
 	explicitURL := "s3://bucket/path/to/file.bin"
-	if err := drs.WriteObject(git.DRSObjectsPath, &drsapi.DrsObject{
+	if err := record.WriteObject(git.DRSObjectsPath, &drsapi.DrsObject{
 		Size: 21,
 		AccessMethods: &[]drsapi.AccessMethod{{
 			Type:      drsapi.AccessMethodTypeS3,
@@ -54,7 +54,7 @@ func TestCleanContentPassesThroughExistingPointer(t *testing.T) {
 		t.Fatalf("expected pointer passthrough, got %q", out.String())
 	}
 
-	gotObj, err := drs.ReadObject(git.DRSObjectsPath, oid)
+	gotObj, err := record.ReadObject(git.DRSObjectsPath, oid)
 	if err != nil {
 		t.Fatalf("read DRS map entry: %v", err)
 	}
@@ -264,14 +264,14 @@ func TestCleanContentDoesNotPromotePlaceholderToChecksum(t *testing.T) {
 	t.Chdir(repo)
 	oid := strings.Repeat("a", 64)
 	pointer := "version https://git-lfs.github.com/spec/v1\next-0-gitdrsplaceholder sha256:" + oid + "\noid sha256:" + oid + "\nsize 7\n"
-	if err := drs.WriteObject(git.DRSObjectsPath, &drsapi.DrsObject{Size: 7}, oid); err != nil {
+	if err := record.WriteObject(git.DRSObjectsPath, &drsapi.DrsObject{Size: 7}, oid); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
 	if err := CleanContentWithRoots(t.Context(), filepath.Join(repo, ".git", "lfs"), git.DRSObjectsPath, "data.bin", strings.NewReader(pointer), &out, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
 		t.Fatal(err)
 	}
-	obj, err := drs.ReadObject(git.DRSObjectsPath, oid)
+	obj, err := record.ReadObject(git.DRSObjectsPath, oid)
 	if err != nil || len(obj.Checksums) != 0 {
 		t.Fatalf("object = %+v, err = %v", obj, err)
 	}

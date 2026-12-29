@@ -19,7 +19,7 @@ import (
 	"github.com/calypr/git-drs/pkg/lfs"
 	gitpointer "github.com/calypr/git-drs/pkg/lfs/pointer"
 
-	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/record"
 
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
@@ -35,7 +35,7 @@ func writeDrsMap(objectsRoot, pathname string, oid string, size int64) error {
 			{Type: "sha256", Checksum: oid},
 		},
 	}
-	if existing, err := drs.ReadObject(objectsRoot, oid); err == nil && existing != nil {
+	if existing, err := record.ReadObject(objectsRoot, oid); err == nil && existing != nil {
 		drsObj = existing
 		drsObj.Name = &name
 		drsObj.Size = size
@@ -43,7 +43,7 @@ func writeDrsMap(objectsRoot, pathname string, oid string, size int64) error {
 			{Type: "sha256", Checksum: oid},
 		}
 	}
-	return drs.WriteObject(objectsRoot, drsObj, oid)
+	return record.WriteObject(objectsRoot, drsObj, oid)
 }
 
 func CleanContent(ctx context.Context, lfsRoot, pathname string, content io.Reader, dst io.Writer, logger *slog.Logger) (retErr error) {

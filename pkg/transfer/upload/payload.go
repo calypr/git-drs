@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/lfs"
 
 	"github.com/calypr/git-drs/pkg/logger"
@@ -110,7 +111,7 @@ func hasResolvableAccessMethod(obj *drsapi.DrsObject) bool {
 }
 
 func localObjectHasResolvableAccessMethod(objectsRoot, oid string) bool {
-	obj, err := drs.ReadObject(objectsRoot, oid)
+	obj, err := record.ReadObject(objectsRoot, oid)
 	return err == nil && hasResolvableAccessMethod(obj)
 }
 
@@ -389,13 +390,13 @@ func (b signingPushBackend) Upload(ctx context.Context, key string, body io.Read
 func uploadChecksumForCandidate(file lfs.LfsFileInfo, drsObject *drsapi.DrsObject) string {
 	want := objectSHA256(drsObject)
 	if !file.Placeholder {
-		pointerOID := drs.NormalizeOid(file.Oid)
+		pointerOID := record.NormalizeOid(file.Oid)
 		if len(pointerOID) == sha256.Size*2 {
 			return pointerOID
 		}
 		return want
 	}
-	placeholderOID := drs.NormalizeOid(file.Oid)
+	placeholderOID := record.NormalizeOid(file.Oid)
 	if pointerSHA256 := hash.NormalizeChecksum(file.SHA256); pointerSHA256 != "" && pointerSHA256 != placeholderOID {
 		return pointerSHA256
 	}
@@ -417,7 +418,7 @@ func uploadFileForObjectWithSHA256(rt *pushRuntime, ctx context.Context, candida
 		return fmt.Errorf("upload backend is required")
 	}
 	if !candidate.file.Placeholder {
-		pointerOID := drs.NormalizeOid(candidate.file.Oid)
+		pointerOID := record.NormalizeOid(candidate.file.Oid)
 		declaredSHA256 := objectSHA256(drsObject)
 		if len(pointerOID) == sha256.Size*2 && declaredSHA256 != "" && declaredSHA256 != pointerOID {
 			return fmt.Errorf("DRS metadata SHA-256 %s conflicts with tracked payload SHA-256 %s for oid %s", declaredSHA256, pointerOID, candidate.oid)
@@ -486,7 +487,7 @@ func uploadFileForObjectWithSHA256(rt *pushRuntime, ctx context.Context, candida
 	expectedLocation := ""
 	useScopedKey := candidate.unregistered
 	if candidate.retarget && (forceMultipart || fileSize >= sycommon.FileSizeLimit) {
-		location, method, err := drs.BuildAccessURL(rt.Scope.Bucket, "", objectKey, "", "")
+		location, method, err := record.BuildAccessURL(rt.Scope.Bucket, "", objectKey, "", "")
 		if err != nil {
 			return fmt.Errorf("resolve new multipart upload target: %w", err)
 		}

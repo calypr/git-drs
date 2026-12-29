@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/record"
 
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	syservices "github.com/calypr/syfon/client/services"
@@ -24,8 +24,8 @@ type localIndexAPI struct {
 // LocalTarget reconciles records into an explicit local DRS metadata directory.
 func LocalTarget(root string) Target {
 	return Target{api: localIndexAPI{
-		read:  func(oid string) (*drsapi.DrsObject, error) { return drs.ReadObject(root, oid) },
-		write: func(oid string, obj *drsapi.DrsObject) error { return drs.WriteObject(root, obj, oid) },
+		read:  func(oid string) (*drsapi.DrsObject, error) { return record.ReadObject(root, oid) },
+		write: func(oid string, obj *drsapi.DrsObject) error { return record.WriteObject(root, obj, oid) },
 	}}
 }
 

@@ -12,7 +12,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/lfs"
 
 	drsapi "github.com/calypr/syfon/apigen/drs"
@@ -23,7 +23,7 @@ func pendingPushUploadPath(rt *pushRuntime, oid string) (string, error) {
 	if rt == nil || strings.TrimSpace(rt.DRSObjectsRoot) == "" {
 		return "", fmt.Errorf("DRS objects root is required for pending upload state")
 	}
-	oid = drs.NormalizeOid(oid)
+	oid = record.NormalizeOid(oid)
 	if oid == "" {
 		return "", fmt.Errorf("empty oid for pending upload state")
 	}
@@ -136,7 +136,7 @@ func syncPushMarkerDirectory(path string) error {
 }
 
 func uploadSourcePaths(ctx context.Context, objectsRoot, worktreeRoot, oid string, size int64, worktreePaths []string) ([]string, error) {
-	oid = drs.NormalizeOid(oid)
+	oid = record.NormalizeOid(oid)
 	cachePath, cacheErr := lfs.ObjectPath(objectsRoot, oid)
 	paths := make([]string, 0, len(worktreePaths)+1)
 	var failures []error
@@ -212,7 +212,7 @@ func verifiedUploadSnapshotPath(rt *pushRuntime, candidate uploadCandidate, expe
 		strings.TrimSpace(rt.Scope.Project),
 		strings.TrimSpace(rt.Scope.Bucket),
 		strings.TrimSpace(rt.Scope.StoragePref),
-		drs.NormalizeOid(candidate.oid),
+		record.NormalizeOid(candidate.oid),
 		strings.TrimSpace(candidate.obj.Id),
 		uploadKeyFromObject(candidate.obj, rt.Scope.Bucket, rt.Scope.StoragePref),
 		checksum,

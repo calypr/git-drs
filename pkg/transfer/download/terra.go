@@ -287,7 +287,7 @@ func downloadResolvedToCache(ctx context.Context, client *http.Client, obj *terr
 }
 
 func skipUnsupportedTerraAccessMethod(oid, methodType, accessID, rawURL string) bool {
-	scheme := drs.UnsupportedAccessScheme(rawURL)
+	scheme := unsupportedAccessScheme(rawURL)
 	if scheme == "" {
 		return false
 	}

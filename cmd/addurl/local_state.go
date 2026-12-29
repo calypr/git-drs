@@ -7,11 +7,11 @@ import (
 
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
 
-	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/record"
 )
 
-func drsobjectBuilder(bucket, organization, project, storagePrefix string) drs.Builder {
-	builder := drs.NewBuilder(bucket, project)
+func drsobjectBuilder(bucket, organization, project, storagePrefix string) record.Builder {
+	builder := record.NewBuilder(bucket, project)
 	builder.Organization = organization
 	builder.StoragePrefix = storagePrefix
 	return builder

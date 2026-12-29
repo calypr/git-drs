@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/drs"
+	drsrecord "github.com/calypr/git-drs/pkg/drs/record"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	syservices "github.com/calypr/syfon/client/services"
 	"github.com/google/uuid"
@@ -74,7 +74,7 @@ func rewriteCopyRecordScope(record copyRecord, org, project, resource string) co
 	record.Project = stringPointer(project)
 	if strings.TrimSpace(record.Did) == "" {
 		if sha := copyRecordSHA256(record); sha != "" {
-			record.Did = uuid.NewSHA1(drs.UUIDNamespace, []byte(fmt.Sprintf("%s:%s", project, drs.NormalizeOid(sha)))).String()
+			record.Did = uuid.NewSHA1(drsrecord.UUIDNamespace, []byte(fmt.Sprintf("%s:%s", project, drsrecord.NormalizeOid(sha)))).String()
 		}
 	}
 	if resource == "" {

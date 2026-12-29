@@ -18,6 +18,7 @@ import (
 
 	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/drs/reconcile"
+	"github.com/calypr/git-drs/pkg/drs/record"
 
 	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
@@ -274,7 +275,7 @@ func runManifest(cmd *cobra.Command, args []string) (retErr error) {
 	objects := make([]*drsapi.DrsObject, 0, len(entries))
 	builder := drsobjectBuilder(runtime.BucketName, org, project, runtime.StoragePrefix)
 	for _, e := range entries {
-		id := uuid.NewSHA1(drs.UUIDNamespace, []byte(fmt.Sprintf("%s:%s", project, e.sha))).String()
+		id := uuid.NewSHA1(record.UUIDNamespace, []byte(fmt.Sprintf("%s:%s", project, e.sha))).String()
 		obj, err := builder.Build(e.destination, e.sha, e.size, id)
 		if err != nil {
 			return err
@@ -323,7 +324,7 @@ func runManifest(cmd *cobra.Command, args []string) (retErr error) {
 			return err
 		}
 		tracked = append(tracked, e.destination)
-		if err = drs.WriteObject(paths.DRSObjectsDir(), objects[i], e.sha); err != nil {
+		if err = record.WriteObject(paths.DRSObjectsDir(), objects[i], e.sha); err != nil {
 			return err
 		}
 	}

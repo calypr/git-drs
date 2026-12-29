@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/git"
 
 	"github.com/calypr/git-drs/tests/testutils"
@@ -236,7 +237,7 @@ func testPushPublicationOrder(t *testing.T, mode string) {
 	require.NoError(t, os.WriteFile(cache, []byte(payload), 0600))
 	if retarget {
 		methods := []drsapi.AccessMethod{{Type: "s3", AccessUrl: &drsapi.AccessURL{Url: "s3://bucket/" + targetKey}}}
-		require.NoError(t, drs.WriteObject(filepath.Join(repo, ".git", "drs", "lfs", "objects"), &drsapi.DrsObject{
+		require.NoError(t, record.WriteObject(filepath.Join(repo, ".git", "drs", "lfs", "objects"), &drsapi.DrsObject{
 			Id: "existing-did", Size: int64(len(payload)), AccessMethods: &methods,
 			Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: oid}},
 		}, oid))

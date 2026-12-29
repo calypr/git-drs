@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/drs/terra"
 
 	"github.com/calypr/git-drs/pkg/logger"
@@ -310,7 +311,7 @@ func persistAddRefObject(objectsRoot string, obj *drsapi.DrsObject, sourceURI st
 	if obj.SelfUri == "" {
 		obj.SelfUri = sourceURI
 	}
-	return drs.WriteObject(objectsRoot, obj, addRefLocalOID(sourceURI, remoteName, obj))
+	return record.WriteObject(objectsRoot, obj, addRefLocalOID(sourceURI, remoteName, obj))
 }
 
 func addRefLocalOID(sourceURI string, remoteName drs.Remote, obj *drsapi.DrsObject) string {

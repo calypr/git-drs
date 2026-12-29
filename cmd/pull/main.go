@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/calypr/git-drs/pkg/drs"
+	drsrecord "github.com/calypr/git-drs/pkg/drs/record"
 
 	"github.com/calypr/git-drs/pkg/git/filter"
 
@@ -457,7 +458,7 @@ func collectPointerFiles(inventory map[string]lfs.LfsFileInfo, patterns []string
 		info := inventory[path]
 		sha256 := info.SHA256
 		if info.Placeholder && sha256 == "" {
-			if obj, err := drs.ReadObject(drsObjectsRoot, info.Oid); err == nil {
+			if obj, err := drsrecord.ReadObject(drsObjectsRoot, info.Oid); err == nil {
 				sha256 = objectSHA256(obj)
 			}
 		}
@@ -781,7 +782,7 @@ func savePlaceholderChecksums(ctx context.Context, drsCtx *drs.Connection, files
 		saved[file.Oid] = actual
 
 		var obj drsapi.DrsObject
-		local, localErr := drs.ReadObject(drsObjectsRoot, file.Oid)
+		local, localErr := drsrecord.ReadObject(drsObjectsRoot, file.Oid)
 		if localErr == nil {
 			obj = *local
 		}
@@ -823,7 +824,7 @@ func savePlaceholderChecksums(ctx context.Context, drsCtx *drs.Connection, files
 			}
 		}
 		obj.Checksums = append(checksums, drsapi.Checksum{Type: "sha256", Checksum: actual})
-		if err := drs.WriteObject(drsObjectsRoot, &obj, file.Oid); err != nil {
+		if err := drsrecord.WriteObject(drsObjectsRoot, &obj, file.Oid); err != nil {
 			return fmt.Errorf("save sha256 for placeholder oid %s: %w", file.Oid, err)
 		}
 		rememberVerifiedPath(cachePath, *file)

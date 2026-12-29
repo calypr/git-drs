@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/lfs"
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
@@ -31,7 +31,7 @@ var (
 		if err != nil {
 			return nil, fmt.Errorf("resolve local DRS objects: %w", err)
 		}
-		return drs.ReadObject(root, oid)
+		return record.ReadObject(root, oid)
 	}
 )
 

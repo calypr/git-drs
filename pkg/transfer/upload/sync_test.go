@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/calypr/git-drs/pkg/drs"
+	drsrecord "github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/lfs"
 
@@ -93,7 +94,7 @@ func TestAddURLObjectDoesNotProduceUploadCandidate(t *testing.T) {
 		Checksums:     []drsapi.Checksum{{Type: "sha256", Checksum: oid}},
 		AccessMethods: &accessMethods,
 	}
-	if err := drs.WriteObject(git.DRSObjectsPath, obj, oid); err != nil {
+	if err := drsrecord.WriteObject(git.DRSObjectsPath, obj, oid); err != nil {
 		t.Fatalf("write add-url object: %v", err)
 	}
 	if !localObjectHasResolvableAccessMethod(git.DRSObjectsPath, oid) {
@@ -129,7 +130,7 @@ func TestPlaceholderMetadataUsesTemporaryChecksumType(t *testing.T) {
 		t.Fatal(err)
 	}
 	record := session.metadataRecordForOID(oid, obj)
-	if record.Hashes == nil || (*record.Hashes)["git-drs-placeholder"] != drs.PlaceholderChecksumValue(oid) {
+	if record.Hashes == nil || (*record.Hashes)["git-drs-placeholder"] != drsrecord.PlaceholderChecksumValue(oid) {
 		t.Fatalf("placeholder hashes = %+v", record.Hashes)
 	}
 	if (*record.Hashes)["sha256"] != realOID {
@@ -235,7 +236,7 @@ func TestPushCompletesEarlierBatchBeforeLaterPresenceFailure(t *testing.T) {
 			Checksums:     []drsapi.Checksum{{Type: "sha256", Checksum: oid}},
 			AccessMethods: &methods,
 		}
-		if err := drs.WriteObject(git.DRSObjectsPath, obj, oid); err != nil {
+		if err := drsrecord.WriteObject(git.DRSObjectsPath, obj, oid); err != nil {
 			t.Fatalf("write local add-url object: %v", err)
 		}
 	}
@@ -325,7 +326,7 @@ func TestRegistrationResponseMustConfirmRequestedIdentityAndPreservesReceipt(t *
 		Checksums:     []drsapi.Checksum{{Type: "sha256", Checksum: oid}},
 		AccessMethods: &methods,
 	}
-	if err := drs.WriteObject(objectsRoot, localObject, oid); err != nil {
+	if err := drsrecord.WriteObject(objectsRoot, localObject, oid); err != nil {
 		t.Fatal(err)
 	}
 
@@ -618,7 +619,7 @@ func TestSyncObjectsResumesRetargetedUploadFromTargetReceipt(t *testing.T) {
 		AccessMethods:    &newMethods,
 		ControlledAccess: &controlled,
 	}
-	if err := drs.WriteObject(objectsRoot, localObject, oid); err != nil {
+	if err := drsrecord.WriteObject(objectsRoot, localObject, oid); err != nil {
 		t.Fatalf("write local DRS object: %v", err)
 	}
 

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/calypr/git-drs/pkg/drs"
+	drsrecord "github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
@@ -47,10 +48,10 @@ func (s *batchSyncSession) lookupScopedPresence() (map[string]bool, error) {
 		}
 		missingSet := make(map[string]struct{}, len(missing))
 		for _, oid := range missing {
-			missingSet[strings.ToLower(drs.NormalizeOid(oid))] = struct{}{}
+			missingSet[strings.ToLower(drsrecord.NormalizeOid(oid))] = struct{}{}
 		}
 		for _, oid := range batch {
-			_, isMissing := missingSet[strings.ToLower(drs.NormalizeOid(oid))]
+			_, isMissing := missingSet[strings.ToLower(drsrecord.NormalizeOid(oid))]
 			present[oid] = !isMissing
 		}
 	}
@@ -100,7 +101,7 @@ func (s *batchSyncSession) lookupMetadata(scopedPresence map[string]bool) error 
 			urlOIDs = append(urlOIDs, oid)
 			continue
 		}
-		localObj, err := drs.ReadObject(s.rt.DRSObjectsRoot, oid)
+		localObj, err := drsrecord.ReadObject(s.rt.DRSObjectsRoot, oid)
 		if err == nil && localObj != nil && firstAccessURL(localObj) != "" {
 			urlOIDs = append(urlOIDs, oid)
 		}
@@ -192,7 +193,7 @@ func (s *batchSyncSession) planMetadataRegistration() ([]pushRegistration, error
 				return nil, fmt.Errorf("cannot resolve the existing scoped record for oid %s", oid)
 			}
 			s.drsObjByOID[oid] = match
-			if localObj, readErr := drs.ReadObject(s.rt.DRSObjectsRoot, oid); readErr == nil {
+			if localObj, readErr := drsrecord.ReadObject(s.rt.DRSObjectsRoot, oid); readErr == nil {
 				if localURL := firstAccessURL(localObj); localURL != "" && localURL != firstAccessURL(match) {
 					obj.Id = match.Id
 					s.drsObjByOID[oid] = obj
@@ -225,7 +226,7 @@ func (s *batchSyncSession) planMetadataRegistration() ([]pushRegistration, error
 			// example one created by add-url) is an intentional metadata change,
 			// however, and must be propagated even when the server can already
 			// resolve the object by checksum.
-			localObj, readErr := drs.ReadObject(s.rt.DRSObjectsRoot, oid)
+			localObj, readErr := drsrecord.ReadObject(s.rt.DRSObjectsRoot, oid)
 			localSHA256 := objectSHA256(obj)
 			if s.filesByOID[oid].info.Placeholder && readErr != nil && (localSHA256 == "" || strings.EqualFold(localSHA256, oid)) {
 				s.drsObjByOID[oid] = match
@@ -236,7 +237,7 @@ func (s *batchSyncSession) planMetadataRegistration() ([]pushRegistration, error
 			if readErr == nil && localObj != nil {
 				localURL = firstAccessURL(localObj)
 			}
-			placeholderRegistered := !s.filesByOID[oid].info.Placeholder || drs.HasPlaceholderChecksum(match, oid)
+			placeholderRegistered := !s.filesByOID[oid].info.Placeholder || drsrecord.HasPlaceholderChecksum(match, oid)
 			remoteSHA256 := objectSHA256(match)
 			if localSHA256 != "" && remoteSHA256 != "" && !strings.EqualFold(localSHA256, remoteSHA256) {
 				return nil, fmt.Errorf("local sha256 %s conflicts with remote sha256 %s for placeholder oid %s", localSHA256, remoteSHA256, oid)
@@ -395,15 +396,15 @@ func sameOptionalString(requested, registered *string) bool {
 }
 
 func (s *batchSyncSession) metadataRecordForOID(oid string, obj *drsapi.DrsObject) internalapi.InternalRecord {
-	record := drs.ConvertToInternalRecord(obj, s.rt.Scope.Organization, s.rt.Scope.Project)
+	record := drsrecord.ConvertToInternalRecord(obj, s.rt.Scope.Organization, s.rt.Scope.Project)
 	if s.filesByOID[oid].info.Placeholder {
-		hashes := internalapi.HashInfo{"git-drs-placeholder": drs.PlaceholderChecksumValue(oid)}
+		hashes := internalapi.HashInfo{"git-drs-placeholder": drsrecord.PlaceholderChecksumValue(oid)}
 		if record.Hashes != nil {
 			for checksumType, checksum := range *record.Hashes {
 				if strings.EqualFold(strings.TrimSpace(checksumType), "git-drs-placeholder") {
 					continue
 				}
-				if strings.EqualFold(checksumType, "sha256") && drs.NormalizeOid(checksum) == oid {
+				if strings.EqualFold(checksumType, "sha256") && drsrecord.NormalizeOid(checksum) == oid {
 					continue
 				}
 				hashes[checksumType] = checksum
@@ -456,7 +457,7 @@ func (s *batchSyncSession) buildReusableScopedObject(oid string, existing *drsap
 
 func (s *batchSyncSession) getOrCreateDRSObjectCandidate(oid string) (*drsapi.DrsObject, error) {
 	file := s.filesByOID[oid].info
-	if localObj, err := drs.ReadObject(s.rt.DRSObjectsRoot, oid); err == nil && localObj != nil {
+	if localObj, err := drsrecord.ReadObject(s.rt.DRSObjectsRoot, oid); err == nil && localObj != nil {
 		obj, err := scopedDRSObjectForPush(s.rt, oid, file.Name, file.Size, localObj)
 		if err != nil {
 			return nil, err
@@ -494,12 +495,12 @@ func scopedDRSObjectForPush(rt *pushRuntime, oid string, path string, size int64
 		name = oid
 	}
 
-	did := uuid.NewSHA1(drs.UUIDNamespace, []byte(fmt.Sprintf("%s:%s", rt.Scope.Project, drs.NormalizeOid(oid)))).String()
+	did := uuid.NewSHA1(drsrecord.UUIDNamespace, []byte(fmt.Sprintf("%s:%s", rt.Scope.Project, drsrecord.NormalizeOid(oid)))).String()
 	if existing != nil && existing.Id != "" {
 		did = existing.Id
 	}
 
-	obj, err := drs.BuildWithPrefix(name, oid, size, did, rt.Scope.Bucket, rt.Scope.Organization, rt.Scope.Project, rt.Scope.StoragePref)
+	obj, err := drsrecord.BuildWithPrefix(name, oid, size, did, rt.Scope.Bucket, rt.Scope.Organization, rt.Scope.Project, rt.Scope.StoragePref)
 	if err != nil {
 		return nil, err
 	}

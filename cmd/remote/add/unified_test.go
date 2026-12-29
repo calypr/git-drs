@@ -5,8 +5,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/testutils"
+	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/tests/testutils"
 )
 
 func TestUnifiedAddExpandsPreset(t *testing.T) {
@@ -18,7 +18,7 @@ func TestUnifiedAddExpandsPreset(t *testing.T) {
 	if err := runUnified(Cmd, []string{"cgc"}); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := config.LoadConfig()
+	cfg, err := drs.LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestUnifiedAddOptsTerraRemoteIntoDrsHub(t *testing.T) {
 	if err := runUnified(Cmd, []string{"anvil", "terra"}); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := config.LoadConfig()
+	cfg, err := drs.LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestUnifiedAddDerivesURLNameAndRejectsHTTP(t *testing.T) {
 	if err := runUnified(Cmd, []string{"https://drs.example.org"}); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := config.LoadConfig()
+	cfg, err := drs.LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestUnifiedAddRejectsURLWithoutProviderBeforeInitializing(t *testing.T) {
 	if _, statErr := os.Stat(repo + "/.git-drs"); !os.IsNotExist(statErr) {
 		t.Fatalf("remote validation modified repository state: .git-drs stat error = %v", statErr)
 	}
-	cfg, loadErr := config.LoadConfig()
+	cfg, loadErr := drs.LoadConfig()
 	if loadErr != nil {
 		t.Fatal(loadErr)
 	}
@@ -147,7 +147,7 @@ func TestUnifiedAddRejectsStdinCredentialBeforePersisting(t *testing.T) {
 	if _, err := os.Stat(repo + "/.git-drs"); !os.IsNotExist(err) {
 		t.Fatalf("remote validation modified repository state: %v", err)
 	}
-	cfg, err := config.LoadConfig()
+	cfg, err := drs.LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}

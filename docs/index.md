@@ -1,43 +1,27 @@
-# Git DRS Documentation
+# Git DRS documentation
 
-`git-drs` brings Git-compatible versioning workflows to large data stored
-behind Data Repository Service (DRS) providers. Use these end-user guides to
-install the command, connect a repository, manage pointer-backed files, and
-resolve common problems.
+`git-drs` versions large datasets in Git with pointer files. The payloads
+live behind Data Repository Service (DRS) providers.
 
 ## Start here
 
-- [Quick Start](quickstart.md) — install `git-drs`, configure a remote, and
-  complete the first push and pull workflow.
-- [Getting Started](getting-started.md) — understand the Git and DRS mental
-  model and the most common repository workflows.
-- [Commands Reference](commands.md) — look up the supported CLI commands and
-  their options.
+- [Install git-drs](installation.md)
+- [Connect a repository and run your first transfer](quickstart.md)
+- [Learn the Git and DRS workflow](getting-started.md)
+- [Look up a command](commands.md)
 
 ## Work with data
 
-- [Pointer Files and Reference State](pointer-files.md) — learn what Git
-  commits in place of large payloads.
-- [Add Existing S3 Objects](adding-s3-files.md) — create references for data
-  that is already in provider storage.
-- [Index Existing S3 Objects](commands.md#git-drs-add-url-manifesttsv) — import a TSV manifest.
-- [Globus Access Methods](globus.md) — log in with Globus Auth, configure a
-  destination collection, and use Globus-backed hydration.
-- [Access-Method Selection](access-method-selection-and-authentication.md) —
-  choose automatic, preferred, or required transfer methods and understand
-  fallback and readiness diagnostics.
-- [Remove Files](remove-files.md) — remove tracked files and understand remote
-  record and payload retention.
-- [Logging](logging.md) — find logs, set log levels, inspect HTTP requests,
-  and control credential redaction.
-- [Troubleshooting](troubleshooting.md) — diagnose setup, authentication,
-  tracking, push, and hydration problems.
+- [Understand pointer files](pointer-files.md)
+- [Index existing S3 objects](commands.md#git-drs-add-url-manifesttsv)
+- [Use Globus-backed DRS records](globus-add-url.md)
+- [Configure Globus authentication and destinations](globus.md)
+- [Reference AnVIL datasets](anvil.md)
+- [Choose a transfer method](access-method-selection-and-authentication.md)
+- [Remove tracked paths](remove-files.md)
+- [Find and read logs](logging.md)
+- [Troubleshoot repository and transfer problems](troubleshooting.md)
 
-## AnVIL/Terra proof of concept
+## AnVIL presentations
 
-View the [AnVIL/Terra DRS reference presentation](git-drs-anvil.pdf)
-for a visual overview of the reference-only workflow, architecture, security
-boundary, and remaining production-validation work.
-
-The presentation is generated from Markdown during the Pages build; its HTML
-output is not stored in the repository.
+- [Reference workflow slides](git-drs-anvil.pdf)

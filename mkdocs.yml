@@ -20,13 +20,15 @@ markdown_extensions:
 nav:
   - Home: index.md
   - Start here:
+      - Installation: installation.md
       - Quick Start: quickstart.md
       - Getting Started: getting-started.md
       - Commands Reference: commands.md
   - Work with data:
       - Pointer Files and Reference State: pointer-files.md
-      - Add Existing S3 Objects: adding-s3-files.md
       - Globus Access Methods: globus.md
+      - Reference Globus Objects: globus-add-url.md
+      - Reference AnVIL Data: anvil.md
       - Access-Method Selection: access-method-selection-and-authentication.md
       - Remove Files: remove-files.md
       - Logging: logging.md

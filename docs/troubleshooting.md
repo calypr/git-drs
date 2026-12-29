@@ -1,113 +1,16 @@
 # Troubleshooting
 
-Common issues and solutions for the cleaned `git-drs` CLI.
+Use `git pull` to update commits and `git drs pull` to hydrate files in the
+current checkout. Start with `git drs remote list` and `git drs ls-files --all`
+to check the selected remote and tracked pointers.
 
-> **Navigation:** [Getting Started](getting-started.md) -> [Commands Reference](commands.md) -> **Troubleshooting**
+## Repository setup
 
-## Frequently Asked Questions
+`git drs remote add` initializes repository-local state when needed.
+Run `git drs init` to set up a repository before adding a remote or to repair
+its Git filter configuration and hook. The settings persist in the clone.
 
-### Do I need to run `git drs init` each time?
-
-No.
-
-`git drs init` is repository setup. In most cases you do not need to run it manually at all, because `git drs remote add ...` now bootstraps that setup automatically when it is missing.
-
-Run it when:
-
-- you want to initialize repo-local `git-drs` state before adding any remote
-- you want to repair hooks/config wiring explicitly
-
-Do not run it every session:
-
-- not at the start of normal daily work
-- not after refreshing credentials
-- not after `git pull`
-
-What it changes:
-
-- creates `.git/drs/` repository-local state
-- sets up `git-drs` repository configuration and hooks
-- prepares the repo for managed pointer/register/hydration behavior
-
-### What if I run `git drs init` again?
-
-Usually nothing catastrophic, but it is unnecessary.
-
-If you did it accidentally:
-
-1. inspect what changed
-
-   ```bash
-   git status
-   git diff
-   ```
-
-2. if the changes are harmless, leave them alone or commit what you intended
-
-3. if you want to discard the uncommitted changes, use normal Git restore/reset flow carefully
-
-4. if hooks or repo-local state were repaired intentionally, keep the changes
-
-The right default is: inspect first, then decide whether anything actually needs to be reverted.
-
-### What does `git drs init` actually change?
-
-It prepares repository-local `git-drs` state:
-
-- `.git/drs/` metadata/state
-- hook/config wiring for `git-drs` workflows
-- the repo-local setup needed for pointer/register/hydration behavior
-
-Those changes persist in the clone. They are not something you redo per session.
-
-## When to Use Which Tool
-
-### Use `git-drs` for
-
-- repository-local `git-drs` setup
-- remote configuration
-- tracking rules
-- object hydration
-- DRS/Syfon metadata-oriented workflows
-
-Examples:
-
-- `git drs remote add [name] <endpoint-or-alias> ...`
-- `git drs remote remove ...`
-- `git drs init`
-- `git drs track`
-- `git drs ls-files`
-- `git drs pull`
-- `git drs add-url`
-- `git drs copy-records`
-
-### Use normal Git for
-
-- branch and commit movement
-- staging and committing
-- ordinary ref push/pull operations
-
-Examples:
-
-- `git add`
-- `git commit`
-- `git push`
-- `git pull`
-
-## First Principles
-
-Before debugging behavior, keep the command split straight:
-
-- `git pull`
-  - updates commits, branches, and checkout state
-- `git drs pull`
-  - hydrates tracked pointer files already present in the current checkout
-- `git drs ls-files --all`
-  - shows tracked pointers and localization state
-
-If you blur those together, the failure modes get confusing.
-
-## Common Error Patterns
+## Commit and push failures
 
 ### Failed commit or pointer conversion issues
 
@@ -133,33 +36,12 @@ Check these in order:
 
 4. inspect `.git/drs/` logs if the hook path failed
 
-### Failed push: upload, register, or auth
+### Failed push: upload, registration, or authentication
 
-Check:
-
-```bash
-git drs remote list
-git drs ls-files --drs
-```
-
-Then retry with higher Git/HTTP verbosity if needed:
-
-```bash
-GIT_TRACE=1 GIT_CURL_VERBOSE=1 git drs push
-```
-
-### Failed clone or fresh checkout still has pointer files
-
-That usually just means hydration has not happened yet.
-
-Run:
-
-```bash
-git drs remote list
-git drs pull
-```
-
-If the repo has never had a `git-drs` remote configured, run `git drs remote add ...` first. That command will also install the repo-local hooks/config.
+Run `git drs remote list` and `git drs ls-files --drs` to confirm the remote
+and the recorded object metadata. Look for expired credentials, a missing
+bucket mapping, or denied upload or registration permissions. For request
+errors and retry details, see [push logging](logging.md#diagnose-a-push).
 
 ### Network timeout during push or download
 
@@ -172,11 +54,12 @@ If an upload completed and the client saved its local receipt, the next push
 can retry Syfon registration without resending the file. Git publication
 happens after every batch succeeds.
 
-For a dangling Syfon record left by an earlier push, use the separate Gecko
-storage audit and cleanup procedure. Keep the Git pointer and recover the
-original bytes for files you want to restore. Check the branch's synchronization
-acknowledgment before relying on a retry, since a normal push limits its scan to
-newly reachable pointers.
+A successful push can reuse a scoped Syfon record without checking the
+bucket object again. If a published file still cannot be downloaded, ask a
+project administrator to check the record and its mapped object in the
+Gecko storage audit. Keep the Git pointer and recover the original bytes.
+Before retrying, check whether the remote acknowledgment already covers the
+pointer. A normal push scans newly reachable pointers.
 
 New repositories use multipart uploads at 128 MiB. If your repository has
 an older threshold, update it before retrying a large upload over a slow
@@ -257,15 +140,11 @@ Alternatively, configure a clone-local endpoint override. Never place tokens,
 credential profiles, Globus destinations, or destination paths in the shared
 YAML file.
 
-## Common Problems
+## Checkout, tracking, and remote problems
 
 ### `git drs pull` did not update my branch
 
-That is expected.
-
-`git drs pull` no longer runs `git pull`.
-
-Use:
+Update the branch with Git first. Then hydrate files from the new checkout.
 
 ```bash
 git pull
@@ -396,66 +275,13 @@ That mapping is usually steward/admin setup, not something the end user invents 
 
 ### My credentials expired
 
-Refresh by re-adding the remote with a new credential file or token:
+Run `git drs remote list` to confirm the remote and scope. If the Gen3 API
+key remains valid, the client can refresh an expired access token.
 
-```bash
-git drs remote add production calypr --scope HTAN_INT/BForePC \
-  --credential file:/path/to/new-credentials.json
-```
-
-You do not need to run `git drs init` again.
-
-What `git-drs` does automatically:
-
-- if the stored access token is expired but the stored API key is still valid, `git-drs` will attempt to refresh the access token
-- if the API key itself is expired, revoked, or replaced, re-run the unified
-  `git drs remote add ... --credential <source>` command
-
-How to think about recovery:
-
-- token expired, key still valid:
-  - often automatic
-- key expired or replaced:
-  - rerun `git drs remote add ... --credential file:<path>` or use an
-    environment credential source such as `--credential env:GEN3_TOKEN`
-
-How to check what is in use:
-
-```bash
-git drs remote list
-```
-
-And for the underlying Gen3 profile data:
-
-- inspect `~/.gen3/gen3_client_config.ini`
-
-If you want the least surprising fix, re-run the unified `git drs remote add`
-command with the current `--credential file:<path>`. That updates the stored
-profile and repo token plumbing in one step.
-
-### `git drs push` fails with upload or register errors
-
-Check:
-
-```bash
-git drs remote list
-git drs ls-files --drs
-```
-
-Typical root causes:
-
-- expired credentials
-- wrong remote selected
-- missing server-side bucket mapping
-- object registration or upload permissions missing for the target scope
-
-If the failure happened during managed data push behavior, make sure you actually ran:
-
-```bash
-git drs push
-```
-
-Plain `git push` does not run `git-drs` registration/upload behavior.
+For a remote that uses `file:PATH`, replace that file with fresh Gen3
+credentials and retry the command. If you need to change the source path,
+follow [changing the credential source](getting-started.md#change-a-credential-source).
+If the remote uses `env:VARIABLE`, update that variable before retrying.
 
 ### Files are not being tracked
 
@@ -474,51 +300,24 @@ git add large-file.bam
 git commit -m "Track large file with git-drs"
 ```
 
-### Cloned repo only has pointer files
+### Clone or checkout hydrates more data than you need
 
-That is normal.
-
-After cloning:
+The default checkout mode leaves pointer files in the worktree. To restore
+this behavior for a checkout configured for automatic hydration, run:
 
 ```bash
-git drs pull
+git config --local drs.skipsmudge true
 ```
 
-Or hydrate only what you need:
+For one Git checkout, set `GIT_LFS_SKIP_SMUDGE=1`. Then download the files
+you need:
 
 ```bash
 git drs pull -I "*.bam"
 ```
 
-### `git clone` or `git checkout` downloads too much data
-
-**`git checkout` is fully safe by default.** Git DRS automatically skips downloading file payloads during checkout/clone (to keep checkouts fast). Only the lightweight pointer files are written to the working tree initially.
-
-1. **Hydrate file content explicitly (Standard Workflow)**:
-   When you need the actual content of the files, run:
-   ```bash
-   git drs pull
-   ```
-   Or hydrate only what you need:
-   ```bash
-   git drs pull -I "*.bam"
-   ```
-
-2. **Force download during checkout (Optional)**:
-   If you want Git DRS to always download and hydrate all file payloads automatically during checkouts (reverting to non-skip behavior), you can:
-   - Configure it during remote setup:
-     ```bash
-     git drs remote add public calypr --scope HTAN_INT/BForePC \
-       --credential file:~/.gen3/credentials.json --checkout hydrate
-     ```
-   - Or configure it directly in Git settings:
-     ```bash
-     git config drs.skipsmudge false
-     ```
-   - Or run individual commands with the environment variable:
-     ```bash
-     export GIT_LFS_SKIP_SMUDGE=false
-     ```
+If you want automatic hydration, configure the remote with `--checkout hydrate`
+or set `drs.skipsmudge` to `false`.
 
 ## Debugging Workflow
 
@@ -553,14 +352,3 @@ git drs ls-files --long
 git drs ls-files --drs
 ls -la .git/drs/
 ```
-
-## Removed Commands
-
-If you see old notes mentioning these, ignore them:
-
-- `git drs fetch`
-- `git drs list`
-- `git drs upload`
-- `git drs download`
-
-Those were removed from the cleaned CLI surface.

@@ -41,6 +41,12 @@ jobs:
           path: syfon
           ref: ${{ steps.syfon-ref.outputs.ref }}
 
+      - name: Cache pinned Syfon image
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/git-drs-calypr-syfon.tar
+          key: gen3-syfon-image-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.syfon-ref.outputs.ref }}
+
       - name: Install kind
         uses: helm/kind-action@v1.15.0
         with:
@@ -63,6 +69,7 @@ jobs:
           TEST_SYFON_ROOT: ${{ github.workspace }}/syfon
           CALYPR_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
           CALYPR_STATE_DIR: ${{ runner.temp }}/git-drs-calypr-${{ github.run_id }}-${{ github.run_attempt }}
+          CALYPR_SYFON_IMAGE_ARCHIVE: ${{ runner.temp }}/git-drs-calypr-syfon.tar
         run: tests/calypr/run.sh all
 
       - name: Upload sanitized diagnostics

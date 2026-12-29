@@ -15,56 +15,47 @@ The important command split is:
 
 - `git pull` updates Git history and checkout state
 - `git drs pull` hydrates tracked pointer files already present in the checkout
-- `git drs push` performs the managed data push path: metadata registration, upload when needed, and then the Git push flow
+- `git drs push` uploads required payloads, registers their records, and publishes Git refs
 - plain `git push` is plain Git only
 
-## Current Package Ownership
+## Go package layout
 
-The current codebase is organized around a few clear owners:
-
-- `cmd/...`
-  - CLI entrypoints and command-local workflow
-  - commands may still own substantial logic when that logic is specific to one command
-- `internal/transfer`
-  - upload/download execution
-  - pull/push progress rendering
-- `internal/filter`
-  - clean/smudge logic
-  - long-running Git filter-process protocol handling
-  - skip-smudge behavior
-- `internal/lookup`
-  - scoped DRS object lookup and record matching
-- `internal/gitrepo`
-  - repo-local Git wiring
-  - `.gitattributes` tracking manipulation
-  - repo-local path/config helpers
-- `internal/remoteruntime`
-  - live remote runtime/client assembly from stored config
-  - credential refresh/bootstrap needed to build a working client context
-- `internal/config`
-  - persisted repo config model and config I/O
-- `internal/precommit_cache`
-  - pre-commit cache layout, JSON types, and shared cache-path helpers
-  - not the owner of hook policy
+| Path | Responsibility |
+| --- | --- |
+| `cmd/...` | CLI flags, argument parsing, and command workflows |
+| `pkg/git` | Git config, worktree paths, and path matching |
+| `pkg/git/attributes` | Tracking and routing rules in `.gitattributes` |
+| `pkg/git/filter` | Clean, smudge, and the filter-process protocol |
+| `pkg/git/setup` | Repository initialization and hook installation |
+| `pkg/lfs` | Pointer inventory across refs, history, index, and worktree |
+| `pkg/lfs/cache` | Local payload storage paths, verification, and download locks |
+| `pkg/lfs/pointer` | Git LFS and Git DRS pointer formats |
+| `pkg/drs` | Remote configuration, credentials, and connection setup |
+| `pkg/drs/lookup` | DRS object reads, bulk checksum queries, and project matching |
+| `pkg/drs/preset` | Embedded catalog of built-in DRS remotes |
+| `pkg/drs/record` | DRS object construction, checksums, and local metadata storage |
+| `pkg/drs/reconcile` | Record copying, registration, and verification |
+| `pkg/drs/terra` | Terra DRS Hub and AnVIL metadata and access resolution |
+| `pkg/transfer/globus` | Globus credentials and transfer jobs |
+| `pkg/transfer/{download,upload,progress}` | Payload transfer, upload registration, and terminal progress rendering |
+| `pkg/logger` | Repository logs and HTTP diagnostics |
+| `tests/testutils` | Shared test fixtures |
 
 ## Repository-Local State
 
 `git-drs` keeps local state under `.git/drs/`.
 
-The important split is:
+The DRS object records in `.git/drs/lfs/objects` are used by commands such as
+`git drs push` and `git drs query`. The previous pre-commit path cache is obsolete.
 
-- `.git/drs/lfs/objects`
-  - authoritative local DRS metadata objects
-  - consumed directly by commands such as `git drs push` and `git drs query`
-- `.git/drs/pre-commit`
-  - rebuildable local cache for path/OID/external URL bookkeeping
-  - currently written by `git drs precommit` and `git drs add-url`
+## Follow a workflow through the code
 
-The pre-commit cache is non-authoritative and safe to rebuild. The local DRS metadata objects are the real local source of truth.
+### Configure a DRS remote
 
-## Current Workflow Paths
-
-### Setup path
+Start in [the remote add command](../cmd/remote/add/unified.go).
+[Remote config](../pkg/drs/config.go) writes the settings.
+[Connection setup](../pkg/drs/connection.go) uses those settings to open the
+configured remote.
 
 The provider-neutral `git drs remote add [name] <endpoint-or-alias> ...` is the
 standard entrypoint for connecting a repository. Provider selection, scope,
@@ -78,64 +69,65 @@ That path:
 
 You can still run `git drs init` explicitly, but the normal onboarding path is `remote add`.
 
-### Push path
+### Push tracked data
+
+Start in [the push command](../cmd/push/main.go). It scans Git history using
+[the LFS inventory](../pkg/lfs/history.go) and hands the objects to
+[upload synchronization](../pkg/transfer/upload/sync.go).
 
 `git drs push`:
 
 - traverses newly reachable Git objects and extracts every supported LFS/DRS pointer
-- subtracts the remote `refs/git-drs/synced/*` acknowledgment history
+- subtracts the remote `refs/git-drs/synced-v2/*` acknowledgment history
 - negotiates only unsatisfied content-addressed objects with Syfon
-- registers only missing scoped records
-- uploads only missing local payload bytes
+- uploads required local payloads in batches
+- registers missing scoped records after each batch uploads
 - pushes Git refs and then advances the synchronization acknowledgment
 
 The acknowledgment ref is remote synchronization state, not a local cursor. It allows a later invocation from another clone to recover objects that arrived through plain `git push`. Removing a path does not delete its DRS record while the pointer remains reachable from retained Git history; cleanup is a separate retention operation.
 
-The managed push path runs directly through the current Syfon client/runtime stack.
+### Hydrate a checkout
 
-### Pull path
+Start in [the pull command](../cmd/pull/main.go). It selects the pointers
+and passes batches to [the downloader](../pkg/transfer/download/batch.go).
 
 `git drs pull`:
 
 - scans tracked pointer files in the current checkout
-- resolves matching DRS records for the configured remote scope
-- downloads payload bytes into the local cache/object area
+- resolves records and download access in bounded batches
+- downloads payload bytes into the local cache
 - hydrates worktree files
 
 It does not run `git pull`.
 
-Go callers that need to pull payloads without invoking the binary or opening a
-Git checkout can use the public `client` package:
+Go callers can pass an authenticated Syfon SDK client directly to
+`download.PullFiles` when pulling payloads into an ordinary directory.
 
 ```go
 import (
-	"context"
-
-	"github.com/calypr/git-drs/client"
+	"github.com/calypr/git-drs/pkg/transfer/download"
+	syfon "github.com/calypr/syfon/client"
 )
 
-drs, err := client.New(client.Options{
-	Endpoint:     "https://syfon.example.org",
-	AccessToken:  token,
-	Organization: "org",
-	Project:      "project",
-})
+sdk, err := syfon.New("https://syfon.example.org", syfon.WithBearerToken(token))
 if err != nil {
 	return err
 }
-
-err = drs.Pull(ctx, client.PullOptions{
-	Root: "/executor/input",
-	Files: []client.File{
+return download.PullFiles(ctx, sdk, download.PullOptions{
+	Organization: "org",
+	Project:      "project",
+	Root:         "/executor/input",
+	Files: []download.PullFile{
 		{Path: "data/sample.bam", OID: sha256, Size: size},
 	},
 })
 ```
 
-This API takes the DRS scope and destination explicitly. It does not read
-Git configuration, inspect the current checkout, populate the Git-LFS cache,
-or update the Git index. The existing CLI `git drs pull` remains the
-checkout-oriented adapter.
+Callers migrating from `github.com/calypr/git-drs/client` can use
+`pointer.ParseCanonical` in `pkg/lfs/pointer` for strict Git LFS parsing and
+`setup.Initialize` in `pkg/git/setup` for Git setup. Use `git drs remote add gen3`
+to configure a repository remote. The CLI `git drs pull` handles the Git checkout and
+index while `download.PullFiles` writes verified payloads to the given root.
 
 ### Filter path
 
@@ -145,22 +137,27 @@ Git clean/smudge/filter-process integration is handled by the current filter sta
 - `git-drs smudge`
 - `git-drs filter`
 
-These commands use `internal/filter` plus `internal/transfer` rather than an old custom transfer-agent model.
+These commands use `pkg/git/filter` for Git integration and `pkg/transfer/download` to acquire missing payloads.
 
-## Pre-Commit Ownership
+The long-running filter resolves its DRS remote on the first cache miss
+that requires a download. Clean requests, cache hits, and smudge skips can
+finish using local state.
 
-The current hook story is narrower than older versions of the repo:
+## Pre-commit hook
 
-- `git drs precommit`
-  - reads staged Git content only
-  - updates the rebuildable `.git/drs/pre-commit` cache
-  - does not perform network I/O
-- `git drs add-url`
-  - writes a pointer file
-  - writes authoritative local DRS metadata
-  - updates the pre-commit cache for local coherence
+`git drs init` installs a local hook that runs `git drs precommit`. The hook
+checks staged Git blobs and asks for confirmation before committing oversized
+files directly to Git. Files staged as Git LFS or DRS pointers are exempt.
+The hook works offline.
 
-Neither plain `git push` nor `git drs push` depends on the pre-commit cache for remote registration.
+To run the Terra fixtures, use:
+
+```bash
+go test ./pkg/drs/terra ./pkg/transfer/download ./cmd/addref ./cmd/pull ./cmd/filter ./cmd/smudge
+```
+
+The [live Terra test](terra-signed-url-test.md) requires Google ADC and
+permission to read its test object.
 
 ## Development Notes
 

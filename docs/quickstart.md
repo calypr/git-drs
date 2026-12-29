@@ -1,66 +1,13 @@
-# Quick Start
+# Quick start
 
-This page is intentionally minimal. It gets a new user from zero to a working `git-drs` repository with as little explanation as possible.
+Connect a Git repository to Calypr and run your first data transfer.
 
-If you want the workflow explained after setup, continue to [Getting Started](getting-started.md).
+## 1. Install git-drs
 
-## 1. Install `git-drs`
+Follow the [installation guide](installation.md). Check that Git can find the
+executable with `git drs version`.
 
-Set the release you want to install before running the commands below:
-
-```bash
-export GIT_DRS_VERSION=v0.7.11
-```
-
-- [GitHub Releases](https://github.com/calypr/git-drs/releases)
-
-=== "macOS (Apple Silicon)"
-
-    ```bash
-    curl -L -o "git-drs-darwin-arm64-${GIT_DRS_VERSION}.tar.gz" \
-      "https://github.com/calypr/git-drs/releases/download/${GIT_DRS_VERSION}/git-drs-darwin-arm64-${GIT_DRS_VERSION}.tar.gz"
-    tar -xzf "git-drs-darwin-arm64-${GIT_DRS_VERSION}.tar.gz"
-    install -m 0755 git-drs "$HOME/.local/bin/git-drs"
-    ```
-
-=== "macOS (Intel)"
-
-    ```bash
-    curl -L -o "git-drs-darwin-amd64-${GIT_DRS_VERSION}.tar.gz" \
-      "https://github.com/calypr/git-drs/releases/download/${GIT_DRS_VERSION}/git-drs-darwin-amd64-${GIT_DRS_VERSION}.tar.gz"
-    tar -xzf "git-drs-darwin-amd64-${GIT_DRS_VERSION}.tar.gz"
-    install -m 0755 git-drs "$HOME/.local/bin/git-drs"
-    ```
-
-=== "Linux (x86_64)"
-
-    ```bash
-    curl -L -o "git-drs-linux-amd64-${GIT_DRS_VERSION}.tar.gz" \
-      "https://github.com/calypr/git-drs/releases/download/${GIT_DRS_VERSION}/git-drs-linux-amd64-${GIT_DRS_VERSION}.tar.gz"
-    tar -xzf "git-drs-linux-amd64-${GIT_DRS_VERSION}.tar.gz"
-    install -m 0755 git-drs "$HOME/.local/bin/git-drs"
-    ```
-
-=== "Linux (arm64)"
-
-    ```bash
-    curl -L -o "git-drs-linux-arm64-${GIT_DRS_VERSION}.tar.gz" \
-      "https://github.com/calypr/git-drs/releases/download/${GIT_DRS_VERSION}/git-drs-linux-arm64-${GIT_DRS_VERSION}.tar.gz"
-    tar -xzf "git-drs-linux-arm64-${GIT_DRS_VERSION}.tar.gz"
-    install -m 0755 git-drs "$HOME/.local/bin/git-drs"
-    ```
-
-=== "Windows"
-
-    There is no packaged Windows release in this flow. Build `git-drs` from source instead.
-
-Verify:
-
-```bash
-git-drs version
-```
-
-## 2. Choose A Preset And Credential Source
+## 2. Choose a preset and credential source
 
 See the non-secret server defaults included with your installed release:
 
@@ -91,40 +38,39 @@ Typical flow:
 5. Save it somewhere stable.
 
 On the command line, refer to the file as `file:~/.gen3/credentials.json`.
-Other supported credential sources are `env:VARIABLE`, `helper:NAME`,
-`profile:NAME`, and `stdin`. Do not put a token or password directly in
-`--credential`.
+See [remote configuration](commands.md#git-drs-remote-add-name-endpoint-or-alias-flags) for the credential sources available for each authentication method.
 
-## 3. Connect An Existing Repository
+## 3. Connect an existing repository
 
 ```bash
-git clone <repo-url>
-cd <repo-name>
-git drs remote add production calypr --scope <organization/project> \
+git clone 'https://git.example.org/team/data.git'
+cd data
+git drs remote add origin calypr --scope example-org/example-project \
   --credential file:~/.gen3/credentials.json
 git drs pull
 ```
 
-Use this path when the repository already contains tracked pointers and you want local file contents.
+Replace the example URL and scope with the values for your repository.
 
-## 4. Start A New Repository
+## 4. Start a new repository
 
 ```bash
 mkdir my-data-repo
 cd my-data-repo
 git init
-git drs remote add production calypr --scope <organization/project> \
+git remote add origin 'https://git.example.org/team/my-data-repo.git'
+git drs remote add origin calypr --scope example-org/example-project \
   --credential file:~/.gen3/credentials.json
 git drs track "*.bam"
 git add .gitattributes
 git commit -m "Configure tracked files"
 ```
 
-`production` is the local remote name and `calypr` is the preset. If the preset
-name is also a suitable local name, the shorter form is
-`git drs remote add calypr ...`.
+Use your Git repository URL and your Calypr organization and project.
+The Git and DRS remotes both use the name `origin` so `git drs push` can
+publish the Git branch after data synchronization.
 
-## 5. Day-One Commands
+## 5. Update, hydrate, and publish
 
 Update Git history:
 
@@ -146,7 +92,7 @@ git drs push
 
 Use plain `git push` only when you intentionally want Git-only ref updates without the managed `git-drs` upload/registration path.
 
-## Read Next
+## Read next
 
 - [Getting Started](getting-started.md) for the workflow model
 - [Commands Reference](commands.md) for exact command behavior

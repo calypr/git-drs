@@ -1,16 +1,17 @@
 package track
 
 import (
+	"github.com/calypr/git-drs/pkg/git/attributes"
+
 	"context"
 	"fmt"
 
-	"github.com/calypr/git-drs/internal/gitrepo"
 	"github.com/spf13/cobra"
 )
 
 var (
-	gitLFSTrackPatterns = gitrepo.TrackPatterns
-	gitLFSListPatterns  = gitrepo.ListTrackedPatterns
+	gitLFSTrackPatterns = attributes.TrackPatterns
+	gitLFSListPatterns  = attributes.ListTrackedPatterns
 )
 
 var Cmd = NewCommand()

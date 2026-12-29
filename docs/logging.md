@@ -25,6 +25,12 @@ Each linked worktree has its own log. Ordinary CLI log messages also go to
 stderr. HTTP diagnostics and messages about skipped unsupported access methods
 go only to the log file.
 
+When a command fails, the repository log includes the command name and its
+redacted final error, including argument and flag failures. Commands outside a
+checkout can still run and report errors on stderr. If an existing repository
+log cannot be opened, git-drs warns on stderr and continues. `add-url --repo`
+uses the selected repository's log.
+
 ## Diagnose a push
 
 At the default `info` level, the repository log records push stages and
@@ -37,7 +43,7 @@ On failure, the upload plan records how many files and bytes completed and
 how many files remain. The final push error identifies the phase that failed,
 including Git ref publication and the synchronization acknowledgment.
 
-Failed Syfon and storage HTTP attempts appear in the repository log even
+Failed Syfon and storage HTTP attempts appear at `error` level in the log even
 when a later retry succeeds. Entries include the method, URL without query
 parameters, elapsed time, HTTP status or network error, and server request
 IDs when available. During a push, the file OID links HTTP attempts to the

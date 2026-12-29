@@ -7,7 +7,7 @@ package clean
 //
 // git configures this command as the clean filter when
 //
-//	filter.lfs.clean = git-drs clean -- %f
+//	filter.drs.clean = git-drs clean -- %f
 //
 // is set in the repository config (written by `git drs init`).
 
@@ -16,9 +16,10 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/calypr/git-drs/internal/drslog"
-	internalfilter "github.com/calypr/git-drs/internal/filter"
-	"github.com/calypr/git-drs/internal/lfs"
+	"github.com/calypr/git-drs/pkg/git/filter"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
+
+	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
 )
 
@@ -33,7 +34,7 @@ the object to the configured DRS server.
 
 This command is intended to be configured as the git clean filter:
 
-  git config filter.lfs.clean 'git-drs clean -- %f'`,
+  git config filter.drs.clean 'git-drs clean -- %f'`,
 	Hidden: true,
 	Args:   cobra.ExactArgs(1),
 	RunE:   runClean,
@@ -46,13 +47,13 @@ func runClean(cmd *cobra.Command, args []string) error {
 	}
 
 	pathname := args[0]
-	logger := drslog.GetLogger()
+	logger := logger.GetLogger()
 	logger.Debug("clean: starting", "pathname", pathname)
 
-	_, lfsRoot, err := lfs.GetGitRootDirectories(ctx)
+	_, lfsRoot, err := cache.GetGitRootDirectories(ctx)
 	if err != nil {
 		return fmt.Errorf("clean: resolve LFS root: %w", err)
 	}
 
-	return internalfilter.CleanContent(ctx, lfsRoot, pathname, os.Stdin, os.Stdout, logger)
+	return filter.CleanContent(ctx, lfsRoot, pathname, os.Stdin, os.Stdout, logger)
 }

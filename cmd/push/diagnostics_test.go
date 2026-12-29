@@ -6,15 +6,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/calypr/git-drs/internal/drslog"
+	"github.com/calypr/git-drs/pkg/logger"
 )
 
 func TestPushArgumentErrorIsLoggedAtBoundary(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "git-drs.log")
-	if _, err := drslog.NewLogger(logPath, false); err != nil {
+	if _, err := logger.NewLogger(logPath, false); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = drslog.Close() })
+	t.Cleanup(func() { _ = logger.Close() })
 
 	err := Cmd.Args(Cmd, []string{"origin", "private-extra-value"})
 	if err == nil {

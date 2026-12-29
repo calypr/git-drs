@@ -25,7 +25,7 @@ func NewCommand() *cobra.Command {
 	return cmd
 }
 
-// addFlags registers optional expected SHA256 checksum.
+// addFlags retains legacy flags so the manifest handler can report how to migrate.
 func addFlags(cmd *cobra.Command) {
 	cmd.Flags().String(
 		"sha256",
@@ -37,8 +37,8 @@ func addFlags(cmd *cobra.Command) {
 		"",
 		"Storage scheme for object-key mode (for example: s3 or gs)",
 	)
-	cmd.Flags().Bool("recursive", false, "Deprecated: Globus directories and wildcards are detected automatically")
-	_ = cmd.Flags().MarkDeprecated("recursive", "Globus directories and wildcards are detected automatically")
+	cmd.Flags().Bool("recursive", false, "Legacy Globus recursion flag")
+	_ = cmd.Flags().MarkDeprecated("recursive", "use a TSV manifest")
 	cmd.Flags().Bool("dry-run", false, "Probe and validate the manifest without writing records or a commit")
 	cmd.Flags().String("manifest", "", "Optional TSV manifest supplying path, size, and sha256 for Globus collections")
 	cmd.Flags().StringP("remote", "r", "", "Target DRS remote")

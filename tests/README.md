@@ -1,6 +1,11 @@
 # Testing Git DRS
 
-Developer test suites for `git-drs` (local and remote integration). These are intentionally heavier than CI smoke tests.
+Use `go test ./...` for the regular Go suite and `make coverage-html-full`
+for the coverage report used by CI. Pull requests also run the Docker-backed
+Syfon tests and the Calypr scenarios.
+
+The shell suites below exercise configured local or remote deployments.
+Use a test project and repository for these runs.
 
 See also: [E2E Modes + Local Setup](../docs/e2e-modes-and-local-setup.md)
 
@@ -16,9 +21,9 @@ For a user-driven test against real Globus Auth and Transfer services, see the
 - `curl`
 - `shasum`
 
-## Env-first workflow (all six tests)
+## Configure the shell suites
 
-All six e2e scripts in this directory are designed to run from environment variables loaded from `git-drs/.env` by default.
+The six shell suites listed below read `git-drs/.env` by default.
 
 Variable precedence:
 
@@ -57,7 +62,6 @@ GEN3_PROFILE=<profile_name>
 TEST_GITHUB_TOKEN=
 TEST_COLLAB_USER_EMAIL=
 
-TEST_PRINT_TOKEN=true
 TEST_CLEANUP_RECORDS=true
 TEST_STRICT_CLEANUP=true
 ```
@@ -69,7 +73,7 @@ TEST_STRICT_CLEANUP=true
   - multipart/resume checks
   - LFS compatibility path
 - `tests/e2e-gen3-remote-addurl.sh`
-  - add-url with known SHA and unknown SHA placeholder path
+  - add-url manifest registration with two existing S3 objects and known SHA-256 checksums
 - `tests/e2e-local-full.sh`
   - wrapper for full suite in `local` server mode
 - `tests/e2e-local-addurl.sh`
@@ -81,43 +85,35 @@ TEST_STRICT_CLEANUP=true
 
 ## Quick runs
 
+Run these commands from the repository root.
+
 ### Remote full
 
 ```bash
-cd /Users/peterkor/Desktop/BMEG/drs-server-complex/git-drs
-
 bash tests/e2e-gen3-remote-full.sh
 ```
 
 ### Local full
 
 ```bash
-cd /Users/peterkor/Desktop/BMEG/drs-server-complex/git-drs
-
 bash tests/e2e-local-full.sh
 ```
 
 ### Local add-url
 
 ```bash
-cd /Users/peterkor/Desktop/BMEG/drs-server-complex/git-drs
-
 bash tests/e2e-local-addurl.sh
 ```
 
 ### Monorepo remote
 
 ```bash
-cd /Users/peterkor/Desktop/BMEG/drs-server-complex/git-drs
-
 bash tests/monorepos/e2e-monorepo-remote.sh
 ```
 
 ### Monorepo local
 
 ```bash
-cd /Users/peterkor/Desktop/BMEG/drs-server-complex/git-drs
-
 TEST_PARALLEL_WORKERS=24 \
 bash tests/monorepos/e2e-monorepo-local.sh
 ```
@@ -169,8 +165,12 @@ If bucket credentials are preconfigured, keep `TEST_CREATE_BUCKET_BEFORE_TEST=fa
 - `expected first resumable multipart upload attempt to fail`
   - multipart path not triggered (threshold/binary mismatch)
 
-## Coverage test script
+## Standalone tools
 
-Script: `tests/coverage-test.sh`
-
-This is a broader environment-sensitive developer script and is heavier than standard e2e suites.
+- [Terra DRS Hub harness](terra-drs-hub/README.md) runs against local TDR
+  and Hub checkouts.
+- `tests/scripts/bench_pull_inventory.py` measures exact-path pull discovery
+  with an existing `git-drs` binary. Pass `--hydrated` to measure a populated
+  worktree.
+- `tests/scripts/anvil-add-ref-commands.sh` converts an AnVIL export into
+  `git drs add-ref` commands.

@@ -13,13 +13,36 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/drsobject"
-	"github.com/calypr/git-drs/internal/testutils"
+	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/record"
+	"github.com/calypr/git-drs/pkg/git"
+
+	"github.com/calypr/git-drs/tests/testutils"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestPushUploadOptionsUseRepositorySettings(t *testing.T) {
+	testutils.SetupTestGitRepo(t)
+	require.NoError(t, git.SetConfig(map[string]string{
+		"lfs.concurrenttransfers": "7",
+		"drs.multipart-threshold": "10",
+	}))
+	options, err := pushUploadOptions(t.Context(), drs.Gen3ServerType, true)
+	require.NoError(t, err)
+	require.Equal(t, 7, options.Tuning.UploadConcurrency)
+	require.Equal(t, int64(10*1024*1024), options.Tuning.MultiPartThreshold)
+	require.True(t, options.Tuning.ForceUpload)
+	require.True(t, filepath.IsAbs(options.WorktreeRoot))
+	require.True(t, filepath.IsAbs(options.ObjectsRoot))
+	require.True(t, filepath.IsAbs(options.DRSObjectsRoot))
+
+	local, err := pushUploadOptions(t.Context(), drs.LocalServerType, false)
+	require.NoError(t, err)
+	require.Equal(t, 1, local.Tuning.UploadConcurrency)
+	require.False(t, local.Tuning.ForceUpload)
+}
 
 func TestPushCmdArgs(t *testing.T) {
 	// Test with no arguments (valid)
@@ -46,7 +69,7 @@ func TestPushRun_LoadConfigError(t *testing.T) {
 func TestPushRun_DefaultRemoteError(t *testing.T) {
 	tmpDir := testutils.SetupTestGitRepo(t)
 	// Create config with no remotes and no default
-	testutils.CreateTestConfig(t, tmpDir, &config.Config{})
+	testutils.CreateTestConfig(t, tmpDir, &drs.Config{})
 
 	err := Cmd.RunE(Cmd, []string{})
 	assert.Error(t, err)
@@ -54,10 +77,10 @@ func TestPushRun_DefaultRemoteError(t *testing.T) {
 
 func TestPushRun_ReadOnlyTerraRemoteExplainsWhatWasNotPushed(t *testing.T) {
 	tmpDir := testutils.SetupTestGitRepo(t)
-	testutils.CreateTestConfig(t, tmpDir, &config.Config{
+	testutils.CreateTestConfig(t, tmpDir, &drs.Config{
 		DefaultRemote: "anvil",
-		Remotes: map[config.Remote]config.RemoteSelect{
-			"anvil": {Terra: &config.TerraRemote{
+		Remotes: map[drs.Remote]drs.RemoteSelect{
+			"anvil": {Terra: &drs.TerraRemote{
 				Endpoint: "https://data.terra.bio",
 				Mode:     "read-only",
 			}},
@@ -186,9 +209,9 @@ func testPushPublicationOrder(t *testing.T, mode string) {
 	runPushGit(t, repo, "symbolic-ref", "HEAD", "refs/heads/main")
 	runPushGit(t, repo, "remote", "add", "origin", remote)
 	runPushGit(t, repo, "config", "drs.multipart-threshold", "1")
-	testutils.CreateTestConfig(t, repo, &config.Config{
-		Remotes: map[config.Remote]config.RemoteSelect{
-			"origin": {Local: &config.LocalRemote{
+	testutils.CreateTestConfig(t, repo, &drs.Config{
+		Remotes: map[drs.Remote]drs.RemoteSelect{
+			"origin": {Local: &drs.LocalRemote{
 				BaseURL: server.URL, Organization: "org", ProjectID: "proj", Bucket: "bucket",
 			}},
 		},
@@ -214,7 +237,7 @@ func testPushPublicationOrder(t *testing.T, mode string) {
 	require.NoError(t, os.WriteFile(cache, []byte(payload), 0600))
 	if retarget {
 		methods := []drsapi.AccessMethod{{Type: "s3", AccessUrl: &drsapi.AccessURL{Url: "s3://bucket/" + targetKey}}}
-		require.NoError(t, drsobject.WriteObject(filepath.Join(repo, ".git", "drs", "lfs", "objects"), &drsapi.DrsObject{
+		require.NoError(t, record.WriteObject(filepath.Join(repo, ".git", "drs", "lfs", "objects"), &drsapi.DrsObject{
 			Id: "existing-did", Size: int64(len(payload)), AccessMethods: &methods,
 			Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: oid}},
 		}, oid))

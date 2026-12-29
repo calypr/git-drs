@@ -1,7 +1,5 @@
 # E2E Modes And Local Setup
 
-> The single-object and Globus `add-url` examples on this page describe the previous command. See [the current manifest command](commands.md#git-drs-add-url-manifesttsv).
-
 This guide documents how `git-drs` test suites run in:
 
 - `remote` mode (Gen3 token auth)
@@ -61,7 +59,6 @@ GEN3_PROFILE=<profile_name>
 TEST_GITHUB_TOKEN=
 TEST_COLLAB_USER_EMAIL=
 
-TEST_PRINT_TOKEN=true
 TEST_CLEANUP_RECORDS=true
 TEST_STRICT_CLEANUP=true
 ```
@@ -135,8 +132,6 @@ Notes:
 ## Local full E2E: runbook
 
 ```bash
-cd /Users/peterkor/Desktop/BMEG/drs-server-complex/git-drs
-
 bash tests/e2e-local-full.sh
 ```
 
@@ -150,15 +145,12 @@ What it covers:
 ## Local add-url E2E: runbook
 
 ```bash
-cd /Users/peterkor/Desktop/BMEG/drs-server-complex/git-drs
-
 bash tests/e2e-local-addurl.sh
 ```
 
 What it covers:
 
-- known-sha add-url path (`--sha256 <real hash>`)
-- unknown-sha add-url path (placeholder pointer OID)
+- TSV manifest import for pre-existing S3 objects with SHA-256 values
 - push/register + pull hydration checks
 
 ## Monorepo E2E (remote and local)
@@ -166,8 +158,6 @@ What it covers:
 Remote:
 
 ```bash
-cd /Users/peterkor/Desktop/BMEG/drs-server-complex/git-drs
-
 TEST_SERVER_MODE=remote \
 GEN3_PROFILE="<profile_name>" \
 TEST_DRS_URL="https://<drs-host>" \
@@ -180,8 +170,6 @@ bash tests/monorepos/e2e-monorepo-remote.sh
 Local:
 
 ```bash
-cd /Users/peterkor/Desktop/BMEG/drs-server-complex/git-drs
-
 TEST_DRS_URL="http://localhost:8080" \
 TEST_ORGANIZATION="<organization>" \
 TEST_PROJECT_ID="<project_id>" \

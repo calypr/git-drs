@@ -74,7 +74,7 @@ The value is trimmed, and the header and field are omitted if it is unset,
 empty, or only whitespace. It is read from the process environment for each
 resolution and is not stored in Git config, pointers, or cached metadata.
 Object and access-URL requests use the header for `add-ref` (including manifests),
-`query`, `pull`, and checkout hydration through both Git filter modes, including
+`pull`, and checkout hydration through both Git filter modes, including
 direct TDR resolution and Hub's metadata fallback. Storage downloads retain
 their provider-supplied headers. Existing cached files do not need a new resolution.
 
@@ -203,5 +203,4 @@ references. Do not use `git drs push` for a Terra remote.
   request headers, or resolved access URLs. Access URLs are temporary and are
   resolved again at download time.
 
-For pointer details, see [Pointer files](pointer-files.md). For the prototype
-design and acceptance criteria, see [AnVIL/Terra POC](anvil-terra-poc.md).
+See [pointer formats and reference state](pointer-files.md) for what Git stores.

@@ -29,7 +29,6 @@ git drs init [flags]
 Common flags:
 
 - `--transfers <n>`: concurrent transfers
-- `--upsert`: enable upsert behavior for push/register flows
 - `--multipart-threshold <mib>`: multipart threshold in MiB (default 128)
 - `--enable-data-client-logs`: enable lower-level client logging
 
@@ -47,7 +46,7 @@ an authenticated committed endpoint, confirm it with:
 git config --local --add drs.trusted-endpoint https://drs.example.org
 ```
 
-See [Client Access-Method Selection Policy](access-method-selection-and-authentication.md)
+See [Access-method selection](access-method-selection-and-authentication.md)
 for the strict versioned schema.
 
 ### `git drs remote add [name] <endpoint-or-alias> [flags]`
@@ -73,9 +72,9 @@ git drs remote add research https://gen3.example.org \
 For a preset, its alias becomes the default local name; for a URL, the name is
 derived from the host. Use the two-argument form to choose a name explicitly.
 `--credential` accepts `env:VARIABLE`, `file:PATH`, `helper:NAME`,
-or `profile:NAME`; it never accepts an inline secret. Other options
-are `--scope`, `--auth`, `--provider`, `--storage`, and `--checkout`. Checkout
-mode is `pointers` or `hydrate`.
+or `profile:NAME`; it never accepts an inline secret. Other options include `--scope`, `--auth`, `--provider`, `--storage`, and
+`--checkout`. Checkout mode is `pointers` or `hydrate`. For Terra,
+`--hub-endpoint` selects [Terra DRS Hub](anvil.md#configure-an-anvil-repository).
 
 Provider values are `auto`, `ga4gh`, `gen3`, `terra`, `cgc`, and `synapse`.
 Built-in aliases resolve `auto` to their catalog provider; a raw HTTPS endpoint
@@ -315,6 +314,13 @@ repository-relative paths are also accepted when there is no local match. Plain
 `pull` recursively selects tracked DRS/Git-LFS files beneath the current directory;
 from the repository root it selects the whole checkout.
 
+HTTP downloads for files up to 32 MiB use two concurrent transfers by default.
+Use `--jobs 1` on a constrained connection or set `--jobs` to a value from 1
+to 4. Larger files transfer one at a time.
+Pull resolves access in bounded batches and checks out each successful
+object as it finishes. A slow, locked, or failed object can leave the
+command waiting or returning an error while other objects in the batch finish.
+
 Access-method policy:
 
 - `auto` is the default. It prefers HTTPS, then Globus among implemented
@@ -345,7 +351,7 @@ Important behavior:
 - git-drs does not switch providers after the first byte request or Globus task
   submission
 
-See [Client Access-Method Selection Policy](access-method-selection-and-authentication.md)
+See [Access-method selection](access-method-selection-and-authentication.md)
 for readiness states and diagnostics.
 
 ### `git drs push [remote-name]`
@@ -367,7 +373,10 @@ What it does:
 
 Notes:
 
-- this is the normal command for tracked data changes
+- use the same name for the Git remote and the DRS remote
+- rerun a failed push from the same checkout and remote
+- existing scoped records may be reused without probing each bucket object.
+  See [recovery for missing payloads](troubleshooting.md#network-timeout-during-push-or-download).
 - there is no provider-specific push command; Globus access methods do not
   change tracking, registration, upload, or Git push behavior
 - plain `git push` does not trigger `git-drs` registration or upload behavior
@@ -449,13 +458,19 @@ Use `--dry-run` to probe without creating records or a commit. A failed import
 can leave registered records or local files; inspect the output and repository
 before retrying.
 
-### `git drs add-ref <drs-id> <path>`
+### `git drs add-ref <drs-uri> <path>`
 
-Add a local pointer file for an existing DRS object. If the source DRS object has a SHA256 checksum, the pointer can use that checksum; otherwise the pointer preserves the source `drs://...` URI directly so hydration can resolve by DRS identity instead of checksum lookup.
+Write a pointer for an existing DRS object. The pointer preserves its DRS
+URI and includes a SHA-256 checksum when the record provides one.
 
 ```bash
 git drs add-ref drs://example/object-id data/object.bin
+git drs add-ref --manifest references.tsv --remote origin --dry-run
 ```
+
+A reference manifest uses tab-separated `drs_uri` and `path` columns.
+Optional `size` and `sha256` columns assert values against the record.
+`--dry-run` validates the references before writing pointers.
 
 `add-ref` also adds an exact read-only `filter=drs` rule for the destination to
 `.gitattributes`. Stage that file together with the pointer so local inventory
@@ -463,7 +478,7 @@ commands such as `git drs ls-files` can discover the reference.
 
 ### `git drs query <drs-id>`
 
-Query a DRS object by ID or checksum.
+Query the configured Syfon server by DRS object ID. Use `--checksum` to look up objects by checksum.
 
 ```bash
 git drs query drs://example/object-id
@@ -491,7 +506,6 @@ Remote behavior on push:
 
 - `git drs push` removes the pointer from the Git tip but does not delete the DRS record or payload
 - historical DRS objects remain available while their pointers are reachable from Git history
-- use the explicit `git drs delete` command when destructive DRS deletion is intended
 
 ### `git drs copy-records [source-remote] <target-remote> <organization/project>`
 
@@ -570,14 +584,3 @@ or git-drs initialization, and does not create a repository log file.
 ```bash
 git drs version
 ```
-
-## Removed Legacy Commands
-
-These commands are gone from the cleaned CLI:
-
-- `git drs fetch`
-- `git drs list`
-- `git drs upload`
-- `git drs download`
-
-If older notes mention them, treat those references as stale.

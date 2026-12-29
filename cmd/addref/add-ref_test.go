@@ -1,6 +1,10 @@
 package addref
 
 import (
+	"github.com/calypr/git-drs/pkg/git"
+	"github.com/calypr/git-drs/pkg/git/attributes"
+	"github.com/calypr/git-drs/pkg/lfs"
+
 	"bytes"
 	"context"
 	"net/http"
@@ -11,12 +15,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/drslog"
-	"github.com/calypr/git-drs/internal/drsobject"
-	"github.com/calypr/git-drs/internal/gitrepo"
-	"github.com/calypr/git-drs/internal/lfs"
-	"github.com/calypr/git-drs/internal/remoteruntime"
+	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/record"
+
+	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/spf13/cobra"
 )
@@ -141,7 +143,7 @@ func TestRunManifestPersistsResolvedObjectMetadata(t *testing.T) {
 	if err := runManifest(cmd, manifest); err != nil {
 		t.Fatalf("runManifest: %v", err)
 	}
-	obj, err := drsobject.ReadObject(gitrepo.DRSObjectsPath, checksum)
+	obj, err := record.ReadObject(git.DRSObjectsPath, checksum)
 	if err != nil {
 		t.Fatalf("read persisted manifest object: %v", err)
 	}
@@ -159,7 +161,7 @@ func TestRunManifestPersistsResolvedObjectMetadata(t *testing.T) {
 func TestCreateDRSPointerPreservesSourceURI(t *testing.T) {
 	obj := &drsapi.DrsObject{Size: 42}
 	path := filepath.Join(t.TempDir(), "pointer")
-	if err := lfs.CreateDRSPointer(obj, path, "drs://example.org/object-1"); err != nil {
+	if err := writeDRSPointer(obj, path, "drs://example.org/object-1"); err != nil {
 		t.Fatalf("CreateDRSPointer error: %v", err)
 	}
 	data, err := os.ReadFile(path)
@@ -178,7 +180,7 @@ func TestCreateDRSPointerIncludesSHA256(t *testing.T) {
 		Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: strings.Repeat("a", 64)}},
 	}
 	path := filepath.Join(t.TempDir(), "pointer")
-	if err := lfs.CreateDRSPointer(obj, path, "drs://source.example/object-1"); err != nil {
+	if err := writeDRSPointer(obj, path, "drs://source.example/object-1"); err != nil {
 		t.Fatalf("CreateDRSPointer error: %v", err)
 	}
 	data, err := os.ReadFile(path)
@@ -211,15 +213,15 @@ func TestAddRefTrackingMakesDRSPointerDiscoverable(t *testing.T) {
 
 	const path = "population_descriptor.tsv"
 	obj := &drsapi.DrsObject{Size: 200184}
-	if err := lfs.CreateDRSPointer(obj, path, "drs://drs.anv0:v2_example"); err != nil {
+	if err := writeDRSPointer(obj, path, "drs://drs.anv0:v2_example"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gitrepo.TrackReadOnly(context.Background(), path); err != nil {
+	if _, err := attributes.TrackReadOnly(context.Background(), path); err != nil {
 		t.Fatal(err)
 	}
 	runGitCmd(t, repo, "add", ".gitattributes", path)
 
-	files, err := lfs.GetTrackedLfsFiles(drslog.NewNoOpLogger())
+	files, err := lfs.GetTrackedLfsFiles(logger.NewNoOpLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,14 +266,14 @@ func TestResolveAddRefObjectUsesSourceAuthorityRemoteCredentials(t *testing.T) {
 	}))
 	defer source.Close()
 
-	cfg := &config.Config{
+	cfg := &drs.Config{
 		DefaultRemote: "primary",
-		Remotes: map[config.Remote]config.RemoteSelect{
-			"primary": {Local: &config.LocalRemote{BaseURL: primary.URL}},
-			"source":  {Local: &config.LocalRemote{BaseURL: source.URL, BasicUsername: "source-user", BasicPassword: "source-pass"}},
+		Remotes: map[drs.Remote]drs.RemoteSelect{
+			"primary": {Local: &drs.LocalRemote{BaseURL: primary.URL}},
+			"source":  {Local: &drs.LocalRemote{BaseURL: source.URL, BasicUsername: "source-user", BasicPassword: "source-pass"}},
 		},
 	}
-	primaryCtx, err := remoteruntime.New(cfg, "primary", drslog.NewNoOpLogger())
+	primaryCtx, err := drs.New(cfg, "primary", logger.NewNoOpLogger())
 	if err != nil {
 		t.Fatalf("create primary runtime: %v", err)
 	}
@@ -311,14 +313,14 @@ func TestResolveAddRefObjectIgnoresPrimaryEvenWhenPrimaryCanResolve(t *testing.T
 	}))
 	defer source.Close()
 
-	cfg := &config.Config{
+	cfg := &drs.Config{
 		DefaultRemote: "primary",
-		Remotes: map[config.Remote]config.RemoteSelect{
-			"primary": {Local: &config.LocalRemote{BaseURL: primary.URL}},
-			"source":  {Local: &config.LocalRemote{BaseURL: source.URL}},
+		Remotes: map[drs.Remote]drs.RemoteSelect{
+			"primary": {Local: &drs.LocalRemote{BaseURL: primary.URL}},
+			"source":  {Local: &drs.LocalRemote{BaseURL: source.URL}},
 		},
 	}
-	primaryCtx, err := remoteruntime.New(cfg, "primary", drslog.NewNoOpLogger())
+	primaryCtx, err := drs.New(cfg, "primary", logger.NewNoOpLogger())
 	if err != nil {
 		t.Fatalf("create primary runtime: %v", err)
 	}
@@ -356,13 +358,13 @@ func TestResolveAddRefObjectUsesSourceAuthorityWhenNoRemoteMatches(t *testing.T)
 	}))
 	defer primary.Close()
 
-	cfg := &config.Config{
+	cfg := &drs.Config{
 		DefaultRemote: "primary",
-		Remotes: map[config.Remote]config.RemoteSelect{
-			"primary": {Local: &config.LocalRemote{BaseURL: primary.URL}},
+		Remotes: map[drs.Remote]drs.RemoteSelect{
+			"primary": {Local: &drs.LocalRemote{BaseURL: primary.URL}},
 		},
 	}
-	primaryCtx, err := remoteruntime.New(cfg, "primary", drslog.NewNoOpLogger())
+	primaryCtx, err := drs.New(cfg, "primary", logger.NewNoOpLogger())
 	if err != nil {
 		t.Fatalf("create primary runtime: %v", err)
 	}

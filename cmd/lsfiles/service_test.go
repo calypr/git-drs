@@ -5,7 +5,7 @@ import (
 	"log/slog"
 	"testing"
 
-	"github.com/calypr/git-drs/internal/lfs"
+	"github.com/calypr/git-drs/pkg/lfs"
 )
 
 func TestCollectRowsMatchesDirectoryOperands(t *testing.T) {

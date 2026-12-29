@@ -1,6 +1,9 @@
 package lsfiles
 
 import (
+	"github.com/calypr/git-drs/pkg/git"
+	"github.com/calypr/git-drs/pkg/lfs"
+
 	"context"
 	"fmt"
 	"log/slog"
@@ -10,12 +13,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/drslog"
-	"github.com/calypr/git-drs/internal/lfs"
-	"github.com/calypr/git-drs/internal/lookup"
-	"github.com/calypr/git-drs/internal/pathspec"
-	"github.com/calypr/git-drs/internal/remoteruntime"
+	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/lookup"
+
+	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
 
@@ -31,10 +32,12 @@ type fileRow struct {
 }
 
 var (
-	loadConfig      = config.LoadConfig
-	resolveRemote   = func(cfg *config.Config, name string) (config.Remote, error) { return cfg.GetRemoteOrDefault(name) }
-	newRemoteClient = func(cfg *config.Config, remote config.Remote, logger *slog.Logger) (*remoteruntime.GitContext, error) {
-		return remoteruntime.New(cfg, remote, logger)
+	loadConfig    = drs.LoadConfig
+	resolveRemote = func(cfg *drs.Config, name string) (drs.Remote, error) {
+		return cfg.GetRemoteOrDefault(name)
+	}
+	newRemoteClient = func(cfg *drs.Config, remote drs.Remote, logger *slog.Logger) (*drs.Connection, error) {
+		return drs.New(cfg, remote, logger)
 	}
 	loadLFSInventory = func(gitRemoteName, gitRemoteLocation string, branches []string, logger *slog.Logger) (map[string]lfs.LfsFileInfo, error) {
 		if len(branches) == 0 {
@@ -105,7 +108,7 @@ func defaultResolveDefaultRemote() string {
 		return ""
 	}
 	for _, remote := range remotes {
-		if remote == config.ORIGIN {
+		if remote == drs.ORIGIN {
 			return remote
 		}
 	}
@@ -116,9 +119,9 @@ func defaultResolveDefaultRemote() string {
 }
 
 func collectRows(ctx context.Context, gitRemoteName, drsRemoteName string, patterns []string, resolveDRS bool) ([]fileRow, error) {
-	logger := drslog.GetLogger()
+	logger := logger.GetLogger()
 
-	var client *remoteruntime.GitContext
+	var client *drs.Connection
 	if resolveDRS {
 		cfg, err := loadConfig()
 		if err != nil {
@@ -194,7 +197,7 @@ func collectRows(ctx context.Context, gitRemoteName, drsRemoteName string, patte
 			seenOIDs[oid] = struct{}{}
 			oids = append(oids, oid)
 		}
-		drsResults, drsLookupErr = lookupScopedObjectsBatch(ctx, client, oids)
+		drsResults, drsLookupErr = lookupScopedObjectsBatch(ctx, client.Client, client.Organization, client.ProjectId, oids)
 	}
 	for _, path := range keys {
 		if !matchesPointerPath(path, patterns) {
@@ -246,7 +249,7 @@ func matchesPointerPath(path string, patterns []string) bool {
 		if pattern == "" {
 			continue
 		}
-		if pathspec.MatchesPattern(path, pattern) {
+		if git.MatchesPattern(path, pattern) {
 			return true
 		}
 		if strings.ContainsAny(pattern, "*?[") {

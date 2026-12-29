@@ -325,7 +325,7 @@ git drs remote add anvil terra
 
 &#35; Download the TSV from AnVIL Data Explorer first.
 manifest=/tmp/anvil-manifest-38dc7537.tsv
-scripts/anvil-add-ref-commands.sh "$manifest" \
+tests/scripts/anvil-add-ref-commands.sh "$manifest" \
   &gt; /tmp/add-anvil-refs.sh
 cat /tmp/add-anvil-refs.sh
 bash /tmp/add-anvil-refs.sh
@@ -445,4 +445,4 @@ cache_oid = sha256("git-drs-anvil-ref:v1\n" + normalized_drs_uri)
 
 ### Questions?
 
-Detailed design and acceptance criteria are in [`docs/anvil-terra-poc.md`](anvil-terra-poc.md).
+See the [current AnVIL guide](https://github.com/calypr/git-drs/blob/main/docs/anvil.md) for setup and commands.

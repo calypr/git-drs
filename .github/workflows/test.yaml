@@ -64,7 +64,7 @@ jobs:
       run: |
         coverage=$(go tool cover -func=coverage/combined.out  | grep total | awk '{print substr($3, 1, length($3)-1)}')
         echo "Total coverage: ${coverage}%"
-        threshold=50
+        threshold=75
         if (( $(echo "$coverage < $threshold" | bc -l) )); then
           echo "❌ Coverage ${coverage}% is below threshold ${threshold}%"
           exit 1

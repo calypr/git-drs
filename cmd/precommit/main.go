@@ -12,8 +12,8 @@ var (
 // Cmd line declaration
 var Cmd = &cobra.Command{
 	Use:   "precommit",
-	Short: "pre-commit hook to update local DRS cache",
-	Long:  "Pre-commit hook that updates the local DRS pre-commit cache",
+	Short: "Warn before committing oversized staged files to Git",
+	Long:  "Warn before committing oversized staged files directly to Git.",
 	Args:  cobra.ExactArgs(0),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return run(cmd.Context())

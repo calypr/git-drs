@@ -31,8 +31,8 @@ Terra provides a separate read-only workflow for existing AnVIL references.
 | User and goal | Workflow | What gets published |
 | --- | --- | --- |
 | Researcher sharing newly generated results | Track local files, commit, then `git drs push` | Git pointers, scoped DRS records, and missing payloads |
-| Steward cataloging existing bucket objects | `git drs add-url`, commit, then managed push | References and metadata without re-uploading existing bytes |
-| Team referencing a Globus collection | Import a directory or quoted wildcard with `add-url` | Explicit pointers for the selected members |
+| Steward cataloging existing bucket objects | `git drs add-url --commit`, then `git push` | References and metadata without re-uploading existing bytes |
+| Team referencing a Globus collection | Add registered DRS URIs with `add-ref` | Explicit pointers for the selected members |
 | Analyst using controlled AnVIL data | `git drs add-ref` through Terra, then ordinary `git push` | Git pointers preserving canonical DRS URIs |
 | Collaborator reproducing an analysis | Clone, configure access, selectively `git drs pull` | Local hydrated files; Git history keeps pointers |
 
@@ -187,16 +187,15 @@ metadata—there is no need to rewrite their committed identity.
    stores it in the local payload cache, and emits a pointer into the Git index.
 3. Git commits the pointer while the worktree can retain the original bytes.
 4. Managed push discovers pointers in reachable Git history, subtracting the
-   history covered by the remote `refs/git-drs/synced/*` acknowledgment.
-5. Syfon negotiation identifies missing scoped metadata and payloads. Existing
-   provider references can be registered without copying their bytes.
+   history covered by the remote `refs/git-drs/synced-v2/*` acknowledgment.
+5. The client uploads required payloads, then registers scoped metadata for
+   each batch. Existing provider references can reuse their stored payloads.
 6. After data synchronization, the command pushes the branch and advances the
    acknowledgment. Missing historical payloads are reported and prevent the
    acknowledgment from advancing.
 
-The pre-commit hook performs local bookkeeping; remote registration does not
-depend on that cache. Removing a pointer from the branch tip does not implicitly
-delete payloads still referenced by historical commits.
+The pre-commit hook checks staged blobs for oversized Git files. Removing a
+pointer from the branch tip preserves payloads that older commits reference.
 
 ---
 
@@ -234,17 +233,19 @@ with repository helpers; provider clients handle remote APIs.
 | Source | Responsibility |
 | --- | --- |
 | [`../cmd/remote/add`](../cmd/remote/add/) | Provider selection, credentials, and repository bootstrap |
-| [`../internal/config`](../internal/config/) / [`../internal/remoteruntime`](../internal/remoteruntime/) | Persisted settings and live provider clients |
-| [`../internal/filter`](../internal/filter/) | Clean, smudge, and filter-process protocol |
-| [`../internal/lfs`](../internal/lfs/) | Pointer parsing, cache paths, and Git-history inventory |
-| [`../internal/drsobject`](../internal/drsobject/) | Local DRS metadata persistence |
-| [`../cmd/push`](../cmd/push/) / [`../internal/transfer`](../internal/transfer/) | Managed synchronization, transfer, and progress |
-| [`../cmd/pull`](../cmd/pull/) | Hydration orchestration |
+| [`../pkg/drs`](../pkg/drs/) | Persisted settings and live provider clients |
+| [`../pkg/git/filter`](../pkg/git/filter/) | Clean, smudge, and filter-process protocol |
+| [Pointer formats](../pkg/lfs/pointer/) / [LFS inventory](../pkg/lfs/) | Pointer parsing and ref, history, index, and worktree scans |
+| [LFS payload cache](../pkg/lfs/cache/) | Local object paths, payload verification, and download locks |
+| [`../pkg/drs/record`](../pkg/drs/record/) | Local DRS metadata persistence |
+| [`../cmd/push`](../cmd/push/) / [`../pkg/transfer/upload`](../pkg/transfer/upload/) | Managed synchronization and uploads |
+| [`../cmd/pull`](../cmd/pull/) / [`../pkg/transfer/download`](../pkg/transfer/download/) | Hydration orchestration and downloads |
+| [`../pkg/transfer/progress`](../pkg/transfer/progress/) | Pull and push progress events and terminal output |
 | [`../cmd/addref`](../cmd/addref/) / [`../cmd/addurl`](../cmd/addurl/) | Reference creation and provider import |
-| [`../internal/resolver`](../internal/resolver/) / [`../internal/lookup`](../internal/lookup/) | Source resolution and scoped object lookup |
-| [`../internal/globusauth`](../internal/globusauth/) | Globus authorization and token refresh |
+| [`../pkg/drs/terra`](../pkg/drs/terra/) / [`../pkg/drs`](../pkg/drs/) | Source resolution and scoped object lookup |
+| [`../pkg/transfer/globus`](../pkg/transfer/globus/) | Globus authorization and token refresh |
 
-Start a code walkthrough with `../internal/filter/clean.go`, then
+Start a code walkthrough with `../pkg/git/filter/clean.go`, then
 `cmd/push/main.go` and `cmd/push/sync_refs.go`, followed by `cmd/pull/main.go`.
 
 ---
@@ -256,7 +257,7 @@ then hydrates it in a second clone. It requires:
 
 - Git and a `git-drs` binary on `PATH`; see [installation](installation.md).
 - An empty writable Git repository, with permission to push branch and
-  `refs/git-drs/synced/*` refs.
+  `refs/git-drs/synced-v2/*` refs.
 - A writable Syfon endpoint and an authorized `organization/project` scope.
 - Server-side bucket mapping provisioned for that scope by a steward.
 - A Gen3 credential file stored outside the repository.
@@ -334,7 +335,7 @@ git drs push origin
 git drs ls-files --drs
 ```
 
-Managed push registers/uploads the object, pushes `main`, and updates the remote
+Managed push uploads the payload, registers its record, pushes `main`, and updates the remote
 synchronization acknowledgment. The inventory command adds DRS lookup details.
 
 Create a fresh consumer clone to demonstrate retrieval without relying on the
@@ -378,20 +379,16 @@ export GIT_DRS_GLOBUS_DESTINATION_COLLECTION='<destination-collection-id>'
 git config --local --add drs.remote.origin.globus-destination-path \
   '<destination-collection-id>=/collection/path/to/git-drs-walkthrough'
 
-git drs add-url 'globus://<source-collection-id>/release/**/*.bam' \
-  external/reads --dry-run
-git drs add-url 'globus://<source-collection-id>/release/**/*.bam' \
-  external/reads
+git drs add-ref --manifest globus-references.tsv --remote origin
 git add .gitattributes external/reads
 git commit -m 'Reference existing Globus reads'
-git drs push origin
-git drs pull -I 'external/reads/**'
-git drs push origin
+git push
+git drs pull --access-method globus -I 'external/reads/**'
 ```
 
-The first push registers references without uploading the Globus source bytes.
-Pull transfers selected members into the local cache and hydrates the worktree.
-The final push publishes checksums learned from placeholder hydration.
+The TSV contains `drs_uri` and `path` columns for already registered Globus
+objects. Pull transfers the referenced objects into the cache and hydrates the
+worktree.
 
 The destination mapping is the repository's path **as seen by the collection**,
 which may differ from its local filesystem path. If consent is required, repeat

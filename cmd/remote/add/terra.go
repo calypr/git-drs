@@ -5,9 +5,9 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/calypr/git-drs/cmd/initialize"
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/drslog"
+	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/git/setup"
+	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
 )
 
@@ -27,17 +27,17 @@ var TerraCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if err := initialize.EnsureInitialized(drslog.GetLogger()); err != nil {
+		if err := setup.EnsureInitialized(logger.GetLogger()); err != nil {
 			return fmt.Errorf("failed to initialize repository: %w", err)
 		}
 
-		newConfig, err := config.UpdateRemote(config.Remote(remoteName), config.RemoteSelect{
-			Terra: &config.TerraRemote{Endpoint: endpoint, Auth: terraAuth, Mode: terraMode},
+		newConfig, err := drs.UpdateRemote(drs.Remote(remoteName), drs.RemoteSelect{
+			Terra: &drs.TerraRemote{Endpoint: endpoint, Auth: terraAuth, Mode: terraMode},
 		})
 		if err != nil {
 			return fmt.Errorf("failed to update remote config: %w", err)
 		}
-		fmt.Printf("Added remote '%s'. Config: %v\n", remoteName, newConfig.GetRemote(config.Remote(remoteName)))
+		fmt.Printf("Added remote '%s'. Config: %v\n", remoteName, newConfig.GetRemote(drs.Remote(remoteName)))
 		return nil
 	},
 }

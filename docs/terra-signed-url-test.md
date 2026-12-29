@@ -20,7 +20,7 @@ Run it with:
 ```sh
 gcloud auth application-default login
 export GOOGLE_PROJECT=your-authorized-billing-project
-GIT_DRS_TERRA_DOWNLOAD_INTEGRATION=1 go test -v ./internal/resolver \
+GIT_DRS_TERRA_DOWNLOAD_INTEGRATION=1 go test -v ./pkg/transfer/download \
   -run '^TestTerraDRSResolvesSignedURLAndDownloadsBytes$'
 ```
 

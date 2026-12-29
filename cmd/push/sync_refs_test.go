@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/calypr/git-drs/internal/testutils"
+	"github.com/calypr/git-drs/tests/testutils"
 )
 
 func TestReadRemoteSyncRefs(t *testing.T) {

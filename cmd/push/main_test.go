@@ -3,7 +3,7 @@ package push
 import (
 	"testing"
 
-	"github.com/calypr/git-drs/internal/lfs"
+	"github.com/calypr/git-drs/pkg/lfs"
 )
 
 func TestCountUniqueOIDsDeduplicates(t *testing.T) {

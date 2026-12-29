@@ -107,8 +107,24 @@ EOF
 }
 
 build_candidate() {
+  local archive=${CALYPR_SYFON_IMAGE_ARCHIVE:-}
+  if [[ -n "$archive" && -s "$archive" ]] &&
+      docker load --input "$archive" &&
+      [[ "$(docker image inspect "$SYFON_IMAGE" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')" == "$SYFON_COMMIT" ]]; then
+    log "reusing Syfon image $SYFON_IMAGE for pinned commit $SYFON_COMMIT"
+    record_time syfon-image-ready
+    return
+  fi
+
   log "building candidate Syfon image $SYFON_IMAGE"
-  docker build --tag "$SYFON_IMAGE" "$syfon_root"
+  docker build --tag "$SYFON_IMAGE" --label "org.opencontainers.image.revision=$SYFON_COMMIT" "$syfon_root"
+  record_time syfon-image-ready
+  if [[ -n "$archive" ]]; then
+    if ! { docker save --output "$archive.tmp" "$SYFON_IMAGE" && mv -f "$archive.tmp" "$archive"; }; then
+      rm -f "$archive.tmp"
+      log "could not save the Syfon image archive, continuing with the built image"
+    fi
+  fi
 }
 
 build_client() {

@@ -1,48 +1,26 @@
-# Git DRS
+# git-drs
 
----
-# NOTICE
+[![Coverage](https://github.com/calypr/git-drs/actions/workflows/test.yaml/badge.svg)](https://github.com/calypr/git-drs/actions/workflows/test.yaml)
 
-`git-drs` is not a pure GA4GH DRS client. It targets Syfon/Gen3-style DRS workflows and uses extensions where repo-scale behavior requires them.
+Version large datasets with Git and a Data Repository Service (DRS). Git stores
+small pointer files, while payloads stay in provider storage. `git drs push`
+uploads required payloads, registers their DRS records, and publishes Git refs.
+`git drs pull` hydrates pointer files in your checkout.
 
----
+Track local files with Git LFS-compatible pointers, reference existing DRS
+objects, or index objects already stored in S3. The client supports multiple
+remotes and Globus-backed downloads.
 
-[![Tests](https://github.com/calypr/git-drs/actions/workflows/test.yaml/badge.svg)](https://github.com/calypr/git-drs/actions/workflows/test.yaml)
+> Made for [Syfon](https://github.com/calypr/syfon) deployments.
 
-**Git/DRS orchestration with Git-compatible pointer workflows**
+## Quick start
 
-`git-drs` manages:
-
-- remote Gen3/Syfon configuration
-- local DRS metadata
-- pointer-aware push/pull orchestration
-- bucket-scoped object reference workflows
-
-## Key Features
-
-- unified Git/data workflow around DRS-backed pointers
-- Gen3/Syfon integration
-- multiple remotes in one repository
-- explicit file tracking and hydration
-- metadata-only reference support for existing bucket objects
-
-## How It Works
-
-At a high level:
-
-1. configure a remote for one `organization/project`
-2. let `remote add` bootstrap repo-local `git-drs` state if needed
-3. track file patterns with `git drs track`
-4. add and commit with normal Git
-5. remove tracked pointers from Git with `git drs rm`; this does not delete remote DRS records or payloads
-6. run `git drs push` for managed metadata registration/upload plus Git push
-7. hydrate pointer files later with `git drs pull`
-
-## Quick Start
+[Install git-drs](docs/installation.md), then run these commands from a
+checkout with a Git remote named `origin`.
 
 ```bash
 git drs install
-git drs remote add production https://example-gen3.org --provider gen3 \
+git drs remote add origin https://example-gen3.org --provider gen3 \
   --scope example-org/example-project --auth provider-helper:gen3-profile \
   --credential file:/path/to/credentials.json
 git drs track "*.bam"
@@ -54,36 +32,13 @@ git drs ls-files --all
 git drs pull -I "*.bam"
 ```
 
-## Current CLI Shape
+## Git and DRS commands
 
-The cleaned CLI intentionally removed legacy commands:
-
-- removed:
-  - `git drs fetch`
-  - `git drs list`
-  - `git drs upload`
-  - `git drs download`
-- `git drs pull` is hydration-only
-- `git drs ls-files` lists visible files and directories; use `--all` for
-  the tracked DRS/LFS pointer inventory
-- the unified `git drs remote add` takes scope through
-  `--scope <organization/project>`
-
-Example:
-
-```bash
-git drs remote add production calypr --scope example-org/example-project \
-  --credential file:/path/to/credentials.json
-```
-
-Current command split:
-
-- `git drs push` is the managed data push path
-- plain `git push` is plain Git only
-- `git drs pull` hydrates tracked pointer files already present in the checkout
-- `git drs ls-files` lists visible files and directories; use `--all` for
-  the tracked DRS/LFS pointer inventory
-- `git drs add-url` indexes existing S3 objects from a TSV manifest, with optional pointer commits
+- `git pull` updates Git history. Run `git drs pull` to hydrate the current checkout.
+- `git drs push` synchronizes payloads and records before publishing Git refs.
+- `git drs add-ref` references existing DRS records, including Globus-backed objects.
+- `git drs add-url` indexes existing S3 objects from a TSV manifest.
+- `git drs rm` removes tracked paths from the index and worktree. Remote records and payloads remain available to older commits.
 
 ## Bucket Mapping Model
 
@@ -116,9 +71,12 @@ Push and pull depend on server-side bucket mapping for the requested scope. That
 ## Documentation
 
 - [Documentation Home](docs/index.md)
+- [Installation](docs/installation.md)
 - [Getting Started](docs/getting-started.md)
 - [Commands Reference](docs/commands.md)
 - [Access-Method Selection](docs/access-method-selection-and-authentication.md)
+- [Globus workflow](docs/globus-add-url.md)
+- [AnVIL workflow](docs/anvil.md)
 - [Logging](docs/logging.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [Developer Guide](docs/developer-guide.md)

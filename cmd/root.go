@@ -7,8 +7,6 @@ import (
 	"github.com/calypr/git-drs/cmd/bucket"
 	"github.com/calypr/git-drs/cmd/clean"
 	"github.com/calypr/git-drs/cmd/copyrecords"
-	deleteCmd "github.com/calypr/git-drs/cmd/delete"
-	"github.com/calypr/git-drs/cmd/deleteproject"
 	"github.com/calypr/git-drs/cmd/filter"
 	"github.com/calypr/git-drs/cmd/initialize"
 	"github.com/calypr/git-drs/cmd/install"
@@ -56,8 +54,6 @@ func init() {
 	RootCmd.AddCommand(addref.Cmd)
 	RootCmd.AddCommand(addurl.Cmd)
 	RootCmd.AddCommand(auth.Cmd)
-	RootCmd.AddCommand(deleteCmd.Cmd)
-	RootCmd.AddCommand(deleteproject.Cmd)
 	RootCmd.AddCommand(query.Cmd)
 	RootCmd.AddCommand(bucket.Cmd)
 	RootCmd.AddCommand(track.Cmd)

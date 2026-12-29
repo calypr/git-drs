@@ -1,27 +1,14 @@
 package initialize
 
 import (
-	"context"
 	"fmt"
-	"log/slog"
-	"os"
-	"path/filepath"
-	"strconv"
-	"strings"
-	"time"
 
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/drslog"
-	"github.com/calypr/git-drs/internal/gitrepo"
+	"github.com/calypr/git-drs/pkg/git/setup"
+	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
 )
 
-var (
-	transfers            = 1
-	upsert               bool
-	multiPartThreshold   = config.DefaultMultipartThresholdMiB
-	enableDataClientLogs bool
-)
+var options = setup.DefaultOptions()
 
 // Cmd line declaration
 var Cmd = &cobra.Command{
@@ -37,235 +24,19 @@ var Cmd = &cobra.Command{
 		return nil
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
-		logg := drslog.GetLogger()
-		if err := InitializeRepo(logg); err != nil {
+		logg := logger.GetLogger()
+		if err := setup.Initialize(logg, options); err != nil {
 			return err
 		}
-		logg.Debug(fmt.Sprintf("Using %d concurrent transfers", transfers))
+		logg.Debug(fmt.Sprintf("Using %d concurrent transfers", options.Transfers))
 		return nil
 	},
 }
 
-// InitializeRepo applies git-drs repository-local setup to the current git repository.
-// It is safe to call repeatedly.
-func InitializeRepo(logg *slog.Logger) error {
-	paths, err := gitrepo.ResolveRepositoryPaths(context.Background())
-	if err != nil {
-		return fmt.Errorf("error: not in a git repository. Please run this command in the root of your git repository")
-	}
-
-	// create config file if it doesn't exist
-	err = config.CreateEmptyConfig()
-	if err != nil {
-		return fmt.Errorf("error: unable to create config file: %v", err)
-	}
-
-	// load the config
-	_, err = config.LoadConfig()
-	if err != nil {
-		logg.Debug(fmt.Sprintf("We should probably fix this: %v", err))
-		return fmt.Errorf("error: unable to load config file: %v", err)
-	}
-
-	// create drs directories
-	drsDir := paths.DRSDir()
-	drsLfsObjsDir := paths.DRSObjectsDir()
-	if err := os.MkdirAll(drsDir, 0755); err != nil {
-		return fmt.Errorf("error: unable to create drs directory: %v", err)
-	}
-	if err := os.MkdirAll(drsLfsObjsDir, 0755); err != nil {
-		return fmt.Errorf("error: unable to create drs lfs objects directory: %v", err)
-	}
-
-	err = initGitConfig()
-	if err != nil {
-		return fmt.Errorf("error initializing git-drs repository config: %v", err)
-	}
-
-	// install pre-commit hook
-	err = installPreCommitHook(logg)
-	if err != nil {
-		return fmt.Errorf("error installing pre-commit hook: %v", err)
-	}
-	if err := removeLegacyPrePushHook(logg); err != nil {
-		return fmt.Errorf("error repairing legacy pre-push hook: %v", err)
-	}
-
-	logg.Debug("Git DRS initialized")
-	return nil
-}
-
-// EnsureInitialized applies initialization only when the repository does not
-// already appear to have git-drs local setup installed.
-func EnsureInitialized(logg *slog.Logger) error {
-	initialized, err := isInitialized()
-	if err != nil {
-		return err
-	}
-	if initialized {
-		return removeLegacyPrePushHook(logg)
-	}
-	return InitializeRepo(logg)
-}
-
-func isInitialized() (bool, error) {
-	paths, err := gitrepo.ResolveRepositoryPaths(context.Background())
-	if err != nil {
-		return false, fmt.Errorf("error: not in a git repository. Please run this command in the root of your git repository")
-	}
-
-	if _, err := os.Stat(paths.DRSDir()); err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("error checking git-drs directory: %v", err)
-	}
-
-	if val, err := gitrepo.GetGitConfigString("filter.drs.process"); err != nil || strings.TrimSpace(val) != "git-drs filter" {
-		return false, err
-	}
-	if val, err := gitrepo.GetGitConfigString("filter.drs.clean"); err != nil || strings.TrimSpace(val) != "git-drs clean -- %f" {
-		return false, err
-	}
-	if val, err := gitrepo.GetGitConfigString("filter.drs.smudge"); err != nil || strings.TrimSpace(val) != "git-drs smudge -- %f" {
-		return false, err
-	}
-	if val, err := gitrepo.GetGitConfigString("filter.drs.required"); err != nil || strings.TrimSpace(val) != "true" {
-		return false, err
-	}
-
-	preCommitInstalled, err := hookContains("pre-commit", "git drs precommit")
-	if err != nil {
-		return false, err
-	}
-	if !preCommitInstalled {
-		return false, nil
-	}
-
-	return true, nil
-}
-
-func hookContains(name, marker string) (bool, error) {
-	hooksDir, err := gitrepo.GetGitHooksDir()
-	if err != nil {
-		return false, fmt.Errorf("unable to get hooks directory: %w", err)
-	}
-	content, err := os.ReadFile(filepath.Join(hooksDir, name))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
-	}
-	return strings.Contains(string(content), marker), nil
-}
-
-var noSkipSmudge bool
-
-func initGitConfig() error {
-	configs := map[string]string{
-		"push.autoSetupRemote":    "true",
-		"lfs.allowincompletepush": "false",
-		"lfs.concurrenttransfers": strconv.Itoa(transfers),
-		// Use git-drs as the long-running filter-process handler.
-		// This replaces the default git-lfs smudge/clean per-invocation commands
-		// with a single persistent process that calls the DRS transfer stack directly.
-		"filter.drs.clean":    "git-drs clean -- %f",
-		"filter.drs.smudge":   "git-drs smudge -- %f",
-		"filter.drs.process":  "git-drs filter",
-		"filter.drs.required": "true",
-		// Canonical git-drs config keys consumed by clients.
-		"drs.upsert":                  strconv.FormatBool(upsert),
-		"drs.multipart-threshold":     strconv.Itoa(multiPartThreshold),
-		"drs.enable-data-client-logs": strconv.FormatBool(enableDataClientLogs),
-	}
-
-	if noSkipSmudge {
-		configs["drs.skipsmudge"] = "false"
-	}
-
-	if err := gitrepo.SetGitConfigOptions(configs); err != nil {
-		return fmt.Errorf("unable to write git config: %w", err)
-	}
-	return nil
-}
-
 func init() {
-	Cmd.Flags().IntVarP(&transfers, "transfers", "t", 1, "Number of concurrent transfers")
-	Cmd.Flags().BoolVarP(&upsert, "upsert", "u", false, "Enable upsert for DRS objects")
-	Cmd.Flags().IntVarP(&multiPartThreshold, "multipart-threshold", "m", config.DefaultMultipartThresholdMiB, "Multipart threshold in MiB")
-	Cmd.Flags().BoolVar(&enableDataClientLogs, "enable-data-client-logs", false, "Enable data-client internal logs")
-	Cmd.Flags().BoolVar(&noSkipSmudge, "no-skip-smudge", false, "Disable skipping smudge filter (force downloading file contents during checkout)")
-}
-
-func installPreCommitHook(logger *slog.Logger) error {
-	hooksDir, err := gitrepo.GetGitHooksDir()
-	if err != nil {
-		return fmt.Errorf("unable to locate hooks directory: %w", err)
-	}
-	if err := os.MkdirAll(hooksDir, 0755); err != nil {
-		return fmt.Errorf("unable to create hooks directory: %w", err)
-	}
-
-	hookPath := filepath.Join(hooksDir, "pre-commit")
-	hookBody := `
-# .git/hooks/pre-commit
-exec git drs precommit
-`
-	hookScript := "#!/bin/sh\n" + hookBody
-
-	existingContent, err := os.ReadFile(hookPath)
-	if err == nil {
-		// there is an existing hook, rename it, and let the user know
-		// Backup existing hook with timestamp
-		timestamp := time.Now().Format("20060102T150405")
-		backupPath := hookPath + "." + timestamp
-		if err := os.WriteFile(backupPath, existingContent, 0644); err != nil {
-			return fmt.Errorf("unable to back up existing pre-commit hook: %w", err)
-		}
-		if err := os.Remove(hookPath); err != nil {
-			return fmt.Errorf("unable to remove hook after backing up: %w", err)
-		}
-		logger.Debug(fmt.Sprintf("pre-commit hook updated; backup written to %s", backupPath))
-	}
-	// If there was an error other than expected not existing, return it
-	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("unable to read pre-commit hook: %w", err)
-	}
-
-	err = os.WriteFile(hookPath, []byte(hookScript), 0755)
-	if err != nil {
-		return fmt.Errorf("unable to write pre-commit hook: %w", err)
-	}
-	logger.Debug("pre-commit hook installed")
-	return nil
-}
-
-func removeLegacyPrePushHook(logger *slog.Logger) error {
-	hooksDir, err := gitrepo.GetGitHooksDir()
-	if err != nil {
-		return fmt.Errorf("unable to get hooks directory: %w", err)
-	}
-	hookPath := filepath.Join(hooksDir, "pre-push")
-	content, err := os.ReadFile(hookPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("unable to read pre-push hook: %w", err)
-	}
-	if !strings.Contains(string(content), "git drs pre-push-prepare") {
-		return nil
-	}
-
-	timestamp := time.Now().Format("20060102T150405")
-	backupPath := hookPath + "." + timestamp
-	if err := os.WriteFile(backupPath, content, 0o644); err != nil {
-		return fmt.Errorf("unable to back up legacy pre-push hook: %w", err)
-	}
-	if err := os.Remove(hookPath); err != nil {
-		return fmt.Errorf("unable to remove legacy pre-push hook: %w", err)
-	}
-	logger.Debug(fmt.Sprintf("legacy pre-push hook removed; backup written to %s", backupPath))
-	return nil
+	Cmd.Flags().IntVarP(&options.Transfers, "transfers", "t", options.Transfers, "Number of concurrent transfers")
+	Cmd.Flags().BoolVarP(&options.Upsert, "upsert", "u", false, "Enable upsert for DRS objects")
+	Cmd.Flags().IntVarP(&options.MultipartThresholdMiB, "multipart-threshold", "m", options.MultipartThresholdMiB, "Multipart threshold in MiB")
+	Cmd.Flags().BoolVar(&options.EnableDataClientLogs, "enable-data-client-logs", false, "Enable data-client internal logs")
+	Cmd.Flags().BoolVar(&options.NoSkipSmudge, "no-skip-smudge", false, "Disable skipping smudge filter (force downloading file contents during checkout)")
 }

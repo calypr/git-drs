@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/calypr/git-drs/internal/drslog"
-	"github.com/calypr/git-drs/internal/lfs"
+	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
 )
 
@@ -27,7 +27,7 @@ var Cmd = &cobra.Command{
 }
 
 func run(ctx context.Context, args []string) error {
-	tracked, err := lfs.GetTrackedLfsFiles(drslog.GetLogger())
+	tracked, err := lfs.GetTrackedLfsFiles(logger.GetLogger())
 	if err != nil {
 		return err
 	}
@@ -43,7 +43,12 @@ func run(ctx context.Context, args []string) error {
 	}
 
 	gitArgs := []string{"rm", "--"}
-	gitArgs = append(gitArgs, planned...)
+	for _, path := range planned {
+		// The paths were matched against the LFS inventory literally. Preserve
+		// that meaning when passing them back to Git, which otherwise treats
+		// pathspec metacharacters such as [] and * as patterns.
+		gitArgs = append(gitArgs, ":(literal)"+path)
+	}
 	if err := runCommand("git", gitArgs...); err != nil {
 		return err
 	}

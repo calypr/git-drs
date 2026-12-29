@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/calypr/git-drs/internal/gitrepo"
-	"github.com/calypr/git-drs/internal/testutils"
+	"github.com/calypr/git-drs/pkg/git"
+	"github.com/calypr/git-drs/tests/testutils"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -74,25 +74,25 @@ func TestLocalRemoteAddEnsuresInitialization(t *testing.T) {
 		t.Fatalf("LocalCmd.RunE returned error: %v", err)
 	}
 
-	if _, err := os.Stat(gitrepo.DRSDir); err != nil {
-		t.Fatalf("expected %s to exist: %v", gitrepo.DRSDir, err)
+	if _, err := os.Stat(git.DRSDir); err != nil {
+		t.Fatalf("expected %s to exist: %v", git.DRSDir, err)
 	}
 
-	filterProcess, err := gitrepo.GetGitConfigString("filter.drs.process")
+	filterProcess, err := git.ConfigString("filter.drs.process")
 	if err != nil {
 		t.Fatalf("GetGitConfigString(filter.drs.process): %v", err)
 	}
 	if filterProcess != "git-drs filter" {
 		t.Fatalf("unexpected filter.drs.process: %q", filterProcess)
 	}
-	filterClean, err := gitrepo.GetGitConfigString("filter.drs.clean")
+	filterClean, err := git.ConfigString("filter.drs.clean")
 	if err != nil {
 		t.Fatalf("GetGitConfigString(filter.drs.clean): %v", err)
 	}
 	if filterClean != "git-drs clean -- %f" {
 		t.Fatalf("unexpected filter.drs.clean: %q", filterClean)
 	}
-	filterSmudge, err := gitrepo.GetGitConfigString("filter.drs.smudge")
+	filterSmudge, err := git.ConfigString("filter.drs.smudge")
 	if err != nil {
 		t.Fatalf("GetGitConfigString(filter.drs.smudge): %v", err)
 	}

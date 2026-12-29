@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/drslog"
+	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
 )
 
@@ -22,10 +22,10 @@ var RemoveCmd = &cobra.Command{
 		return nil
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
-		remoteName := config.Remote(args[0])
-		logger := drslog.GetLogger()
+		remoteName := drs.Remote(args[0])
+		logger := logger.GetLogger()
 
-		cfg, err := config.LoadConfig()
+		cfg, err := drs.LoadConfig()
 		if err != nil {
 			return fmt.Errorf("failed to load config: %w", err)
 		}
@@ -47,7 +47,7 @@ var RemoveCmd = &cobra.Command{
 			return fmt.Errorf("remote %q cannot be removed because it is defined in .git-drs/drs-policies.yaml; edit the shared policy to remove it", remoteName)
 		}
 
-		updated, err := config.RemoveRemote(remoteName)
+		updated, err := drs.RemoveRemote(remoteName)
 		if err != nil {
 			return fmt.Errorf("failed to remove remote: %w", err)
 		}

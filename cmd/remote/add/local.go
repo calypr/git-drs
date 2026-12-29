@@ -5,10 +5,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/calypr/git-drs/cmd/initialize"
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/drslog"
-	"github.com/calypr/git-drs/internal/gitrepo"
+	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/git"
+
+	"github.com/calypr/git-drs/pkg/git/setup"
+	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
 )
 
@@ -22,17 +23,17 @@ var LocalCmd = &cobra.Command{
 		url := args[1]
 		scopeArg := args[2]
 
-		if err := initialize.EnsureInitialized(drslog.GetLogger()); err != nil {
+		if err := setup.EnsureInitialized(logger.GetLogger()); err != nil {
 			return fmt.Errorf("failed to initialize repository: %w", err)
 		}
 		if url == "" {
 			return fmt.Errorf("URL cannot be empty")
 		}
-		organization, project, err := parseScopeArg(scopeArg)
+		organization, project, err := drs.ParseScope(scopeArg)
 		if err != nil {
 			return err
 		}
-		scope, err := gitrepo.ResolveBucketScope(organization, project, "", "")
+		scope, err := drs.ResolveBucketScope(organization, project, "", "")
 		if err != nil {
 			scope, err = resolveBucketScopeFromLocalServer(context.Background(), url, strings.TrimSpace(localUsername), strings.TrimSpace(localPassword), organization, project, selectedBucket)
 			if err != nil {
@@ -52,9 +53,9 @@ var LocalCmd = &cobra.Command{
 			return err
 		}
 
-		fmt.Printf("Added remote '%s'. Config: %v\n", remoteName, newConfig.GetRemote(config.Remote(remoteName)))
+		fmt.Printf("Added remote '%s'. Config: %v\n", remoteName, newConfig.GetRemote(drs.Remote(remoteName)))
 		if noSkipSmudge {
-			if err := gitrepo.SetGitConfigOptions(map[string]string{"drs.skipsmudge": "false"}); err != nil {
+			if err := git.SetConfig(map[string]string{"drs.skipsmudge": "false"}); err != nil {
 				return fmt.Errorf("failed to configure skipsmudge: %w", err)
 			}
 		}

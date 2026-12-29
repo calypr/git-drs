@@ -6,16 +6,20 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/calypr/git-drs/internal/config"
-	"github.com/calypr/git-drs/internal/drslog"
-	"github.com/calypr/git-drs/internal/lfs"
-	"github.com/calypr/git-drs/internal/remoteruntime"
-	internaltransfer "github.com/calypr/git-drs/internal/transfer"
+	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/git"
+	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
+
+	"github.com/calypr/git-drs/pkg/logger"
+	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
+	"github.com/calypr/git-drs/pkg/transfer/upload"
 	"github.com/calypr/syfon/client/signedurl"
 	"github.com/spf13/cobra"
 )
@@ -38,7 +42,7 @@ var Cmd = &cobra.Command{
 	Args: func(cmd *cobra.Command, args []string) error {
 		if len(args) > 1 {
 			cmd.SilenceUsage = false
-			if log := drslog.RepositoryLogger(drslog.GetLogger()); log != nil {
+			if log := logger.RepositoryLogger(logger.GetLogger()); log != nil {
 				log.Error("invalid push arguments", "stage", "validate arguments", "received", len(args), "maximum", 1)
 			}
 			return fmt.Errorf("error: accepts at most 1 argument (remote name), received %d\n\nUsage: %s\n\nSee 'git drs push --help' for more details", len(args), cmd.UseLine())
@@ -46,14 +50,14 @@ var Cmd = &cobra.Command{
 		return nil
 	},
 	RunE: func(cmd *cobra.Command, args []string) (retErr error) {
-		myLogger := drslog.GetLogger()
+		myLogger := logger.GetLogger()
 		ctx := cmd.Context()
 		if ctx == nil {
 			ctx = context.Background()
 		}
 		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		log := drslog.RepositoryLogger(myLogger)
+		log := logger.RepositoryLogger(myLogger)
 		start := time.Now()
 		stage := "load configuration"
 		log.InfoContext(ctx, "DRS push started", "force_upload", pushForceUpload)
@@ -62,15 +66,15 @@ var Cmd = &cobra.Command{
 				log.ErrorContext(ctx, "DRS push failed", "stage", stage, "elapsed", time.Since(start), "error", redactGitPushOutput(retErr.Error()))
 			}
 		}()
-		cfg, err := config.LoadConfig()
+		cfg, err := drs.LoadConfig()
 		if err != nil {
 			return err
 		}
 
 		stage = "resolve remote"
-		var remote config.Remote
+		var remote drs.Remote
 		if len(args) > 0 {
-			remote = config.Remote(args[0])
+			remote = drs.Remote(args[0])
 		} else {
 			remote, err = cfg.GetDefaultRemote()
 			if err != nil {
@@ -80,7 +84,7 @@ var Cmd = &cobra.Command{
 		}
 		log = log.With("remote", remote)
 		stage = "initialize remote client"
-		drsClient, err := remoteruntime.New(cfg, remote, myLogger)
+		drsClient, err := drs.New(cfg, remote, myLogger)
 		if err != nil {
 			return err
 		}
@@ -94,7 +98,6 @@ var Cmd = &cobra.Command{
 		}
 
 		log = log.With("organization", drsClient.Organization, "project", drsClient.ProjectId, "bucket", drsClient.BucketName)
-		drsClient.ForceUpload = pushForceUpload
 		stage = "resolve Git refs"
 		state, err := resolveSyncRefState(ctx, string(remote), drsClient)
 		if err != nil {
@@ -123,11 +126,18 @@ var Cmd = &cobra.Command{
 		} else {
 			fmt.Fprintf(os.Stdout, "DRS: checking %d new reachable pointer(s) (%d unique object(s)) since synchronization %s\n", len(lfsFiles), uniqueOIDs, state.AckOID[:12])
 		}
-		progress := internaltransfer.NewUploadProgressRenderer(os.Stderr)
+		progress := transferprogress.NewUpload(os.Stderr)
 		stage = "synchronize DRS objects"
 		log.InfoContext(ctx, "synchronizing DRS objects", "pointers", len(lfsFiles), "objects", uniqueOIDs)
-		ctx = drslog.WithHTTPLogger(ctx, log)
-		if err := internaltransfer.BatchSyncForPush(drsClient, ctx, lfsFiles, progress); err != nil {
+		ctx = logger.WithHTTPLogger(ctx, log)
+		var options upload.Options
+		if len(lfsFiles) > 0 {
+			options, err = pushUploadOptions(ctx, drsClient.RemoteType, pushForceUpload)
+			if err != nil {
+				return err
+			}
+		}
+		if err := upload.Sync(ctx, drsClient, lfsFiles, options, pushReporter{progress}); err != nil {
 			if finishErr := progress.Finish(); finishErr != nil {
 				return fmt.Errorf("failed batch register/upload workflow: %w (progress finalize error: %v)", err, finishErr)
 			}
@@ -159,9 +169,42 @@ func pushRefspec(state syncRefState) string {
 	return strings.TrimSpace(state.TargetOID) + ":" + state.RemoteRef
 }
 
+type pushReporter struct {
+	*transferprogress.UploadProgressRenderer
+}
+
+func (pushReporter) OnStatus(message string) {
+	fmt.Fprintln(os.Stdout, message)
+}
+
+func pushUploadOptions(ctx context.Context, kind drs.RemoteType, forceUpload bool) (upload.Options, error) {
+	gitCommonDir, lfsRoot, err := cache.GetGitRootDirectories(ctx)
+	if err != nil {
+		return upload.Options{}, fmt.Errorf("resolve Git object roots: %w", err)
+	}
+	worktreeRoot, err := git.WorktreeRoot(ctx)
+	if err != nil {
+		return upload.Options{}, fmt.Errorf("resolve upload worktree root: %w", err)
+	}
+	concurrency := 1
+	if kind == drs.Gen3ServerType {
+		concurrency = max(1, int(git.ConfigInt("lfs.concurrenttransfers", 4)))
+	}
+	return upload.Options{
+		ObjectsRoot:    filepath.Join(lfsRoot, "objects"),
+		DRSObjectsRoot: (git.RepositoryPaths{CommonDir: gitCommonDir}).DRSObjectsDir(),
+		WorktreeRoot:   worktreeRoot,
+		Tuning: upload.Tuning{
+			ForceUpload:        forceUpload,
+			MultiPartThreshold: git.ConfigInt("drs.multipart-threshold", drs.DefaultMultipartThresholdMiB) * 1024 * 1024,
+			UploadConcurrency:  concurrency,
+		},
+	}, nil
+}
+
 func init() {
 	Cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
-		if log := drslog.RepositoryLogger(drslog.GetLogger()); log != nil {
+		if log := logger.RepositoryLogger(logger.GetLogger()); log != nil {
 			log.Error("invalid push flag", "stage", "parse flags", "cause", redactGitPushOutput(err.Error()))
 		}
 		return err

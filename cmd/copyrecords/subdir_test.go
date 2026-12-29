@@ -53,7 +53,7 @@ func TestLocalSourceFromSubdirectoryIncludesRepositoryFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chdir(oldWD) })
-	records, err := loadLocalSource(context.Background(), "Org", "Proj")
+	records, err := loadLocalSource(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

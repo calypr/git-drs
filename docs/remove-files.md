@@ -30,7 +30,7 @@ What happens later, when the deletion is committed and pushed:
 - `git drs push` does not delete the remote DRS record or stored payload
 - historical Git commits can continue to refer to the DRS object
 
-Use `git drs delete` when you explicitly intend to delete a DRS metadata record. Stored-payload cleanup is handled by the storage audit and retention system, not by `git drs rm` or normal push.
+Use the project's storage audit and retention workflow to clean up DRS metadata and stored payloads.
 
 ### Use `git rm` for ordinary Git-managed files
 

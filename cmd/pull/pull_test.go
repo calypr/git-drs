@@ -113,6 +113,65 @@ func TestReplaceCheckoutFileReportsCopyAndCleansCanceledStage(t *testing.T) {
 	}
 }
 
+func TestFilesHaveSameContent(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "first")
+	second := filepath.Join(dir, "second")
+	if err := os.WriteFile(first, []byte("same bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(second, []byte("same bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if same, err := filesHaveSameContent(first, second); err != nil || !same {
+		t.Fatalf("identical files = (%t, %v), want (true, nil)", same, err)
+	}
+	if err := os.WriteFile(second, []byte("different"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if same, err := filesHaveSameContent(first, second); err != nil || same {
+		t.Fatalf("different files = (%t, %v), want (false, nil)", same, err)
+	}
+	if _, err := filesHaveSameContent(first, filepath.Join(dir, "missing")); !os.IsNotExist(err) {
+		t.Fatalf("missing second file error = %v, want os.ErrNotExist", err)
+	}
+}
+
+func TestCheckCheckoutDestination(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "payload")
+	payload := filepath.Join(dir, "staged")
+	content := []byte("verified payload")
+	if err := os.WriteFile(payload, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pointer := pointerFile{Size: int64(len(content))}
+	if err := checkCheckoutDestination(dst, payload, pointer); err != nil {
+		t.Fatalf("missing destination: %v", err)
+	}
+	if err := os.WriteFile(dst, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkCheckoutDestination(dst, payload, pointer); err != nil {
+		t.Fatalf("destination matching staged payload: %v", err)
+	}
+	if err := os.WriteFile(dst, []byte("user edit"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkCheckoutDestination(dst, payload, pointer); err == nil || !strings.Contains(err.Error(), "modified checkout file") {
+		t.Fatalf("modified destination error = %v, want refusal", err)
+	}
+	if err := os.Remove(dst); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dst, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkCheckoutDestination(dst, payload, pointer); err == nil || !strings.Contains(err.Error(), "non-regular") {
+		t.Fatalf("non-regular destination error = %v, want refusal", err)
+	}
+}
+
 func resetPullFlagsForTest() {
 	includePatterns = nil
 	dryRun = false

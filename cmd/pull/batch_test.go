@@ -28,6 +28,21 @@ import (
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
 
+func TestPullDownloadSessionNeedsCheckoutVerification(t *testing.T) {
+	session := &pullDownloadSession{results: map[string]pullDownloadResult{}}
+	if session.needsCheckoutVerification() {
+		t.Fatal("empty session needs checkout verification")
+	}
+	session.results["already-verified"] = pullDownloadResult{}
+	if session.needsCheckoutVerification() {
+		t.Fatal("session without unverified download needs checkout verification")
+	}
+	session.results["fresh-download"] = pullDownloadResult{verifyOnCheckout: true}
+	if !session.needsCheckoutVerification() {
+		t.Fatal("session with fresh download does not need checkout verification")
+	}
+}
+
 func TestPullSignsEachBatchBeforeDownloadingIt(t *testing.T) {
 	resetPullFlagsForTest()
 	t.Cleanup(resetPullFlagsForTest)

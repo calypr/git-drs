@@ -994,7 +994,7 @@ func checkoutPointerBytesMatch(content []byte, file pointerFile) bool {
 	}
 	wantOID := strings.TrimSpace(file.Oid)
 	if lfs.IsDRSURI(wantOID) {
-		if oid != wantOID {
+		if normalizeDRSPointerOID(oid) != normalizeDRSPointerOID(wantOID) {
 			return false
 		}
 	} else if !strings.EqualFold(hash.NormalizeChecksum(oid), hash.NormalizeChecksum(wantOID)) {
@@ -1016,7 +1016,7 @@ func indexedCheckoutPointerMatches(info lfs.LfsFileInfo, file pointerFile) bool 
 		return false
 	}
 	if lfs.IsDRSURI(info.Oid) || lfs.IsDRSURI(file.Oid) {
-		if info.Oid != file.Oid {
+		if normalizeDRSPointerOID(info.Oid) != normalizeDRSPointerOID(file.Oid) {
 			return false
 		}
 	} else if !strings.EqualFold(hash.NormalizeChecksum(info.Oid), hash.NormalizeChecksum(file.Oid)) {

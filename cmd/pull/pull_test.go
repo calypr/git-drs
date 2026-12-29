@@ -91,12 +91,10 @@ func TestReplaceCheckoutFilePreservesPreviousFileOnCopyFailure(t *testing.T) {
 func TestReplaceCheckoutFileReportsCopyAndCleansCanceledStage(t *testing.T) {
 	dir := t.TempDir()
 	dst := filepath.Join(dir, "data.bin")
-	if err := os.WriteFile(dst, []byte("pointer"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	payload := []byte("downloaded content")
 	sum := sha256.Sum256(payload)
 	pointer := pointerFile{Oid: hex.EncodeToString(sum[:]), Size: int64(len(payload))}
+	writePointerFile(t, dst, pointer.Oid, strconv.FormatInt(pointer.Size, 10))
 	var progress []int64
 	if _, _, err := replaceCheckoutFile(context.Background(), dst, io.NopCloser(bytes.NewReader(payload)), pointer, 0o644, func(n int64) { progress = append(progress, n) }); err != nil {
 		t.Fatal(err)
@@ -1410,10 +1408,7 @@ func TestCheckedOutContentCleansBackToPointer(t *testing.T) {
 	if err := os.WriteFile(cachePath, payload, 0o644); err != nil {
 		t.Fatalf("write cache: %v", err)
 	}
-	pointerText := fmt.Sprintf("version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %d\n", oid, len(payload))
-	if err := os.WriteFile(filepath.Join(repo, "data", "file.bin"), []byte(pointerText), 0o644); err != nil {
-		t.Fatalf("write indexed pointer: %v", err)
-	}
+	writePointerFile(t, filepath.Join(repo, "data", "file.bin"), oid, strconv.Itoa(len(payload)))
 	runGitCmdTest(t, repo, "add", "data/file.bin")
 
 	progress := internaltransfer.NewPullProgressRenderer(io.Discard)
@@ -1695,7 +1690,7 @@ func TestGitIndexHelpersUseLiteralPathsFromSubdirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	status := runGitOutputTest(t, repo, "status", "--short")
-	if strings.TrimSpace(status) != " M "+otherPath {
+	if strings.TrimRight(status, "\r\n") != " M "+otherPath {
 		t.Fatalf("refresh changed a path outside the literal selection: %q", status)
 	}
 }

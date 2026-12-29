@@ -108,11 +108,6 @@ func hasResolvableAccessMethod(obj *drsapi.DrsObject) bool {
 	return false
 }
 
-func localObjectHasResolvableAccessMethod(objectsRoot, oid string) bool {
-	obj, err := record.ReadObject(objectsRoot, oid)
-	return err == nil && hasResolvableAccessMethod(obj)
-}
-
 func (s *batchSyncSession) executeUploadPlan(candidates []uploadCandidate) (retErr error) {
 	threshold := s.rt.Tuning.MultiPartThreshold
 	if threshold <= 0 {

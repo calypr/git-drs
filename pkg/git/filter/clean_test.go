@@ -332,6 +332,23 @@ func TestCleanContentPreservesIndexedDRSPointerForHydratedPayload(t *testing.T) 
 	}
 }
 
+func TestIndexRefreshUsesEmbeddedChecksumWithoutCachedPayload(t *testing.T) {
+	lfsRoot := t.TempDir()
+	payload := []byte("hydrated data")
+	pointer := []byte(fmt.Sprintf("version https://calypr.github.io/spec/v1\noid drs://example.org/object\nsize %d\nsha256 %x\n", len(payload), sha256.Sum256(payload)))
+	var out bytes.Buffer
+	if err := cleanRefreshPointer(lfsRoot, "data.bin", bytes.NewReader(payload), &out, pointer, nil, hashIndexedRefreshContent); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out.Bytes(), pointer) {
+		t.Fatalf("output = %q, want original pointer", out.Bytes())
+	}
+	payload[0] = 'H'
+	if err := cleanRefreshPointer(lfsRoot, "data.bin", bytes.NewReader(payload), io.Discard, pointer, nil, hashIndexedRefreshContent); err == nil {
+		t.Fatal("accepted data with a different checksum")
+	}
+}
+
 func TestCleanContentPassesThroughDRSURIWithoutSHA256MapWarning(t *testing.T) {
 	repo := t.TempDir()
 	orig, err := os.Getwd()

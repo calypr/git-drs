@@ -97,15 +97,14 @@ func TestAddURLObjectDoesNotProduceUploadCandidate(t *testing.T) {
 	if err := drsrecord.WriteObject(git.DRSObjectsPath, obj, oid); err != nil {
 		t.Fatalf("write add-url object: %v", err)
 	}
-	if !localObjectHasResolvableAccessMethod(git.DRSObjectsPath, oid) {
-		t.Fatal("expected local add-url metadata to provide a resolvable external payload")
-	}
-
 	session := &batchSyncSession{
 		rt:             &pushRuntime{DRSObjectsRoot: git.DRSObjectsPath},
 		oids:           []string{oid},
 		filesByOID:     map[string]pushFile{oid: {info: lfs.LfsFileInfo{Oid: oid, Name: "data/external.dat"}, paths: []string{"data/external.dat"}}},
 		uploadRequired: map[string]bool{oid: false},
+	}
+	if !hasResolvableAccessMethod(session.localRecord(oid)) {
+		t.Fatal("expected local add-url metadata to provide a resolvable external payload")
 	}
 	candidates, err := session.identifyUploadCandidates()
 	if err != nil {
@@ -113,6 +112,33 @@ func TestAddURLObjectDoesNotProduceUploadCandidate(t *testing.T) {
 	}
 	if len(candidates) != 0 {
 		t.Fatalf("add-url metadata scheduled upload candidates: %+v", candidates)
+	}
+}
+
+func TestLocalRecordReusesReadsAndMissesWithinBatch(t *testing.T) {
+	root := t.TempDir()
+	session := &batchSyncSession{rt: &pushRuntime{DRSObjectsRoot: root}}
+	oid := strings.Repeat("a", 64)
+	if obj := session.localRecord(oid); obj != nil {
+		t.Fatalf("unexpected local record: %+v", obj)
+	}
+	if err := drsrecord.WriteObject(root, &drsapi.DrsObject{Id: "first"}, oid); err != nil {
+		t.Fatal(err)
+	}
+	if obj := session.localRecord(oid); obj != nil {
+		t.Fatalf("miss was read again within the batch: %+v", obj)
+	}
+
+	clear(session.localRecords)
+	first := session.localRecord(oid)
+	if first == nil || first.Id != "first" {
+		t.Fatalf("new batch did not read the record: %+v", first)
+	}
+	if err := drsrecord.WriteObject(root, &drsapi.DrsObject{Id: "second"}, oid); err != nil {
+		t.Fatal(err)
+	}
+	if obj := session.localRecord(oid); obj != first {
+		t.Fatalf("record was read again within the batch: %+v", obj)
 	}
 }
 

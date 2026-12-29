@@ -101,8 +101,7 @@ func (s *batchSyncSession) lookupMetadata(scopedPresence map[string]bool) error 
 			urlOIDs = append(urlOIDs, oid)
 			continue
 		}
-		localObj, err := drsrecord.ReadObject(s.rt.DRSObjectsRoot, oid)
-		if err == nil && localObj != nil && firstAccessURL(localObj) != "" {
+		if localObj := s.localRecord(oid); localObj != nil && firstAccessURL(localObj) != "" {
 			urlOIDs = append(urlOIDs, oid)
 		}
 	}
@@ -193,7 +192,7 @@ func (s *batchSyncSession) planMetadataRegistration() ([]pushRegistration, error
 				return nil, fmt.Errorf("cannot resolve the existing scoped record for oid %s", oid)
 			}
 			s.drsObjByOID[oid] = match
-			if localObj, readErr := drsrecord.ReadObject(s.rt.DRSObjectsRoot, oid); readErr == nil {
+			if localObj := s.localRecord(oid); localObj != nil {
 				if localURL := firstAccessURL(localObj); localURL != "" && localURL != firstAccessURL(match) {
 					obj.Id = match.Id
 					s.drsObjByOID[oid] = obj
@@ -208,7 +207,7 @@ func (s *batchSyncSession) planMetadataRegistration() ([]pushRegistration, error
 			// cache. Its locally stored DRS object is nevertheless actionable
 			// because it points at an existing external object. Register that
 			// metadata without scheduling an upload.
-			if localObjectHasResolvableAccessMethod(s.rt.DRSObjectsRoot, oid) {
+			if hasResolvableAccessMethod(s.localRecord(oid)) {
 				s.drsObjByOID[oid] = obj
 				register(oid, obj)
 				s.uploadRequired[oid] = pendingUpload
@@ -226,15 +225,15 @@ func (s *batchSyncSession) planMetadataRegistration() ([]pushRegistration, error
 			// example one created by add-url) is an intentional metadata change,
 			// however, and must be propagated even when the server can already
 			// resolve the object by checksum.
-			localObj, readErr := drsrecord.ReadObject(s.rt.DRSObjectsRoot, oid)
+			localObj := s.localRecord(oid)
 			localSHA256 := objectSHA256(obj)
-			if s.filesByOID[oid].info.Placeholder && readErr != nil && (localSHA256 == "" || strings.EqualFold(localSHA256, oid)) {
+			if s.filesByOID[oid].info.Placeholder && localObj == nil && (localSHA256 == "" || strings.EqualFold(localSHA256, oid)) {
 				s.drsObjByOID[oid] = match
 				s.uploadRequired[oid] = s.rt.Tuning.ForceUpload || pendingUpload
 				continue
 			}
 			localURL := firstAccessURL(obj)
-			if readErr == nil && localObj != nil {
+			if localObj != nil {
 				localURL = firstAccessURL(localObj)
 			}
 			placeholderRegistered := !s.filesByOID[oid].info.Placeholder || drsrecord.HasPlaceholderChecksum(match, oid)
@@ -455,9 +454,22 @@ func (s *batchSyncSession) buildReusableScopedObject(oid string, existing *drsap
 	return obj, nil
 }
 
+// localRecord caches the original record, including misses, for one push batch.
+func (s *batchSyncSession) localRecord(oid string) *drsapi.DrsObject {
+	if obj, ok := s.localRecords[oid]; ok {
+		return obj
+	}
+	obj, _ := drsrecord.ReadObject(s.rt.DRSObjectsRoot, oid)
+	if s.localRecords == nil {
+		s.localRecords = make(map[string]*drsapi.DrsObject)
+	}
+	s.localRecords[oid] = obj
+	return obj
+}
+
 func (s *batchSyncSession) getOrCreateDRSObjectCandidate(oid string) (*drsapi.DrsObject, error) {
 	file := s.filesByOID[oid].info
-	if localObj, err := drsrecord.ReadObject(s.rt.DRSObjectsRoot, oid); err == nil && localObj != nil {
+	if localObj := s.localRecord(oid); localObj != nil {
 		obj, err := scopedDRSObjectForPush(s.rt, oid, file.Name, file.Size, localObj)
 		if err != nil {
 			return nil, err

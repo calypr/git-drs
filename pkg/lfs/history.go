@@ -32,7 +32,7 @@ func PointerInventoryForObjects(ctx context.Context, targets, exclusions []strin
 
 	var objectIDs []string
 	seen := make(map[string]struct{})
-	for _, record := range bytes.Split(out, []byte{'\n'}) {
+	for record := range bytes.SplitSeq(out, []byte{'\n'}) {
 		if len(record) == 0 {
 			continue
 		}
@@ -49,6 +49,9 @@ func PointerInventoryForObjects(ctx context.Context, targets, exclusions []strin
 
 	var pointers []pointerBlob
 	err = scanSmallGitBlobs(ctx, "", objectIDs, func(oid string, data []byte) {
+		if !bytes.Contains(data, []byte("version ")) {
+			return
+		}
 		if parsed, ok := pointer.Parse(string(data)); ok {
 			pointers = append(pointers, pointerBlob{blobOID: oid, Pointer: parsed})
 		}

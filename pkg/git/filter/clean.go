@@ -247,9 +247,11 @@ func cleanRefreshPointer(lfsRoot, pathname string, content io.Reader, dst io.Wri
 		return fmt.Errorf("refresh index: %s changed size during checkout", pathname)
 	}
 	if gitpointer.IsDRSURI(pointerOID) || gitpointer.IsPlaceholder(pointer) {
-		cachedOID, ok := cachedObjectOID(pointerOID, size, lfsRoot)
-		if !ok || cachedOID != actual {
-			return fmt.Errorf("refresh index: %s changed after checkout", pathname)
+		if declared := indexedPointerSHA256(pointer); declared == "" || declared != actual {
+			cachedOID, ok := cachedObjectOID(pointerOID, size, lfsRoot)
+			if !ok || cachedOID != actual {
+				return fmt.Errorf("refresh index: %s changed after checkout", pathname)
+			}
 		}
 	} else if !strings.EqualFold(pointerOID, actual) {
 		return fmt.Errorf("refresh index: %s changed after checkout", pathname)
@@ -303,16 +305,9 @@ func matchingIndexedDRSPointer(pathname, contentOID string, size int64, lfsRoot 
 	if err != nil {
 		return nil, false
 	}
-	pointerOID, pointerSize, ok := gitpointer.Identity(pointer)
-	placeholder := gitpointer.IsPlaceholder(pointer)
-	if !ok || (!gitpointer.IsDRSURI(pointerOID) && !placeholder) || pointerSize != size {
+	indexed, ok := gitpointer.Parse(string(pointer))
+	if !ok || (!gitpointer.IsDRSURI(indexed.Oid) && !indexed.Placeholder) || indexed.Size != size {
 		return nil, false
-	}
-	// Some DRS services do not publish a SHA256 checksum. In that case compare
-	// the worktree payload with the validated object cached by pull. This keeps
-	// status clean without hiding a same-sized edit made after hydration.
-	if cachedOID, ok := cachedObjectOID(pointerOID, size, lfsRoot); ok && cachedOID == contentOID {
-		return pointer, true
 	}
 	for _, line := range strings.Split(string(pointer), "\n") {
 		fields := strings.Fields(line)
@@ -326,9 +321,13 @@ func matchingIndexedDRSPointer(pathname, contentOID string, size int64, lfsRoot 
 			// Reject malformed sizes even if a future pointer parser becomes
 			// more permissive.
 			if parsed, err := strconv.ParseInt(fields[1], 10, 64); err != nil || parsed != size {
-				return nil, false
+				break
 			}
 		}
+	}
+	// Cache comparison also supports DRS services that omit SHA-256.
+	if cachedOID, ok := cachedObjectOID(indexed.Oid, size, lfsRoot); ok && cachedOID == contentOID {
+		return pointer, true
 	}
 	return nil, false
 }

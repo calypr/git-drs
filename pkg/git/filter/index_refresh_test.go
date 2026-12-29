@@ -55,8 +55,17 @@ func TestIndexPathsCleanChecksOnlyRequestedTrackedPaths(t *testing.T) {
 	}
 	indexGit(t, repo, "add", "--", ".")
 
+	tracePath := filepath.Join(t.TempDir(), "git-trace")
+	t.Setenv("GIT_TRACE", tracePath)
 	if !IndexPathsClean(context.Background(), repo, []string{"file[1].bin"}) {
 		t.Fatal("clean selected path reported dirty")
+	}
+	trace, err := os.ReadFile(tracePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(trace), "git ls-files -v -z -- ':(literal)file[1].bin'") {
+		t.Fatalf("selected flag lookup did not use a literal pathspec: %s", trace)
 	}
 	if IndexPathsClean(context.Background(), repo, []string{"missing.bin"}) {
 		t.Fatal("missing path reported clean")

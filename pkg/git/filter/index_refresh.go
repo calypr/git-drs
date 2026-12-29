@@ -15,7 +15,13 @@ import (
 
 // IndexPathsClean checks selected, ordinary tracked paths from the worktree root.
 func IndexPathsClean(ctx context.Context, worktreeRoot string, paths []string) bool {
-	cmd := exec.CommandContext(ctx, "git", "ls-files", "-v", "-z")
+	batches := gitPathspecBatches(paths)
+	args := []string{"ls-files", "-v", "-z"}
+	if len(batches) == 1 {
+		args = append(args, "--")
+		args = append(args, batches[0]...)
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = worktreeRoot
 	flags, err := cmd.Output()
 	if err != nil {
@@ -52,7 +58,7 @@ func IndexPathsClean(ctx context.Context, worktreeRoot string, paths []string) b
 		return false
 	}
 	defer os.Remove(manifestPath)
-	for _, batch := range gitPathspecBatches(paths) {
+	for _, batch := range batches {
 		args := append([]string{"diff-files", "--quiet", "--"}, batch...)
 		cmd := exec.CommandContext(ctx, "git", args...)
 		cmd.Dir = worktreeRoot

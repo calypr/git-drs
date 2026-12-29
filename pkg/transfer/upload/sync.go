@@ -25,6 +25,7 @@ type batchSyncSession struct {
 	filesByOID     map[string]pushFile
 	oids           []string
 	drsObjByOID    map[string]*drsapi.DrsObject
+	localRecords   map[string]*drsapi.DrsObject
 	existingByHash map[string][]drsapi.DrsObject
 	presentInScope map[string]bool
 	uploadRequired map[string]bool
@@ -95,6 +96,7 @@ func (s *batchSyncSession) status(format string, args ...any) {
 func (s *batchSyncSession) syncObjects(oids []string) error {
 	s.oids = oids
 	clear(s.drsObjByOID)
+	clear(s.localRecords)
 	clear(s.uploadRequired)
 	scopedPresence, err := s.lookupScopedPresence()
 	if err != nil {

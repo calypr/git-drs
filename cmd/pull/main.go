@@ -1008,6 +1008,9 @@ func replaceCheckoutFile(ctx context.Context, dstPath string, src io.ReadCloser,
 	if err != nil {
 		return internalfilter.IndexRefreshReceipt{}, false, err
 	}
+	if err := ctx.Err(); err != nil {
+		return internalfilter.IndexRefreshReceipt{}, false, err
+	}
 	if err := os.Rename(stagePath, dstPath); err != nil {
 		return internalfilter.IndexRefreshReceipt{}, false, err
 	}

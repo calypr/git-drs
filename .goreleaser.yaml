@@ -64,6 +64,7 @@ dist: build/release
 
 release:
   draft: false
+  prerelease: auto
 
 env_files:
   github_token: .github_token

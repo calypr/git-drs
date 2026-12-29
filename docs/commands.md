@@ -30,7 +30,7 @@ Common flags:
 
 - `--transfers <n>`: concurrent transfers
 - `--upsert`: enable upsert behavior for push/register flows
-- `--multipart-threshold <mb>`: multipart threshold in MB
+- `--multipart-threshold <mib>`: multipart threshold in MiB (default 128)
 - `--enable-data-client-logs`: enable lower-level client logging
 
 Use this when you want explicit initialization or to repair repo-local hooks/config. For normal onboarding, `git drs remote add ...` now bootstraps repo-local setup automatically when it is missing.
@@ -361,11 +361,9 @@ What it does:
 
 - resolves local pointer/object metadata
 - discovers all newly reachable LFS/DRS pointer objects in the Git object graph
-- compares them with the remote `refs/git-drs/synced/*` acknowledgment ref
-- registers only missing scoped metadata
-- uploads only missing local payload bytes
-- advances the synchronization acknowledgment only after Git and DRS work succeeds
-- completes the Git push flow
+- uses the scoped `refs/git-drs/synced-v2/*` acknowledgment ref to limit the pointer scan
+- uploads required payloads in batches and then registers their Syfon records
+- publishes the Git branch and advances the acknowledgment after all batches succeed
 
 Notes:
 

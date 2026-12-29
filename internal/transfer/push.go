@@ -9,7 +9,12 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
+	"github.com/calypr/git-drs/internal/config"
+	"github.com/calypr/git-drs/internal/drslog"
 	localdrsobject "github.com/calypr/git-drs/internal/drsobject"
 	"github.com/calypr/git-drs/internal/lfs"
 	"github.com/calypr/git-drs/internal/lookup"
@@ -23,20 +28,16 @@ import (
 )
 
 type batchSyncSession struct {
-	ctx                context.Context
-	rt                 *pushRuntime
-	reporter           UploadProgressReporter
-	filesByOID         map[string]lfs.LfsFileInfo
-	oids               []string
-	drsObjByOID        map[string]*drsapi.DrsObject
-	existingByHash     map[string][]drsapi.DrsObject
-	presentInScope     map[string]bool
-	uploadRequired     map[string]bool
-	skippedUnavailable int
-}
-
-type PushSyncSummary struct {
-	SkippedUnavailable int
+	ctx            context.Context
+	rt             *pushRuntime
+	reporter       UploadProgressReporter
+	filesByOID     map[string]lfs.LfsFileInfo
+	oids           []string
+	drsObjByOID    map[string]*drsapi.DrsObject
+	existingByHash map[string][]drsapi.DrsObject
+	presentInScope map[string]bool
+	uploadRequired map[string]bool
+	unavailable    []string
 }
 
 func (s *batchSyncSession) debug(message string, args ...any) {
@@ -46,63 +47,138 @@ func (s *batchSyncSession) debug(message string, args ...any) {
 }
 
 type uploadCandidate struct {
-	oid  string
-	obj  *drsapi.DrsObject
-	file lfs.LfsFileInfo
-	size int64
-	src  string
+	oid          string
+	obj          *drsapi.DrsObject
+	file         lfs.LfsFileInfo
+	size         int64
+	src          string
+	unregistered bool
+	retarget     bool
+	receipt      string
+}
+
+type pushRegistration struct {
+	oid    string
+	record internalapi.InternalRecord
 }
 
 const metadataLookupBatchSize = 500
 const metadataExistenceBatchSize = 10000
 const metadataRegisterBatchSize = 250
 
-func BatchSyncForPushWithSummary(cl *remoteruntime.GitContext, ctx context.Context, files map[string]lfs.LfsFileInfo, reporter UploadProgressReporter) (PushSyncSummary, error) {
+func BatchSyncForPush(cl *remoteruntime.GitContext, ctx context.Context, files map[string]lfs.LfsFileInfo, reporter UploadProgressReporter) error {
 	session := &batchSyncSession{
 		ctx:            ctx,
 		rt:             newPushRuntime(cl),
 		reporter:       reporter,
 		drsObjByOID:    make(map[string]*drsapi.DrsObject),
-		existingByHash: make(map[string][]drsapi.DrsObject),
-		presentInScope: make(map[string]bool),
 		uploadRequired: make(map[string]bool),
 	}
 	if len(files) == 0 {
-		return PushSyncSummary{}, nil
+		return nil
 	}
 	gitCommonDir, lfsRoot, err := lfs.GetGitRootDirectories(ctx)
 	if err != nil {
-		return PushSyncSummary{}, fmt.Errorf("resolve Git object roots: %w", err)
+		return fmt.Errorf("resolve Git object roots: %w", err)
 	}
 	session.rt.ObjectsRoot = filepath.Join(lfsRoot, "objects")
 	session.rt.DRSObjectsRoot = filepath.Join(gitCommonDir, "drs", "lfs", "objects")
 
 	session.debug("normalizing push files")
 	session.normalizeFiles(files)
-	session.debug("looking up push metadata", "objects", len(session.oids))
-	if err := session.lookupMetadata(); err != nil {
-		return PushSyncSummary{}, err
-	}
-	session.debug("ensuring push metadata registered")
-	if err := session.ensureMetadataRegistered(); err != nil {
-		return PushSyncSummary{}, err
-	}
-
-	session.debug("identifying upload candidates")
-	candidates, err := session.identifyUploadCandidates()
+	log := drslog.RepositoryLogger(session.rt.Logger)
+	log.InfoContext(ctx, "checking push metadata", "objects", len(session.oids))
+	oids := session.oids
+	scopedPresence, err := session.lookupScopedPresence()
 	if err != nil {
-		return PushSyncSummary{}, err
+		return err
 	}
-	session.debug("identified upload candidates", "objects", len(candidates))
-	if len(candidates) == 0 {
-		return PushSyncSummary{SkippedUnavailable: session.skippedUnavailable}, nil
+	total := len(oids)
+	for start := 0; start < total; start += metadataRegisterBatchSize {
+		end := min(start+metadataRegisterBatchSize, total)
+		fmt.Fprintf(os.Stdout, "DRS: synchronizing objects %d-%d of %d\n", start+1, end, total)
+		if err := session.syncObjects(oids[start:end], scopedPresence); err != nil {
+			return err
+		}
 	}
 
-	session.debug("executing upload plan")
-	if err := session.executeUploadPlan(candidates); err != nil {
-		return PushSyncSummary{}, err
+	if len(session.unavailable) > 0 {
+		examples := session.unavailable[:min(len(session.unavailable), 3)]
+		return fmt.Errorf("%d required payload(s) unavailable locally. Restore the original files and rerun git drs push. Missing examples: %s",
+			len(session.unavailable), strings.Join(examples, ", "))
 	}
-	return PushSyncSummary{SkippedUnavailable: session.skippedUnavailable}, nil
+	return nil
+}
+
+func (s *batchSyncSession) syncObjects(oids []string, scopedPresence map[string]bool) error {
+	s.oids = oids
+	clear(s.drsObjByOID)
+	clear(s.uploadRequired)
+	if err := s.lookupMetadata(scopedPresence); err != nil {
+		return err
+	}
+	registrations, err := s.planMetadataRegistration()
+	if err != nil {
+		return err
+	}
+	receipts := make(map[string]string, len(registrations))
+	retargeted := make(map[string]bool)
+	for _, registration := range registrations {
+		oid := registration.oid
+		if !s.uploadRequired[oid] {
+			continue
+		}
+		if s.presentInScope[oid] {
+			existing, err := lookup.FindMatchingRecord(s.existingByHash[oid], s.rt.Scope.Organization, s.rt.Scope.Project)
+			if err != nil {
+				return fmt.Errorf("resolve current upload target for oid %s: %w", oid, err)
+			}
+			retargeted[oid] = firstAccessURL(existing) != firstAccessURL(s.drsObjByOID[oid])
+		}
+		receipt, err := uploadedPushReceiptPath(s.rt, oid, s.filesByOID[oid], s.drsObjByOID[oid])
+		if err != nil {
+			return err
+		}
+		if receipt == "" {
+			continue
+		}
+		if retargeted[oid] {
+			receipt += ".target-v2"
+		}
+		receipts[oid] = receipt
+		if _, err := os.Stat(receipt); err == nil && !s.rt.Tuning.ForceUpload {
+			s.uploadRequired[oid] = false
+			s.debug("resuming metadata registration for uploaded payload", "oid", oid)
+		} else if err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("check upload receipt for oid %s: %w", oid, err)
+		}
+	}
+	unavailableBefore := len(s.unavailable)
+	candidates, err := s.identifyUploadCandidates()
+	if err != nil {
+		return err
+	}
+	for i := range candidates {
+		candidates[i].receipt = receipts[candidates[i].oid]
+		candidates[i].retarget = retargeted[candidates[i].oid]
+	}
+	if len(candidates) > 0 {
+		if err := s.executeUploadPlan(candidates); err != nil {
+			return err
+		}
+	}
+	if len(s.unavailable) > unavailableBefore {
+		return nil
+	}
+	if err := s.registerMetadata(registrations); err != nil {
+		return err
+	}
+	for _, path := range receipts {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove completed upload receipt: %w", err)
+		}
+	}
+	return nil
 }
 
 func (s *batchSyncSession) normalizeFiles(files map[string]lfs.LfsFileInfo) {
@@ -130,13 +206,12 @@ func (s *batchSyncSession) normalizeFiles(files map[string]lfs.LfsFileInfo) {
 	sort.Strings(s.oids)
 }
 
-func (s *batchSyncSession) lookupMetadata() error {
-	s.existingByHash = make(map[string][]drsapi.DrsObject, len(s.oids))
-	s.presentInScope = make(map[string]bool, len(s.oids))
+func (s *batchSyncSession) lookupScopedPresence() (map[string]bool, error) {
 	if strings.TrimSpace(s.rt.Scope.Organization) == "" || strings.TrimSpace(s.rt.Scope.Project) == "" {
 		s.debug("bulk missing sha256 check requires an organization and project; using legacy metadata lookup")
-		return s.lookupMetadataLegacy()
+		return nil, nil
 	}
+	present := make(map[string]bool, len(s.oids))
 	batches := chunkStrings(s.oids, metadataExistenceBatchSize)
 	for idx, batch := range batches {
 		fmt.Fprintf(os.Stdout, "DRS: checking remote metadata existence batch %d/%d (%d object(s))\n", idx+1, len(batches), len(batch))
@@ -146,9 +221,9 @@ func (s *batchSyncSession) lookupMetadata() error {
 			if errors.Is(err, lookup.ErrBulkMissingSHA256Unsupported) {
 				fmt.Fprintln(os.Stdout, "DRS: remote Syfon does not support bulk SHA-256 existence checks; falling back to legacy metadata lookup")
 				s.debug("bulk missing sha256 endpoint unsupported; using legacy metadata lookup")
-				return s.lookupMetadataLegacy()
+				return nil, nil
 			}
-			return fmt.Errorf("batch metadata existence check failed: %w", err)
+			return nil, fmt.Errorf("batch metadata existence check failed: %w", err)
 		}
 		missingSet := make(map[string]struct{}, len(missing))
 		for _, oid := range missing {
@@ -156,8 +231,20 @@ func (s *batchSyncSession) lookupMetadata() error {
 		}
 		for _, oid := range batch {
 			_, isMissing := missingSet[oid]
-			s.presentInScope[oid] = !isMissing
+			present[oid] = !isMissing
 		}
+	}
+	return present, nil
+}
+
+func (s *batchSyncSession) lookupMetadata(scopedPresence map[string]bool) error {
+	s.existingByHash = make(map[string][]drsapi.DrsObject, len(s.oids))
+	s.presentInScope = make(map[string]bool, len(s.oids))
+	if scopedPresence == nil {
+		return s.lookupMetadataLegacy()
+	}
+	for _, oid := range s.oids {
+		s.presentInScope[oid] = scopedPresence[oid]
 	}
 
 	missingOIDs := make([]string, 0)
@@ -185,7 +272,11 @@ func (s *batchSyncSession) lookupMetadata() error {
 		if !s.presentInScope[oid] {
 			continue
 		}
-		if s.rt.Tuning.ForceUpload {
+		pending, err := hasPendingPushUpload(s.rt, oid)
+		if err != nil {
+			return fmt.Errorf("check pending upload for oid %s: %w", oid, err)
+		}
+		if s.rt.Tuning.ForceUpload || pending {
 			urlOIDs = append(urlOIDs, oid)
 			continue
 		}
@@ -207,7 +298,6 @@ func (s *batchSyncSession) lookupMetadata() error {
 }
 
 func (s *batchSyncSession) lookupMetadataLegacy() error {
-	s.existingByHash = make(map[string][]drsapi.DrsObject, len(s.oids))
 	batches := chunkStrings(s.oids, metadataLookupBatchSize)
 	for idx, batch := range batches {
 		fmt.Fprintf(os.Stdout, "DRS: checking remote metadata batch %d/%d (%d checksum(s), one Syfon request)\n", idx+1, len(batches), len(batch))
@@ -246,44 +336,47 @@ func chunkStrings(items []string, size int) [][]string {
 	return chunks
 }
 
-func (s *batchSyncSession) ensureMetadataRegistered() error {
-	toRegister := make([]internalapi.InternalRecord, 0)
-	toRegisterOIDs := make([]string, 0)
-	registerMetadata := func(oid string, obj *drsapi.DrsObject) {
-		toRegister = append(toRegister, s.metadataRecordForOID(oid, obj))
-		toRegisterOIDs = append(toRegisterOIDs, oid)
+func (s *batchSyncSession) planMetadataRegistration() ([]pushRegistration, error) {
+	var registrations []pushRegistration
+	register := func(oid string, obj *drsapi.DrsObject) {
+		registrations = append(registrations, pushRegistration{oid: oid, record: s.metadataRecordForOID(oid, obj)})
 	}
 
 	for idx, oid := range s.oids {
+		if err := s.ctx.Err(); err != nil {
+			return nil, err
+		}
 		if idx > 0 && idx%500 == 0 {
 			s.debug("processing metadata object", "object", idx, "total", len(s.oids))
 		}
+		recs, lookedUp := s.existingByHash[oid]
+		if s.presentInScope[oid] && !lookedUp && !s.rt.Tuning.ForceUpload {
+			continue
+		}
 		pendingUpload, err := hasPendingPushUpload(s.rt, oid)
 		if err != nil {
-			return fmt.Errorf("check pending upload for oid %s: %w", oid, err)
+			return nil, fmt.Errorf("check pending upload for oid %s: %w", oid, err)
 		}
 		obj, err := s.getOrCreateDRSObjectCandidate(oid)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		s.drsObjByOID[oid] = obj
 
-		recs := s.existingByHash[oid]
 		if s.presentInScope[oid] {
 			match, matchErr := lookup.FindMatchingRecord(recs, s.rt.Scope.Organization, s.rt.Scope.Project)
-			if s.rt.Tuning.ForceUpload && (matchErr != nil || match == nil) {
-				return fmt.Errorf("force upload requires the existing scoped record for oid %s", oid)
-			}
-			if matchErr == nil && match != nil {
-				s.drsObjByOID[oid] = match
-				localURL := firstAccessURL(obj)
-				if localObj, readErr := localdrsobject.ReadObject(s.rt.DRSObjectsRoot, oid); readErr == nil {
-					localURL = firstAccessURL(localObj)
+			if matchErr != nil || match == nil {
+				if s.rt.Tuning.ForceUpload {
+					return nil, fmt.Errorf("force upload requires the existing scoped record for oid %s", oid)
 				}
-				if localURL != "" && localURL != firstAccessURL(match) {
+				return nil, fmt.Errorf("cannot resolve the existing scoped record for oid %s", oid)
+			}
+			s.drsObjByOID[oid] = match
+			if localObj, readErr := localdrsobject.ReadObject(s.rt.DRSObjectsRoot, oid); readErr == nil {
+				if localURL := firstAccessURL(localObj); localURL != "" && localURL != firstAccessURL(match) {
 					obj.Id = match.Id
 					s.drsObjByOID[oid] = obj
-					registerMetadata(oid, obj)
+					register(oid, obj)
 				}
 			}
 			s.uploadRequired[oid] = s.rt.Tuning.ForceUpload || pendingUpload
@@ -296,26 +389,17 @@ func (s *batchSyncSession) ensureMetadataRegistered() error {
 			// metadata without scheduling an upload.
 			if localObjectHasResolvableAccessMethod(s.rt.DRSObjectsRoot, oid) {
 				s.drsObjByOID[oid] = obj
-				registerMetadata(oid, obj)
+				register(oid, obj)
 				s.uploadRequired[oid] = pendingUpload
 				continue
 			}
 
-			// A pointer in Git history is not actionable unless this checkout
-			// has the payload bytes. Do not create orphan metadata for historical
-			// pointers that the caller cannot upload.
-			file := s.filesByOID[oid]
-			_, hasPayload, payloadErr := resolveUploadSourcePathAt(s.rt.ObjectsRoot, oid, file.Name, file.IsPointer)
-			if payloadErr != nil || !hasPayload {
-				s.skippedUnavailable++
-				s.debug("skipping pointer without local payload", "oid", oid)
-				continue
-			}
-			registerMetadata(oid, obj)
+			register(oid, obj)
 			s.uploadRequired[oid] = true
 			continue
 		}
 		if match, err := lookup.FindMatchingRecord(recs, s.rt.Scope.Organization, s.rt.Scope.Project); err == nil && match != nil {
+			s.presentInScope[oid] = true
 			// The record is normally already registered in this scope, so avoid
 			// rewriting it on every push. An explicit local access URL (for
 			// example one created by add-url) is an intentional metadata change,
@@ -335,11 +419,11 @@ func (s *batchSyncSession) ensureMetadataRegistered() error {
 			placeholderRegistered := !s.filesByOID[oid].Placeholder || hasPlaceholderChecksum(match, oid)
 			remoteSHA256 := objectSHA256(match)
 			if localSHA256 != "" && remoteSHA256 != "" && !strings.EqualFold(localSHA256, remoteSHA256) {
-				return fmt.Errorf("local sha256 %s conflicts with remote sha256 %s for placeholder oid %s", localSHA256, remoteSHA256, oid)
+				return nil, fmt.Errorf("local sha256 %s conflicts with remote sha256 %s for placeholder oid %s", localSHA256, remoteSHA256, oid)
 			}
 			if (localURL != "" && localURL != firstAccessURL(match)) || !placeholderRegistered || missingSHA256Checksum(obj, match) {
 				s.drsObjByOID[oid] = obj
-				registerMetadata(oid, obj)
+				register(oid, obj)
 				s.uploadRequired[oid] = s.rt.Tuning.ForceUpload || pendingUpload
 			} else {
 				s.drsObjByOID[oid] = match
@@ -352,28 +436,28 @@ func (s *batchSyncSession) ensureMetadataRegistered() error {
 		if reusable != nil && !s.rt.Tuning.ForceUpload {
 			reuseObj, err := s.buildReusableScopedObject(oid, reusable)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			s.drsObjByOID[oid] = reuseObj
-			registerMetadata(oid, reuseObj)
+			register(oid, reuseObj)
 			s.uploadRequired[oid] = pendingUpload
 			continue
 		}
 
-		registerMetadata(oid, obj)
+		register(oid, obj)
 		s.uploadRequired[oid] = true
 	}
 
-	if len(toRegister) == 0 {
+	return registrations, nil
+}
+
+func (s *batchSyncSession) registerMetadata(registrations []pushRegistration) error {
+	if len(registrations) == 0 {
 		return nil
 	}
-	for _, oid := range toRegisterOIDs {
-		if !s.uploadRequired[oid] {
-			continue
-		}
-		if err := markPendingPushUpload(s.rt, oid); err != nil {
-			return fmt.Errorf("record pending upload for oid %s: %w", oid, err)
-		}
+	toRegister := make([]internalapi.InternalRecord, 0, len(registrations))
+	for _, registration := range registrations {
+		toRegister = append(toRegister, registration.record)
 	}
 
 	if s.reporter != nil {
@@ -385,7 +469,7 @@ func (s *batchSyncSession) ensureMetadataRegistered() error {
 		})
 	}
 
-	s.rt.Logger.InfoContext(s.ctx, "registering missing metadata", "records", len(toRegister))
+	drslog.RepositoryLogger(s.rt.Logger).InfoContext(s.ctx, "registering missing metadata", "records", len(toRegister))
 	for start := 0; start < len(toRegister); start += metadataRegisterBatchSize {
 		end := start + metadataRegisterBatchSize
 		if end > len(toRegister) {
@@ -401,8 +485,8 @@ func (s *batchSyncSession) ensureMetadataRegistered() error {
 		if registered.JSON201 == nil {
 			return fmt.Errorf("bulk register failed for batch %d-%d: unexpected response %d", start+1, end, registered.StatusCode())
 		}
-		if registered.JSON201.Records == nil {
-			return fmt.Errorf("bulk register failed for batch %d-%d: empty record response", start+1, end)
+		if registered.JSON201.Records == nil || len(*registered.JSON201.Records) != len(batch) {
+			return fmt.Errorf("bulk register failed for batch %d-%d: incomplete record response", start+1, end)
 		}
 		for i := range *registered.JSON201.Records {
 			rec := (*registered.JSON201.Records)[i]
@@ -644,13 +728,19 @@ func (s *batchSyncSession) identifyUploadCandidates() ([]uploadCandidate, error)
 		}
 
 		file := s.filesByOID[oid]
-		srcPath, canUpload, err := resolveUploadSourcePathAt(s.rt.ObjectsRoot, oid, file.Name, file.IsPointer)
-		if err != nil {
+		srcPath, canUpload, err := resolveUploadSourcePathAt(s.ctx, s.rt.ObjectsRoot, oid, file.Name, file.IsPointer)
+		if ctxErr := s.ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if err != nil && (!file.IsPointer || canUpload) {
 			return nil, fmt.Errorf("failed to resolve upload source for oid %s: %w", oid, err)
 		}
 		if !canUpload {
-			s.skippedUnavailable++
-			s.debug("skipping upload without local payload", "oid", oid, "pointer", file.Name)
+			s.unavailable = append(s.unavailable, fmt.Sprintf("%q (sha256:%s)", file.Name, oid))
+			if log := drslog.RepositoryLogger(s.rt.Logger); log != nil {
+				log.WarnContext(s.ctx, "skipping upload without local payload",
+					"stage", "resolve local payload", "oid", oid, "file", file.Name, "source_error", err)
+			}
 			continue
 		}
 
@@ -660,11 +750,12 @@ func (s *batchSyncSession) identifyUploadCandidates() ([]uploadCandidate, error)
 		}
 
 		candidates = append(candidates, uploadCandidate{
-			oid:  oid,
-			obj:  s.drsObjByOID[oid],
-			file: file,
-			size: stat.Size(),
-			src:  srcPath,
+			oid:          oid,
+			obj:          s.drsObjByOID[oid],
+			file:         file,
+			size:         stat.Size(),
+			src:          srcPath,
+			unregistered: !s.presentInScope[oid],
 		})
 	}
 	return candidates, nil
@@ -689,10 +780,10 @@ func localObjectHasResolvableAccessMethod(objectsRoot, oid string) bool {
 	return err == nil && hasResolvableAccessMethod(obj)
 }
 
-func (s *batchSyncSession) executeUploadPlan(candidates []uploadCandidate) error {
+func (s *batchSyncSession) executeUploadPlan(candidates []uploadCandidate) (retErr error) {
 	threshold := s.rt.Tuning.MultiPartThreshold
 	if threshold <= 0 {
-		threshold = 5 * 1024 * 1024 * 1024
+		threshold = config.DefaultMultipartThresholdMiB * 1024 * 1024
 	}
 	concurrency := s.rt.Tuning.UploadConcurrency
 	if concurrency <= 0 {
@@ -700,51 +791,117 @@ func (s *batchSyncSession) executeUploadPlan(candidates []uploadCandidate) error
 	}
 
 	small, large := splitCandidatesByThreshold(candidates, threshold)
-	s.rt.Logger.InfoContext(s.ctx, "upload plan prepared", "total", len(candidates), "parallel_small", len(small), "sequential_large", len(large))
+	log := drslog.RepositoryLogger(s.rt.Logger)
+	plan := buildUploadPlanSummary(candidates)
+	start := time.Now()
+	var completedFiles, completedBytes atomic.Int64
+	log.InfoContext(s.ctx, "upload plan prepared", "total", plan.TotalFiles, "bytes", plan.TotalBytes,
+		"parallel_small", len(small), "sequential_large", len(large), "concurrency", concurrency, "multipart_threshold_bytes", threshold)
+	defer func() {
+		fields := []any{"total", plan.TotalFiles, "completed", completedFiles.Load(),
+			"remaining", int64(plan.TotalFiles) - completedFiles.Load(), "completed_bytes", completedBytes.Load(), "elapsed", time.Since(start)}
+		if retErr != nil {
+			log.ErrorContext(s.ctx, "upload plan failed", append(fields, "error", retErr)...)
+			return
+		}
+		log.InfoContext(s.ctx, "upload plan completed", fields...)
+	}()
+	upload := func(ctx context.Context, c uploadCandidate, multipart bool) error {
+		if err := s.uploadCandidate(ctx, c, multipart); err != nil {
+			return err
+		}
+		completedFiles.Add(1)
+		completedBytes.Add(c.size)
+		return nil
+	}
 	if s.reporter != nil {
-		s.reporter.OnUploadPlan(buildUploadPlanSummary(candidates))
+		s.reporter.OnUploadPlan(plan)
 	}
 
 	if len(small) > 0 {
 		eg, egCtx := errgroup.WithContext(s.ctx)
-		eg.SetLimit(concurrency)
-		for _, c := range small {
-			c := c
+		queue := make(chan uploadCandidate)
+		for i := 0; i < min(concurrency, len(small)); i++ {
 			eg.Go(func() error {
-				if err := markPendingPushUpload(s.rt, c.oid); err != nil {
-					return fmt.Errorf("record pending upload for oid %s: %w", c.oid, err)
+				for c := range queue {
+					if err := upload(egCtx, c, false); err != nil {
+						return err
+					}
 				}
-				s.reportUploadStarted(c)
-				uploadCtx := s.progressContextForCandidate(egCtx, c)
-				if err := uploadFileForCandidate(s.rt, uploadCtx, c); err != nil {
-					return err
-				}
-				if err := clearPendingPushUpload(s.rt, c.oid); err != nil {
-					return fmt.Errorf("clear pending upload for oid %s: %w", c.oid, err)
-				}
-				s.reportUploadCompleted(c)
 				return nil
 			})
 		}
+		eg.Go(func() error {
+			defer close(queue)
+			for _, c := range small {
+				select {
+				case <-egCtx.Done():
+					return egCtx.Err()
+				case queue <- c:
+				}
+			}
+			return nil
+		})
 		if err := eg.Wait(); err != nil {
 			return err
 		}
 	}
 
 	for _, c := range large {
-		if err := markPendingPushUpload(s.rt, c.oid); err != nil {
-			return fmt.Errorf("record pending upload for oid %s: %w", c.oid, err)
-		}
-		s.reportUploadStarted(c)
-		uploadCtx := s.progressContextForCandidate(s.ctx, c)
-		if err := uploadFileForCandidate(s.rt, uploadCtx, c); err != nil {
+		if err := upload(s.ctx, c, true); err != nil {
 			return err
 		}
-		if err := clearPendingPushUpload(s.rt, c.oid); err != nil {
-			return fmt.Errorf("clear pending upload for oid %s: %w", c.oid, err)
-		}
-		s.reportUploadCompleted(c)
 	}
+	return nil
+}
+
+func (s *batchSyncSession) uploadCandidate(ctx context.Context, c uploadCandidate, multipart bool) (retErr error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	log := drslog.RepositoryLogger(s.rt.Logger).With("path", c.file.Name, "oid", c.oid, "did", c.obj.Id,
+		"bytes", c.size, "multipart", multipart || c.size >= sycommon.FileSizeLimit)
+	start := time.Now()
+	var mu sync.Mutex
+	var nextProgressLog time.Time
+	var bytesProcessed int64
+	log.InfoContext(ctx, "upload started")
+	defer func() {
+		if retErr != nil {
+			mu.Lock()
+			processed := bytesProcessed
+			mu.Unlock()
+			log.WarnContext(ctx, "upload failed", "bytes_processed", processed, "elapsed", time.Since(start), "error", retErr)
+			return
+		}
+		log.InfoContext(ctx, "upload completed", "elapsed", time.Since(start))
+	}()
+	if err := markPendingPushUpload(s.rt, c.oid); err != nil {
+		return fmt.Errorf("record pending upload for oid %s: %w", c.oid, err)
+	}
+	s.reportUploadStarted(c)
+	uploadCtx := s.progressContextForCandidate(ctx, c, func(ev sycommon.ProgressEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		bytesProcessed = max(bytesProcessed, ev.BytesSoFar)
+		if now := time.Now(); bytesProcessed > 0 && !now.Before(nextProgressLog) {
+			log.InfoContext(ctx, "upload progress", "bytes_processed", bytesProcessed, "elapsed", now.Sub(start))
+			nextProgressLog = now.Add(30 * time.Second)
+		}
+	})
+	uploadCtx = drslog.WithHTTPLogAttrs(uploadCtx, "path", c.file.Name, "did", c.obj.Id)
+	if err := uploadFileForCandidate(s.rt, uploadCtx, c); err != nil {
+		return fmt.Errorf("upload %s (oid %s): %w", c.file.Name, c.oid, err)
+	}
+	if c.receipt != "" {
+		if err := writePushMarker(c.receipt); err != nil {
+			return fmt.Errorf("record upload receipt for oid %s: %w", c.oid, err)
+		}
+	}
+	if err := clearPendingPushUpload(s.rt, c.oid); err != nil {
+		return fmt.Errorf("clear pending upload for oid %s: %w", c.oid, err)
+	}
+	s.reportUploadCompleted(c)
 	return nil
 }
 
@@ -766,23 +923,23 @@ func buildUploadPlanSummary(candidates []uploadCandidate) UploadPlanSummary {
 	}
 }
 
-func (s *batchSyncSession) progressContextForCandidate(ctx context.Context, c uploadCandidate) context.Context {
-	if s.reporter == nil {
-		return ctx
-	}
+func (s *batchSyncSession) progressContextForCandidate(ctx context.Context, c uploadCandidate, logProgress func(sycommon.ProgressEvent)) context.Context {
 	ctx = sycommon.WithOid(ctx, c.oid)
 	return sycommon.WithProgress(ctx, func(ev sycommon.ProgressEvent) error {
 		if ev.Event != "progress" {
 			return nil
 		}
-		s.reporter.OnUploadProgress(UploadProgressEvent{
-			OID:            c.oid,
-			Path:           c.file.Name,
-			BytesSoFar:     ev.BytesSoFar,
-			BytesSinceLast: ev.BytesSinceLast,
-			TotalBytes:     c.size,
-			Phase:          UploadProgressUploading,
-		})
+		logProgress(ev)
+		if s.reporter != nil {
+			s.reporter.OnUploadProgress(UploadProgressEvent{
+				OID:            c.oid,
+				Path:           c.file.Name,
+				BytesSoFar:     ev.BytesSoFar,
+				BytesSinceLast: ev.BytesSinceLast,
+				TotalBytes:     c.size,
+				Phase:          UploadProgressUploading,
+			})
+		}
 		return nil
 	})
 }

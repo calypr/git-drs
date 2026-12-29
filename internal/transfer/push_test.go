@@ -2,16 +2,19 @@ package transfer
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/calypr/git-drs/internal/drslog"
 	localdrsobject "github.com/calypr/git-drs/internal/drsobject"
 	"github.com/calypr/git-drs/internal/gitrepo"
 	"github.com/calypr/git-drs/internal/lfs"
 	"github.com/calypr/git-drs/internal/remoteruntime"
+	"github.com/calypr/git-drs/internal/testutils"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
 	syclient "github.com/calypr/syfon/client"
@@ -153,18 +156,57 @@ func TestClonedPlaceholderKeepsRemoteMetadata(t *testing.T) {
 		AccessMethods:    &methods,
 	}
 	session := &batchSyncSession{
+		ctx:            t.Context(),
 		rt:             &pushRuntime{Scope: pushScope{Organization: "example", Project: "tutorial", Bucket: "target"}},
 		filesByOID:     map[string]lfs.LfsFileInfo{oid: {Oid: oid, Name: "data/file.dat", Size: 10, Placeholder: true}},
 		oids:           []string{oid},
 		drsObjByOID:    make(map[string]*drsapi.DrsObject),
 		existingByHash: map[string][]drsapi.DrsObject{oid: {match}},
+		presentInScope: make(map[string]bool),
 		uploadRequired: make(map[string]bool),
 	}
-	if err := session.ensureMetadataRegistered(); err != nil {
+	if _, err := session.planMetadataRegistration(); err != nil {
 		t.Fatal(err)
 	}
 	if got := session.drsObjByOID[oid]; got == nil || got.Id != match.Id || firstAccessURL(got) != firstAccessURL(&match) {
 		t.Fatalf("remote placeholder metadata was not retained: %+v", got)
+	}
+}
+
+func TestPushChecksAlreadyRegisteredObjectsInOneRequestAcrossUploadBatches(t *testing.T) {
+	testutils.SetupTestGitRepo(t)
+	files := make(map[string]lfs.LfsFileInfo)
+	for i := 1; i <= metadataRegisterBatchSize+1; i++ {
+		oid := fmt.Sprintf("%064x", i)
+		files[oid] = lfs.LfsFileInfo{Oid: oid, Name: oid, Size: 1, IsPointer: true}
+	}
+	var requests []string
+	client, err := syclient.New("http://example.test", syclient.WithHTTPClient(&http.Client{
+		Transport: downloadRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			requests = append(requests, r.URL.Path)
+			response := httptest.NewRecorder()
+			response.Header().Set("Content-Type", "application/json")
+			if r.URL.Path != "/index/bulk/sha256/missing" {
+				response.WriteHeader(http.StatusBadRequest)
+				return response.Result(), nil
+			}
+			var request internalapi.BulkMissingSHA256Request
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				return nil, err
+			}
+			fmt.Fprintf(response, `{"checked":%d,"missing_sha256":[]}`, len(request.Sha256))
+			return response.Result(), nil
+		}),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	drs := &remoteruntime.GitContext{Client: client, Organization: "org", ProjectId: "target", BucketName: "bucket", Logger: drslog.NewNoOpLogger()}
+	if err := BatchSyncForPush(drs, t.Context(), files, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(requests, []string{"/index/bulk/sha256/missing"}) {
+		t.Fatalf("metadata requests = %v, want one scoped existence request", requests)
 	}
 }
 
@@ -222,10 +264,14 @@ func TestPushLookupFindsReusableRecordOutsideTargetScope(t *testing.T) {
 	}
 	session := &batchSyncSession{
 		ctx:  t.Context(),
-		rt:   &pushRuntime{API: &remoteruntime.GitContext{Client: client, Organization: "org", ProjectId: "target"}, Scope: pushScope{Organization: "org", Project: "target"}},
+		rt:   &pushRuntime{API: &remoteruntime.GitContext{Client: client, Organization: "org", ProjectId: "target"}, Scope: pushScope{Organization: "org", Project: "target", Bucket: "target-bucket"}},
 		oids: []string{missingOID, presentOID},
 	}
-	if err := session.lookupMetadata(); err != nil {
+	presence, err := session.lookupScopedPresence()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := session.lookupMetadata(presence); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(globalQueries, [][]string{{missingOID}}) {
@@ -286,10 +332,14 @@ func TestForceUploadKeepsExistingScopedDID(t *testing.T) {
 		drsObjByOID:    make(map[string]*drsapi.DrsObject),
 		uploadRequired: make(map[string]bool),
 	}
-	if err := session.lookupMetadata(); err != nil {
+	presence, err := session.lookupScopedPresence()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := session.ensureMetadataRegistered(); err != nil {
+	if err := session.lookupMetadata(presence); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.planMetadataRegistration(); err != nil {
 		t.Fatal(err)
 	}
 	if lookupCalls != 1 {
@@ -317,7 +367,7 @@ func TestForceUploadRejectsMissingScopedRecord(t *testing.T) {
 		presentInScope: map[string]bool{oid: true},
 		uploadRequired: make(map[string]bool),
 	}
-	if err := session.ensureMetadataRegistered(); err == nil || !strings.Contains(err.Error(), "existing scoped record") {
+	if _, err := session.planMetadataRegistration(); err == nil || !strings.Contains(err.Error(), "existing scoped record") {
 		t.Fatalf("force upload error = %v, want missing scoped record error", err)
 	}
 }

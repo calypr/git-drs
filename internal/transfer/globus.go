@@ -2,7 +2,6 @@ package transfer
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -35,7 +34,6 @@ type GlobusDownload struct {
 }
 
 type globusClient interface {
-	SubmitTransfer(context.Context, string, string, string, string, string) (string, error)
 	SubmitTransferItems(context.Context, string, string, []globusauth.TransferItem, string) (string, error)
 	WaitForTask(context.Context, string, time.Duration) error
 	Close() error
@@ -200,38 +198,15 @@ func normalizeGlobusRepositoryPath(raw string) (string, error) {
 	return path.Clean(raw), nil
 }
 
-func transferGlobusToCachePath(ctx context.Context, drsCtx *remoteruntime.GitContext, accessURL, cachePath string, roots ...string) error {
-	src, err := parseGlobusURL(accessURL)
-	if err != nil {
-		return err
-	}
-	dst, err := globusDestinationForCachePath(ctx, drsCtx, src.Collection, cachePath, roots...)
-	if err != nil {
-		return err
-	}
-	client, err := newGlobusClient(ctx)
-	if err != nil {
-		return err
-	}
-	defer client.Close()
-	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
-		return fmt.Errorf("mkdir for cache path: %w", err)
-	}
-	taskID, err := client.SubmitTransfer(ctx, src.Collection, src.Path, dst.Collection, dst.Path, "git-drs pull")
-	if err != nil {
-		return fmt.Errorf("submit Globus transfer from %s to %s:%s: %w", accessURL, dst.Collection, dst.Path, err)
-	}
-	if err := client.WaitForTask(ctx, taskID, 0); err != nil {
-		return err
-	}
-	return nil
-}
-
 func DownloadGlobusBatch(ctx context.Context, drsCtx *remoteruntime.GitContext, downloads []GlobusDownload) error {
 	type groupKey struct{ source, destination string }
+	type stagedDownload struct {
+		GlobusDownload
+		stage string
+	}
 	type group struct {
 		items     []globusauth.TransferItem
-		downloads []GlobusDownload
+		downloads []stagedDownload
 	}
 	groups := map[groupKey]*group{}
 	seen := make(map[string]struct{}, len(downloads))
@@ -252,6 +227,22 @@ func DownloadGlobusBatch(ctx context.Context, drsCtx *remoteruntime.GitContext, 
 		if err != nil {
 			return err
 		}
+		if err := os.MkdirAll(filepath.Dir(download.CachePath), 0o755); err != nil {
+			return err
+		}
+		stage, err := os.CreateTemp(filepath.Dir(download.CachePath), ".git-drs-globus-*")
+		if err != nil {
+			return err
+		}
+		stagePath := stage.Name()
+		defer os.Remove(stagePath)
+		if err := stage.Close(); err != nil {
+			return err
+		}
+		if err := os.Remove(stagePath); err != nil {
+			return err
+		}
+		dst.Path = path.Join(path.Dir(dst.Path), filepath.Base(stagePath))
 		key := groupKey{source: src.Collection, destination: dst.Collection}
 		if groups[key] == nil {
 			groups[key] = &group{}
@@ -259,7 +250,7 @@ func DownloadGlobusBatch(ctx context.Context, drsCtx *remoteruntime.GitContext, 
 		// Globus collection checksum capabilities are not advertised here, so rely
 		// on Globus verification in transit and authoritative DRS checks locally.
 		groups[key].items = append(groups[key].items, globusauth.TransferItem{SourcePath: src.Path, DestinationPath: dst.Path})
-		groups[key].downloads = append(groups[key].downloads, download)
+		groups[key].downloads = append(groups[key].downloads, stagedDownload{GlobusDownload: download, stage: stagePath})
 	}
 	if len(groups) == 0 {
 		return nil
@@ -270,33 +261,29 @@ func DownloadGlobusBatch(ctx context.Context, drsCtx *remoteruntime.GitContext, 
 	}
 	defer client.Close()
 	for key, group := range groups {
+		taskID, err := client.SubmitTransferItems(ctx, key.source, key.destination, group.items, "git-drs pull")
+		if err != nil {
+			return err
+		}
+		if err := client.WaitForTask(ctx, taskID, 0); err != nil {
+			return err
+		}
 		for _, download := range group.downloads {
-			if err := os.MkdirAll(filepath.Dir(download.CachePath), 0o755); err != nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := verifyGlobusDownload(download.stage, download.OID, download.Object, download.Placeholder); err != nil {
 				return err
 			}
 		}
-		taskID, err := client.SubmitTransferItems(ctx, key.source, key.destination, group.items, "git-drs pull")
-		if err != nil {
-			return errors.Join(err, removeGlobusDownloads(group.downloads))
-		}
-		if err := client.WaitForTask(ctx, taskID, 0); err != nil {
-			return errors.Join(err, removeGlobusDownloads(group.downloads))
-		}
 		for _, download := range group.downloads {
-			if err := verifyGlobusDownload(download.CachePath, download.OID, download.Object, download.Placeholder); err != nil {
-				return errors.Join(err, removeGlobusDownloads(group.downloads))
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := os.Rename(download.stage, download.CachePath); err != nil {
+				return err
 			}
 		}
 	}
 	return nil
-}
-
-func removeGlobusDownloads(downloads []GlobusDownload) error {
-	var errs []error
-	for _, download := range downloads {
-		if err := os.Remove(download.CachePath); err != nil && !os.IsNotExist(err) {
-			errs = append(errs, fmt.Errorf("remove incomplete Globus download %s: %w", download.CachePath, err))
-		}
-	}
-	return errors.Join(errs...)
 }

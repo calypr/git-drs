@@ -12,6 +12,7 @@ import (
 
 	"github.com/calypr/git-drs/internal/drsobject"
 	"github.com/calypr/git-drs/internal/remoteruntime"
+	"github.com/calypr/git-drs/internal/retry"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/calypr/syfon/apigen/errorapi"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
@@ -54,22 +55,24 @@ func MissingSHA256ForScope(ctx context.Context, drsCtx *remoteruntime.GitContext
 		return []string{}, nil
 	}
 
-	resp, err := drsCtx.Client.InternalAPI().InternalBulkMissingSHA256WithResponse(ctx, internalapi.BulkMissingSHA256Request{
-		Organization: drsCtx.Organization,
-		Project:      drsCtx.ProjectId,
-		Sha256:       checksums,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if resp.JSON200 == nil {
-		apiErr := apierror.FromResponse(resp.HTTPResponse, resp.Body)
-		if errors.Is(apiErr, errorapi.ErrNotFound) {
-			return nil, ErrBulkMissingSHA256Unsupported
+	return retry.Read(ctx, func() ([]string, error) {
+		resp, err := drsCtx.Client.InternalAPI().InternalBulkMissingSHA256WithResponse(ctx, internalapi.BulkMissingSHA256Request{
+			Organization: drsCtx.Organization,
+			Project:      drsCtx.ProjectId,
+			Sha256:       checksums,
+		})
+		if err != nil {
+			return nil, err
 		}
-		return nil, apiErr
-	}
-	return resp.JSON200.MissingSha256, nil
+		if resp.JSON200 == nil {
+			apiErr := apierror.FromResponse(resp.HTTPResponse, resp.Body)
+			if errors.Is(apiErr, errorapi.ErrNotFound) {
+				return nil, ErrBulkMissingSHA256Unsupported
+			}
+			return nil, apiErr
+		}
+		return resp.JSON200.MissingSha256, nil
+	})
 }
 
 func ObjectsByHash(ctx context.Context, drsCtx *remoteruntime.GitContext, checksum string) ([]drsapi.DrsObject, error) {
@@ -108,12 +111,9 @@ func ObjectsByHashes(ctx context.Context, drsCtx *remoteruntime.GitContext, chec
 		return map[string][]drsapi.DrsObject{}, nil
 	}
 
-	resp, err := drsCtx.Client.InternalAPI().InternalBulkHashesWithResponse(ctx, internalapi.BulkHashesRequest{Hashes: queryChecksums})
+	resp, err := bulkHashLookup(ctx, drsCtx, queryChecksums)
 	if err != nil {
 		return nil, fmt.Errorf("batch objects by checksum: %w", err)
-	}
-	if resp.JSON200 == nil {
-		return nil, apierror.FromResponse(resp.HTTPResponse, resp.Body)
 	}
 
 	// A synthetic placeholder OID looks like SHA-256 to Syfon, so retry missing
@@ -134,12 +134,9 @@ func ObjectsByHashes(ctx context.Context, drsCtx *remoteruntime.GitContext, chec
 				queries = append(queries, query)
 			}
 		}
-		fallback, err := drsCtx.Client.InternalAPI().InternalBulkHashesWithResponse(ctx, internalapi.BulkHashesRequest{Hashes: queries})
+		fallback, err := bulkHashLookup(ctx, drsCtx, queries)
 		if err != nil {
 			return nil, fmt.Errorf("batch placeholder objects by checksum: %w", err)
-		}
-		if fallback.JSON200 == nil {
-			return nil, apierror.FromResponse(fallback.HTTPResponse, fallback.Body)
 		}
 		if resp.JSON200.Results == nil {
 			resp.JSON200.Results = make(map[string][]internalapi.InternalRecord)
@@ -162,6 +159,19 @@ func ObjectsByHashes(ctx context.Context, drsCtx *remoteruntime.GitContext, chec
 	}
 
 	return results, nil
+}
+
+func bulkHashLookup(ctx context.Context, drsCtx *remoteruntime.GitContext, hashes []string) (*internalapi.InternalBulkHashesResp, error) {
+	return retry.Read(ctx, func() (*internalapi.InternalBulkHashesResp, error) {
+		resp, err := drsCtx.Client.InternalAPI().InternalBulkHashesWithResponse(ctx, internalapi.BulkHashesRequest{Hashes: hashes})
+		if err != nil {
+			return nil, err
+		}
+		if resp.JSON200 == nil {
+			return nil, apierror.FromResponse(resp.HTTPResponse, resp.Body)
+		}
+		return resp, nil
+	})
 }
 
 func internalRecordToDRSObject(record internalapi.InternalRecord) drsapi.DrsObject {

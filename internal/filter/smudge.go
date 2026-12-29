@@ -10,8 +10,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/calypr/git-drs/internal/lfs"
+	"github.com/gofrs/flock"
 )
 
 type SmudgeDownloadFunc func(ctx context.Context, oid, cachePath string) error
@@ -90,12 +92,6 @@ func smudgeContentBytes(ctx context.Context, objectsRoot, pathname string, ptrBy
 	if validateErr != nil && !errors.Is(validateErr, fs.ErrNotExist) {
 		return fmt.Errorf("smudge: validate cache: %w", validateErr)
 	}
-	if validateErr == nil && !valid {
-		if err := os.Remove(cachePath); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("smudge: remove invalid cache: %w", err)
-		}
-		_ = os.Remove(cachePath + ".syfon-download.json")
-	}
 
 	if download == nil {
 		if logger != nil {
@@ -109,17 +105,41 @@ func smudgeContentBytes(ctx context.Context, objectsRoot, pathname string, ptrBy
 		return fmt.Errorf("smudge: mkdir for cache path: %w", err)
 	}
 
-	if err := download(ctx, oid, cachePath); err != nil {
-		return fmt.Errorf("smudge: download oid %s: %w", oid, err)
+	stagePath := cachePath + ".git-drs-smudge"
+	lock := flock.New(stagePath + ".lock")
+	defer lock.Close()
+	if _, err := lock.TryLockContext(ctx, 100*time.Millisecond); err != nil {
+		return fmt.Errorf("smudge: acquire cache lock: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if valid, err := lfs.FileMatchesPointer(cachePath, ptrBytes); err == nil && valid {
+		return copyObjectToWriter(cachePath, dst)
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("smudge: validate cache: %w", err)
 	}
 
-	valid, err = lfs.FileMatchesPointer(cachePath, ptrBytes)
+	if err := download(ctx, oid, stagePath); err != nil {
+		return fmt.Errorf("smudge: download oid %s: %w", oid, err)
+	}
+	valid, err = lfs.FileMatchesPointer(stagePath, ptrBytes)
 	if err != nil {
 		return fmt.Errorf("smudge: validate downloaded cache: %w", err)
 	}
 	if !valid {
+		_ = os.Remove(stagePath)
+		_ = os.Remove(stagePath + ".syfon-download.json")
 		return fmt.Errorf("smudge: downloaded cache does not match oid or size")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := os.Rename(stagePath, cachePath); err != nil {
+		return fmt.Errorf("smudge: publish downloaded cache: %w", err)
+	}
+	_ = os.Remove(stagePath + ".syfon-download.json")
+
 	if err := copyObjectToWriter(cachePath, dst); err != nil {
 		return fmt.Errorf("smudge: open downloaded file: %w", err)
 	}

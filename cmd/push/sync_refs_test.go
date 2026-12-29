@@ -1,12 +1,13 @@
 package push
 
 import (
-	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/calypr/git-drs/internal/testutils"
 )
 
 func TestReadRemoteSyncRefs(t *testing.T) {
@@ -21,19 +22,6 @@ func TestReadRemoteSyncRefs(t *testing.T) {
 	}
 	if gotRemote != "1111111111111111111111111111111111111111" || gotAck != "2222222222222222222222222222222222222222" {
 		t.Fatalf("unexpected refs: remote=%s ack=%s", gotRemote, gotAck)
-	}
-}
-
-func TestPushSyncAcknowledgmentSkipsAdvanceWhenObjectsWereUnavailable(t *testing.T) {
-	old := gitOutputFn
-	gitOutputFn = func(context.Context, ...string) (string, error) {
-		t.Fatal("synchronization acknowledgement was advanced")
-		return "", nil
-	}
-	t.Cleanup(func() { gitOutputFn = old })
-
-	if err := pushSyncAcknowledgment(context.Background(), "origin", syncRefState{}, 1); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -71,6 +59,40 @@ func TestPushRefspecPublishesCapturedCommitAfterBranchAdvances(t *testing.T) {
 	published := strings.TrimSpace(runPushGit(t, "", "--git-dir", remote, "rev-parse", "refs/heads/main"))
 	if published != captured {
 		t.Fatalf("published OID = %s, want captured OID %s (advanced branch is %s)", published, captured, advanced)
+	}
+}
+
+func TestPublishSyncRefsRejectsStaleAcknowledgmentWithoutPublishingBranch(t *testing.T) {
+	repo := testutils.SetupTestGitRepo(t)
+	remote := t.TempDir()
+	runPushGit(t, remote, "init", "--bare")
+	runPushGit(t, repo, "-c", "core.hooksPath="+os.DevNull, "commit", "--allow-empty", "-m", "old")
+	ackRef := "refs/git-drs/synced-v2/test/heads/main"
+	oldOID := strings.TrimSpace(runPushGit(t, repo, "rev-parse", "HEAD"))
+	runPushGit(t, repo, "push", "--no-verify", remote, "HEAD:"+ackRef)
+	before := runPushGit(t, repo, "ls-remote", remote)
+	runPushGit(t, repo, "-c", "core.hooksPath="+os.DevNull, "commit", "--allow-empty", "-m", "new")
+
+	state := syncRefState{
+		RemoteRef: "refs/heads/main",
+		TargetOID: strings.TrimSpace(runPushGit(t, repo, "rev-parse", "HEAD")),
+		AckRef:    ackRef,
+	}
+	if err := publishSyncRefs(t.Context(), remote, state, false); err == nil {
+		t.Fatal("publication accepted a stale acknowledgment lease")
+	}
+	if after := runPushGit(t, repo, "ls-remote", remote); after != before {
+		t.Fatalf("atomic rejection changed remote refs: %q", after)
+	}
+
+	runPushGit(t, remote, "config", "receive.advertiseAtomic", "false")
+	state.AckOID = oldOID
+	if err := publishSyncRefs(t.Context(), remote, state, false); err != nil {
+		t.Fatalf("fallback publication failed: %v", err)
+	}
+	head, ack, err := readRemoteSyncRefs(t.Context(), remote, state.RemoteRef, state.AckRef)
+	if err != nil || head != state.TargetOID || ack != state.TargetOID {
+		t.Fatalf("fallback published branch %q and acknowledgment %q: %v", head, ack, err)
 	}
 }
 

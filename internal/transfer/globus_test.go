@@ -27,9 +27,6 @@ func newGlobusTestRoots(t *testing.T) (string, string) {
 	return repo, filepath.Join(repo, ".git", "lfs", "objects")
 }
 
-func (f *fakeGlobusClient) SubmitTransfer(context.Context, string, string, string, string, string) (string, error) {
-	return "task", nil
-}
 func (f *fakeGlobusClient) SubmitTransferItems(_ context.Context, _, _ string, items []globusauth.TransferItem, _ string) (string, error) {
 	f.batches = append(f.batches, items)
 	return fmt.Sprintf("task-%d", len(f.batches)), nil
@@ -188,19 +185,24 @@ func TestDownloadGlobusBatchGroupsCompatibleFiles(t *testing.T) {
 	old := newGlobusClient
 	newGlobusClient = func(context.Context) (globusClient, error) { return fake, nil }
 	t.Cleanup(func() { newGlobusClient = old })
+	payloads := make(map[string][]byte)
 	var downloads []GlobusDownload
 	for i, source := range []string{"source-a", "source-a", "source-b"} {
 		payload := []byte(fmt.Sprintf("file-%d", i))
 		sum := fmt.Sprintf("%x", sha256.Sum256(payload))
 		cachePath := filepath.Join(objectsRoot, sum[:2], sum[2:4], sum)
-		if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(cachePath, payload, 0o644); err != nil {
-			t.Fatal(err)
-		}
+		sourcePath := fmt.Sprintf("/file-%d", i)
+		payloads[sourcePath] = payload
 		obj := &drsapi.DrsObject{Size: int64(len(payload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: sum}}}
-		downloads = append(downloads, GlobusDownload{OID: sum, CachePath: cachePath, Object: obj, AccessURL: "globus://" + source + "/file", ObjectsRoot: objectsRoot, RepositoryRoot: repo})
+		downloads = append(downloads, GlobusDownload{OID: sum, CachePath: cachePath, Object: obj, AccessURL: "globus://" + source + sourcePath, ObjectsRoot: objectsRoot, RepositoryRoot: repo})
+	}
+	fake.onWait = func(string) error {
+		for _, item := range fake.batches[len(fake.batches)-1] {
+			if err := os.WriteFile(filepath.Join(repo, item.DestinationPath), payloads[item.SourcePath], 0o644); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	downloads = append(downloads, downloads[0])
 	if err := DownloadGlobusBatch(t.Context(), nil, downloads); err != nil {
@@ -285,7 +287,7 @@ func TestDownloadGlobusBatchMockTransferE2E(t *testing.T) {
 	}
 }
 
-func TestDownloadGlobusBatchRemovesFailedGroup(t *testing.T) {
+func TestDownloadGlobusBatchPreservesExistingFilesOnFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		waitErr error
@@ -310,23 +312,35 @@ func TestDownloadGlobusBatchRemovesFailedGroup(t *testing.T) {
 				if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
 					t.Fatal(err)
 				}
-				contents := payload
-				if tc.corrupt && i == 1 {
-					contents = []byte("broken")
-				}
-				if err := os.WriteFile(cachePath, contents, 0o644); err != nil {
+				if err := os.WriteFile(cachePath, payload, 0o644); err != nil {
 					t.Fatal(err)
 				}
 				obj := &drsapi.DrsObject{Size: int64(len(payload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: sum}}}
 				downloads = append(downloads, GlobusDownload{OID: sum, CachePath: cachePath, Object: obj, AccessURL: "globus://source/file", ObjectsRoot: objectsRoot, RepositoryRoot: repo})
 			}
 
+			if tc.corrupt {
+				fake.onWait = func(string) error {
+					for i, item := range fake.batches[0] {
+						payload := fmt.Sprintf("file-%d", i)
+						if i == 1 {
+							payload = "broken"
+						}
+						if err := os.WriteFile(filepath.Join(repo, item.DestinationPath), []byte(payload), 0o644); err != nil {
+							return err
+						}
+					}
+					return nil
+				}
+			}
+
 			if err := DownloadGlobusBatch(t.Context(), nil, downloads); err == nil {
 				t.Fatal("expected batch failure")
 			}
-			for _, download := range downloads {
-				if _, err := os.Stat(download.CachePath); !os.IsNotExist(err) {
-					t.Fatalf("incomplete batch destination remains at %s: %v", download.CachePath, err)
+			for i, download := range downloads {
+				got, err := os.ReadFile(download.CachePath)
+				if err != nil || string(got) != fmt.Sprintf("file-%d", i) {
+					t.Fatalf("existing cache at %s changed: %q, %v", download.CachePath, got, err)
 				}
 			}
 		})

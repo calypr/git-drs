@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/url"
 	"os"
@@ -12,6 +14,8 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/calypr/git-drs/internal/config"
+	"github.com/calypr/git-drs/internal/drslog"
 	localdrsobject "github.com/calypr/git-drs/internal/drsobject"
 	"github.com/calypr/git-drs/internal/lfs"
 	"github.com/calypr/git-drs/internal/remoteruntime"
@@ -20,8 +24,10 @@ import (
 	sycommon "github.com/calypr/syfon/client/common"
 	conf "github.com/calypr/syfon/client/config"
 	"github.com/calypr/syfon/client/hash"
+	"github.com/calypr/syfon/client/logs"
+	syservices "github.com/calypr/syfon/client/services"
 	sytransfer "github.com/calypr/syfon/client/transfer"
-	syupload "github.com/calypr/syfon/client/transfer/upload"
+	"github.com/calypr/syfon/client/transfer/engine"
 )
 
 type pushScope struct {
@@ -101,6 +107,20 @@ func pendingPushUploadPath(rt *pushRuntime, oid string) (string, error) {
 	return filepath.Join(filepath.Dir(rt.DRSObjectsRoot), "push-pending", hex.EncodeToString(sum[:])), nil
 }
 
+func uploadedPushReceiptPath(rt *pushRuntime, oid string, file lfs.LfsFileInfo, obj *drsapi.DrsObject) (string, error) {
+	checksum := uploadChecksumForCandidate(file, obj)
+	if checksum == "" {
+		return "", nil
+	}
+	pending, err := pendingPushUploadPath(rt, oid)
+	if err != nil {
+		return "", err
+	}
+	target := uploadKeyFromObject(obj, rt.Scope.Bucket, rt.Scope.StoragePref)
+	identity := fmt.Sprintf("%s\x00%s\x00%d\x00%s", target, checksum, file.Size, obj.Id)
+	return fmt.Sprintf("%s.uploaded-%x", pending, sha256.Sum256([]byte(identity))), nil
+}
+
 func hasPendingPushUpload(rt *pushRuntime, oid string) (bool, error) {
 	if rt == nil || strings.TrimSpace(rt.DRSObjectsRoot) == "" {
 		return false, nil
@@ -124,26 +144,28 @@ func markPendingPushUpload(rt *pushRuntime, oid string) error {
 	if err != nil {
 		return err
 	}
+	return writePushMarker(path)
+}
+
+func writePushMarker(path string) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	marker, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if os.IsExist(err) {
-		marker, err = os.OpenFile(path, os.O_RDWR, 0o600)
-	}
+	marker, err := os.CreateTemp(dir, ".git-drs-push-*")
 	if err != nil {
 		return err
 	}
-	if _, err := marker.WriteString("pending\n"); err != nil {
-		_ = marker.Close()
-		return err
-	}
+	temporary := marker.Name()
+	defer os.Remove(temporary)
 	if err := marker.Sync(); err != nil {
 		_ = marker.Close()
 		return err
 	}
 	if err := marker.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temporary, path); err != nil {
 		return err
 	}
 	return syncPushMarkerDirectory(dir)
@@ -211,37 +233,64 @@ func uploadKeyFromObject(obj *drsapi.DrsObject, bucket string, storagePrefix str
 }
 
 func resolveUploadSourcePath(oid string, worktreePath string, isPointer bool) (string, bool, error) {
-	objectsRoot, err := lfs.ResolveObjectsRoot(context.Background())
+	ctx := context.Background()
+	objectsRoot, err := lfs.ResolveObjectsRoot(ctx)
 	if err != nil {
 		return "", false, fmt.Errorf("resolve LFS objects root: %w", err)
 	}
-	return resolveUploadSourcePathAt(objectsRoot, oid, worktreePath, isPointer)
+	return resolveUploadSourcePathAt(ctx, objectsRoot, oid, worktreePath, isPointer)
 }
 
-func resolveUploadSourcePathAt(objectsRoot string, oid string, worktreePath string, isPointer bool) (string, bool, error) {
+func resolveUploadSourcePathAt(ctx context.Context, objectsRoot string, oid string, worktreePath string, isPointer bool) (string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
 	oid = localdrsobject.NormalizeOid(oid)
 	if oid == "" {
 		return "", false, fmt.Errorf("empty oid")
 	}
 
-	lfsObjPath, err := lfs.ObjectPath(objectsRoot, oid)
-	if err == nil {
-		if st, statErr := os.Stat(lfsObjPath); statErr == nil && !st.IsDir() && st.Size() > 0 {
-			return lfsObjPath, true, nil
-		}
+	lfsObjPath, cacheErr := lfs.ObjectPath(objectsRoot, oid)
+	if cacheErr != nil {
+		cacheErr = fmt.Errorf("resolve LFS object path: %w", cacheErr)
+	} else if st, statErr := os.Stat(lfsObjPath); statErr != nil {
+		cacheErr = fmt.Errorf("stat LFS object %s: %w", lfsObjPath, statErr)
+	} else if st.IsDir() {
+		cacheErr = fmt.Errorf("LFS object %s is a directory", lfsObjPath)
+	} else if st.Size() > 0 || oid == fmt.Sprintf("%x", sha256.Sum256(nil)) {
+		return lfsObjPath, true, nil
+	} else {
+		cacheErr = fmt.Errorf("LFS object %s is empty", lfsObjPath)
 	}
 
 	if isPointer {
+		var sourceErrors []error
+		if cacheErr != nil {
+			sourceErrors = append(sourceErrors, cacheErr)
+		}
 		// Historical inventory identifies the committed pointer blob, but the
 		// current worktree may already be hydrated with the payload. Verify the
 		// hydrated file instead of assuming every pointer path is pointer-form
 		// in the worktree.
-		if st, statErr := os.Stat(worktreePath); statErr == nil && !st.IsDir() {
-			if matches, hashErr := lfs.FileMatchesSHA256(worktreePath, oid); hashErr == nil && matches {
+		st, statErr := os.Stat(worktreePath)
+		if statErr != nil {
+			sourceErrors = append(sourceErrors, fmt.Errorf("stat worktree path %s: %w", worktreePath, statErr))
+		} else if st.IsDir() {
+			sourceErrors = append(sourceErrors, fmt.Errorf("worktree path %s is a directory", worktreePath))
+		} else {
+			matches, hashErr := lfs.FileMatchesSHA256Context(ctx, worktreePath, oid)
+			if err := ctx.Err(); err != nil {
+				return "", false, err
+			}
+			if hashErr != nil {
+				sourceErrors = append(sourceErrors, fmt.Errorf("validate worktree payload %s against SHA-256 %s: %w", worktreePath, oid, hashErr))
+			} else if matches {
 				return worktreePath, true, nil
+			} else {
+				sourceErrors = append(sourceErrors, fmt.Errorf("worktree payload %s does not match SHA-256 %s", worktreePath, oid))
 			}
 		}
-		return "", false, nil
+		return "", false, fmt.Errorf("no valid local payload for oid %s: %w", oid, errors.Join(sourceErrors...))
 	}
 
 	st, statErr := os.Stat(worktreePath)
@@ -255,7 +304,40 @@ func resolveUploadSourcePathAt(objectsRoot string, oid string, worktreePath stri
 }
 
 func uploadFileForCandidate(rt *pushRuntime, ctx context.Context, candidate uploadCandidate) error {
-	return uploadFileForObjectWithSHA256(rt, ctx, candidate.obj, candidate.src, uploadChecksumForCandidate(candidate.file, candidate.obj))
+	return uploadFileForObjectWithSHA256(rt, ctx, candidate, uploadChecksumForCandidate(candidate.file, candidate.obj))
+}
+
+// The SDK rewinds the body before each retry. Sign inside Upload so each
+// attempt gets fresh authorization. Embedding preserves multipart capabilities.
+type signingPushBackend struct {
+	*syservices.DataService
+	guid, bucket string
+	useScopedKey bool
+	metadata     sycommon.FileMetadata
+	log          *logs.Gen3Logger
+}
+
+func (b signingPushBackend) Logger() sytransfer.TransferLogger { return b.log }
+
+func (b signingPushBackend) ResolveUploadURL(_ context.Context, _, key string, _ sycommon.FileMetadata, _ string) (string, error) {
+	return key, nil
+}
+
+func (b signingPushBackend) InitMultipartUploadWithMetadata(ctx context.Context, _, key, bucket string, metadata sycommon.FileMetadata) (string, string, error) {
+	if b.useScopedKey {
+		// A project-scoped path selects the bucket target without looking up a
+		// DRS ID. A leading slash also selects this route for bare object keys.
+		return b.DataService.InitMultipartUploadWithMetadata(ctx, "", "/"+strings.TrimLeft(key, "/"), bucket, metadata)
+	}
+	return b.DataService.InitMultipartUploadWithMetadata(ctx, b.guid, key, bucket, metadata)
+}
+
+func (b signingPushBackend) Upload(ctx context.Context, key string, body io.Reader, size int64) error {
+	target, err := b.DataService.ResolveUploadURL(ctx, b.guid, key, b.metadata, b.bucket)
+	if err != nil {
+		return fmt.Errorf("resolve upload URL: %w", err)
+	}
+	return b.DataService.Upload(ctx, target, body, size)
 }
 
 func uploadChecksumForCandidate(file lfs.LfsFileInfo, drsObject *drsapi.DrsObject) string {
@@ -273,11 +355,15 @@ func uploadChecksumForCandidate(file lfs.LfsFileInfo, drsObject *drsapi.DrsObjec
 	return want
 }
 
-func uploadFileForObjectWithSHA256(rt *pushRuntime, ctx context.Context, drsObject *drsapi.DrsObject, filePath, expectedSHA256 string) error {
-	hInfo := hash.ConvertDrsChecksumsToHashInfo(drsObject.Checksums)
-	rt.Logger.DebugContext(ctx, fmt.Sprintf("uploading file %s", hInfo.SHA256))
+func uploadFileForObjectWithSHA256(rt *pushRuntime, ctx context.Context, candidate uploadCandidate, expectedSHA256 string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	drsObject, filePath := candidate.obj, candidate.src
+	log := drslog.RepositoryLogger(rt.Logger).With("oid", candidate.oid, "did", drsObject.Id, "path", candidate.file.Name)
 	if expectedSHA256 != "" {
-		matches, err := lfs.FileMatchesSHA256(filePath, expectedSHA256)
+		log.DebugContext(ctx, "verifying upload source", "source", filePath, "expected_sha256", expectedSHA256)
+		matches, err := lfs.FileMatchesSHA256Context(ctx, filePath, expectedSHA256)
 		if err != nil {
 			return fmt.Errorf("verify upload source %s against SHA-256 %s: %w", filePath, expectedSHA256, err)
 		}
@@ -285,7 +371,7 @@ func uploadFileForObjectWithSHA256(rt *pushRuntime, ctx context.Context, drsObje
 			return fmt.Errorf("upload source %s does not match SHA-256 %s", filePath, expectedSHA256)
 		}
 	}
-	multiPartThreshold := int64(5 * 1024 * 1024 * 1024)
+	multiPartThreshold := int64(config.DefaultMultipartThresholdMiB * 1024 * 1024)
 	if rt.Tuning.MultiPartThreshold > 0 {
 		multiPartThreshold = rt.Tuning.MultiPartThreshold
 	}
@@ -305,29 +391,65 @@ func uploadFileForObjectWithSHA256(rt *pushRuntime, ctx context.Context, drsObje
 	}
 
 	objectKey := uploadKeyFromObject(drsObject, rt.Scope.Bucket, rt.Scope.StoragePref)
-	rt.Logger.DebugContext(ctx, "uploading via data-client orchestrator",
-		"size", fileSize,
-		"path", filePath,
-		"threshold", multiPartThreshold,
-	)
 	forceMultipart := fileSize >= multiPartThreshold
-	rt.Logger.DebugContext(ctx, "uploading via syfon transfer engine",
-		"did", drsObject.Id,
-		"size", fileSize,
-		"threshold", multiPartThreshold,
-		"forceMultipart", forceMultipart,
-	)
-	if rt.Backend == nil {
+	backend := rt.Backend
+	if backend == nil {
 		return fmt.Errorf("upload backend is required")
 	}
-	if forceMultipart {
-		if err := syupload.Upload(ctx, rt.Backend, filePath, objectKey, drsObject.Id, rt.Scope.Bucket, scopedUploadMetadata(rt), false, true); err != nil {
-			return fmt.Errorf("upload error: %w", err)
+	log.InfoContext(ctx, "upload transfer starting", "bytes", fileSize, "multipart", forceMultipart || fileSize >= sycommon.FileSizeLimit)
+	metadata := scopedUploadMetadata(rt)
+	checkpointID := drsObject.Id
+	expectedLocation := ""
+	useScopedKey := candidate.unregistered
+	if candidate.retarget && (forceMultipart || fileSize >= sycommon.FileSizeLimit) {
+		location, method, err := localdrsobject.BuildAccessURL(rt.Scope.Bucket, "", objectKey, "", "")
+		if err != nil {
+			return fmt.Errorf("resolve new multipart upload target: %w", err)
 		}
-		return nil
+		if method != "s3" || location != firstAccessURL(drsObject) {
+			return fmt.Errorf("multipart upload target for oid %s is outside the configured S3 bucket and key", candidate.oid)
+		}
+		useScopedKey = true
+		expectedLocation = location
 	}
-	if err := syupload.Upload(ctx, rt.Backend, filePath, objectKey, drsObject.Id, rt.Scope.Bucket, scopedUploadMetadata(rt), false, false); err != nil {
+	if data, ok := backend.(*syservices.DataService); ok {
+		if useScopedKey && (strings.TrimSpace(rt.Scope.Organization) == "" || strings.TrimSpace(rt.Scope.Bucket) == "" || objectKey == "") {
+			return fmt.Errorf("upload to a new storage location requires a scoped bucket and object key for %s", candidate.oid)
+		}
+		if forceMultipart || fileSize >= sycommon.FileSizeLimit {
+			pending, err := pendingPushUploadPath(rt, candidate.oid)
+			if err != nil {
+				return err
+			}
+			identity := pending + "\x00" + drsObject.Id
+			if expectedLocation != "" {
+				identity += "\x00target-v2\x00" + expectedLocation
+			}
+			checkpointID = fmt.Sprintf("git-drs-%x", sha256.Sum256([]byte(identity)))
+		}
+		backend = signingPushBackend{
+			DataService:  data,
+			log:          logs.NewGen3Logger(log.With("component", "syfon upload")),
+			guid:         drsObject.Id,
+			bucket:       rt.Scope.Bucket,
+			useScopedKey: useScopedKey,
+			metadata:     metadata,
+		}
+	}
+	uploader := engine.GenericUploader{Backend: backend}
+	location, err := uploader.UploadWithLocation(ctx, sytransfer.TransferRequest{
+		SourcePath:     filePath,
+		ObjectKey:      objectKey,
+		GUID:           checkpointID,
+		Bucket:         rt.Scope.Bucket,
+		Metadata:       metadata,
+		ForceMultipart: forceMultipart,
+	})
+	if err != nil {
 		return fmt.Errorf("upload error: %w", err)
+	}
+	if expectedLocation != "" && location != expectedLocation {
+		return fmt.Errorf("multipart completion did not confirm the new storage location %s for oid %s", expectedLocation, candidate.oid)
 	}
 	return nil
 }

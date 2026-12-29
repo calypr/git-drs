@@ -24,6 +24,8 @@ type Remote string
 const (
 	ORIGIN = "origin"
 
+	DefaultMultipartThresholdMiB = 128
+
 	Gen3ServerType  RemoteType = "gen3"
 	LocalServerType RemoteType = "local"
 	TerraServerType RemoteType = "terra"

@@ -514,7 +514,7 @@ func TestPullFromCurrentDirectory(t *testing.T) {
 	}
 }
 
-func TestPullSingleFileDoesNotRepeatFailedChecksumLookup(t *testing.T) {
+func TestPullSingleFileDoesNotRetryPermanentChecksumLookupFailure(t *testing.T) {
 	resetPullFlagsForTest()
 	repo := t.TempDir()
 	t.Chdir(repo)
@@ -527,7 +527,7 @@ func TestPullSingleFileDoesNotRepeatFailedChecksumLookup(t *testing.T) {
 			t.Errorf("unexpected request: %s %s", req.Method, req.URL.Path)
 		}
 		return &http.Response{
-			StatusCode: http.StatusServiceUnavailable,
+			StatusCode: http.StatusForbidden,
 			Body:       io.NopCloser(strings.NewReader("unavailable")),
 			Header:     make(http.Header),
 			Request:    req,
@@ -940,11 +940,8 @@ func TestPullTerraDRSURIResumesInterruptedDownload(t *testing.T) {
 		w.WriteHeader(http.StatusPartialContent)
 		_, _ = w.Write(f.payload[partialSize:])
 	})
-	if err := f.run(t); err == nil {
-		t.Fatal("interrupted transfer unexpectedly succeeded")
-	}
 	if err := f.run(t); err != nil {
-		t.Fatalf("resumed Terra pull failed: %v", err)
+		t.Fatalf("Terra pull failed to resume automatically: %v", err)
 	}
 	if dataCalls != 2 {
 		t.Fatalf("data requests = %d, want initial transfer plus resumed request", dataCalls)

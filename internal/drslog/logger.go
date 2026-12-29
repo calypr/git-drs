@@ -19,6 +19,7 @@ import (
 
 var globalLogger *slog.Logger
 var globalFileLogger *slog.Logger
+var globalRepositoryLogger *slog.Logger
 var globalLogFile io.Closer
 var globalLoggerOnce sync.Once
 var globalLoggerMu sync.RWMutex
@@ -89,9 +90,10 @@ func NewLogger(filename string, logToStderr bool) (*slog.Logger, error) {
 
 	multiWriter := io.MultiWriter(writers...)
 
+	level := resolveLogLevel()
 	handler := slog.NewTextHandler(multiWriter, &slog.HandlerOptions{
 		AddSource:   true,
-		Level:       resolveLogLevel(),
+		Level:       level,
 		ReplaceAttr: replaceLogAttr,
 	})
 	core := slog.New(logs.NewProgressHandler(handler)).With("pid", os.Getpid())
@@ -99,11 +101,22 @@ func NewLogger(filename string, logToStderr bool) (*slog.Logger, error) {
 	globalLoggerMu.Lock()
 	globalLogFile = file
 	globalLogger = core
+	globalRepositoryLogger = slog.New(slog.NewTextHandler(file, &slog.HandlerOptions{Level: level, ReplaceAttr: replaceLogAttr})).With("pid", os.Getpid())
 	// File-only diagnostics must never be mirrored to the console.
 	globalFileLogger = slog.New(slog.NewTextHandler(file, &slog.HandlerOptions{ReplaceAttr: replaceLogAttr})).With("pid", os.Getpid())
 	globalLoggerMu.Unlock()
 
 	return globalLogger, nil
+}
+
+// RepositoryLogger writes only to the repository log and honors drs.loglevel.
+func RepositoryLogger(fallback *slog.Logger) *slog.Logger {
+	globalLoggerMu.RLock()
+	defer globalLoggerMu.RUnlock()
+	if globalRepositoryLogger != nil {
+		return globalRepositoryLogger
+	}
+	return fallback
 }
 
 // GetLogger returns the global logger, initializing a no-op logger when needed.
@@ -135,6 +148,7 @@ func Close() error {
 
 		globalLogFile = nil
 		globalFileLogger = nil
+		globalRepositoryLogger = nil
 		return err
 	}
 	return nil

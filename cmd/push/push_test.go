@@ -1,10 +1,22 @@
 package push
 
 import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/calypr/git-drs/internal/config"
+	"github.com/calypr/git-drs/internal/drsobject"
 	"github.com/calypr/git-drs/internal/testutils"
+	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -60,4 +72,174 @@ func TestPushRun_ReadOnlyTerraRemoteExplainsWhatWasNotPushed(t *testing.T) {
 	assert.ErrorContains(t, err, "do not need to back out a commit")
 	assert.ErrorContains(t, err, "ordinary git push to a Git remote")
 	assert.ErrorContains(t, err, "pushes only Git metadata")
+}
+
+func TestPushPublishesBucketThenSyfonThenGit(t *testing.T) {
+	for _, mode := range []string{"single", "multipart", "retarget", "wrong completion target"} {
+		t.Run(mode, func(t *testing.T) {
+			testPushPublicationOrder(t, mode)
+		})
+	}
+}
+
+func testPushPublicationOrder(t *testing.T, mode string) {
+	t.Helper()
+	multipart := mode != "single"
+	retarget := mode == "retarget" || mode == "wrong completion target"
+	payload := "expected object"
+	if multipart {
+		payload = strings.Repeat("p", 1<<20)
+	}
+	oid := fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
+	targetKey := oid
+	if retarget {
+		targetKey = "new-key"
+		oldForce := pushForceUpload
+		pushForceUpload = true
+		t.Cleanup(func() { pushForceUpload = oldForce })
+	}
+	remote := t.TempDir()
+	var uploads, registrations atomic.Int32
+	var bucketComplete atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/index/bulk/sha256/missing":
+			if retarget {
+				fmt.Fprint(w, `{"checked":1,"missing_sha256":[]}`)
+			} else {
+				fmt.Fprintf(w, `{"checked":1,"missing_sha256":[%q]}`, oid)
+			}
+		case r.URL.Path == "/index/bulk/hashes":
+			if retarget {
+				fmt.Fprintf(w, `{"results":{%q:[{"did":"existing-did","size":%d,"hashes":{"sha256":%q},"controlled_access":["/organization/org/project/proj"],"access_methods":[{"type":"s3","access_url":{"url":"s3://bucket/old-key"}}]}]}}`, oid, len(payload), oid)
+			} else {
+				fmt.Fprint(w, `{"results":{}}`)
+			}
+		case strings.HasPrefix(r.URL.Path, "/data/upload/") && !multipart:
+			assert.Equal(t, oid, r.URL.Query().Get("key"))
+			assert.Equal(t, "org", r.URL.Query().Get("organization"))
+			assert.Equal(t, "proj", r.URL.Query().Get("project"))
+			fmt.Fprintf(w, `{"url":"http://%s/bucket-upload"}`, r.Host)
+		case r.URL.Path == "/data/multipart/init" && multipart:
+			var request map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			assert.Empty(t, request["guid"])
+			assert.Equal(t, "/"+targetKey, request["key"])
+			assert.Equal(t, "org", request["organization"])
+			assert.Equal(t, "proj", request["project"])
+			fmt.Fprint(w, `{"uploadId":"test-upload","guid":"server-guid"}`)
+		case r.URL.Path == "/data/multipart/upload" && multipart:
+			fmt.Fprintf(w, `{"presigned_url":"http://%s/bucket-upload"}`, r.Host)
+		case r.URL.Path == "/data/multipart/complete" && multipart:
+			assert.EqualValues(t, 1, uploads.Load())
+			bucketComplete.Store(true)
+			key := targetKey
+			if mode == "wrong completion target" {
+				key = "old-key"
+			}
+			fmt.Fprintf(w, `{"object_url":"s3://bucket/%s"}`, key)
+		case r.URL.Path == "/bucket-upload":
+			got, err := io.ReadAll(r.Body)
+			if r.Method != http.MethodPut || err != nil || string(got) != payload {
+				t.Errorf("unexpected bucket request %s, bytes %d, error %v", r.Method, len(got), err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			uploads.Add(1)
+			if !multipart {
+				bucketComplete.Store(true)
+			}
+			w.Header().Set("ETag", `"test-etag"`)
+			w.WriteHeader(http.StatusOK)
+		case r.URL.Path == "/index/bulk":
+			assert.True(t, bucketComplete.Load(), "Syfon registered metadata before the bucket upload completed")
+			_, err := os.Stat(filepath.Join(remote, "refs", "heads", "main"))
+			assert.True(t, os.IsNotExist(err), "Git branch is already published")
+			if registrations.Add(1) == 1 && !retarget {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				fmt.Fprint(w, `{"detail":"temporary registration outage"}`)
+				return
+			}
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write(body)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	repo := testutils.SetupTestGitRepo(t)
+	t.Setenv("DATA_CLIENT_CACHE_DIR", t.TempDir())
+	runPushGit(t, remote, "init", "--bare")
+	runPushGit(t, repo, "symbolic-ref", "HEAD", "refs/heads/main")
+	runPushGit(t, repo, "remote", "add", "origin", remote)
+	runPushGit(t, repo, "config", "drs.multipart-threshold", "1")
+	testutils.CreateTestConfig(t, repo, &config.Config{
+		Remotes: map[config.Remote]config.RemoteSelect{
+			"origin": {Local: &config.LocalRemote{
+				BaseURL: server.URL, Organization: "org", ProjectID: "proj", Bucket: "bucket",
+			}},
+		},
+	})
+	pointer := fmt.Sprintf("version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %d\n", oid, len(payload))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "data.bin"), []byte(pointer), 0600))
+	runPushGit(t, repo, "add", "data.bin")
+	runPushGit(t, repo, "-c", "core.hooksPath="+os.DevNull, "commit", "-m", "Add pointer")
+	runPushGit(t, repo, "push", "--no-verify", "origin", "HEAD:refs/git-drs/synced/heads/main")
+	legacyRefs := runPushGit(t, repo, "ls-remote", "origin")
+
+	if !retarget {
+		err := Cmd.RunE(Cmd, []string{"origin"})
+		require.ErrorContains(t, err, "required payload")
+		assert.ErrorContains(t, err, oid)
+		assert.ErrorContains(t, err, "data.bin")
+		assert.EqualValues(t, 0, registrations.Load())
+		assert.Equal(t, legacyRefs, runPushGit(t, repo, "ls-remote", "origin"))
+	}
+
+	cache := filepath.Join(repo, ".git", "lfs", "objects", oid[:2], oid[2:4], oid)
+	require.NoError(t, os.MkdirAll(filepath.Dir(cache), 0o755))
+	require.NoError(t, os.WriteFile(cache, []byte(payload), 0600))
+	if retarget {
+		methods := []drsapi.AccessMethod{{Type: "s3", AccessUrl: &drsapi.AccessURL{Url: "s3://bucket/" + targetKey}}}
+		require.NoError(t, drsobject.WriteObject(filepath.Join(repo, ".git", "drs", "lfs", "objects"), &drsapi.DrsObject{
+			Id: "existing-did", Size: int64(len(payload)), AccessMethods: &methods,
+			Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: oid}},
+		}, oid))
+		err := Cmd.RunE(Cmd, []string{"origin"})
+		if mode == "wrong completion target" {
+			require.ErrorContains(t, err, "multipart completion did not confirm")
+			assert.EqualValues(t, 0, registrations.Load())
+			assert.Equal(t, legacyRefs, runPushGit(t, repo, "ls-remote", "origin"))
+		} else {
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, registrations.Load())
+			assert.Contains(t, runPushGit(t, repo, "ls-remote", "origin"), "refs/heads/main")
+		}
+		assert.EqualValues(t, 1, uploads.Load())
+		return
+	}
+	require.ErrorContains(t, Cmd.RunE(Cmd, []string{"origin"}), "bulk register failed")
+	assert.EqualValues(t, 1, uploads.Load())
+	assert.Equal(t, legacyRefs, runPushGit(t, repo, "ls-remote", "origin"))
+
+	require.NoError(t, os.Remove(cache))
+	require.NoError(t, Cmd.RunE(Cmd, []string{"origin"}))
+	assert.EqualValues(t, 1, uploads.Load())
+	assert.EqualValues(t, 2, registrations.Load())
+	refs := runPushGit(t, repo, "ls-remote", "origin")
+	assert.Contains(t, refs, "refs/heads/main")
+	assert.Regexp(t, `refs/git-drs/synced-v2/[a-f0-9]{64}/heads/main`, refs)
 }

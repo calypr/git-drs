@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -47,6 +48,7 @@ type batchSyncSession struct {
 	presentInScope map[string]bool
 	uploadRequired map[string]bool
 	unavailable    []string
+	worktreeRoot   string
 }
 
 func (s *batchSyncSession) debug(message string, args ...any) {
@@ -56,8 +58,9 @@ func (s *batchSyncSession) debug(message string, args ...any) {
 }
 
 type pushFile struct {
-	info  lfs.LfsFileInfo
-	paths []string
+	info         lfs.LfsFileInfo
+	paths        []string
+	sizeConflict bool
 }
 
 type uploadCandidate struct {
@@ -224,6 +227,8 @@ func (s *batchSyncSession) normalizeFiles(files map[string]lfs.LfsFileInfo) {
 			f.Oid = oid
 			entry.info = f
 			s.oids = append(s.oids, oid)
+		} else if f.Size != entry.info.Size {
+			entry.sizeConflict = true
 		}
 		if f.Name != "" && !slices.Contains(entry.paths, f.Name) {
 			entry.paths = append(entry.paths, f.Name)
@@ -655,13 +660,6 @@ func (s *batchSyncSession) getOrCreateDRSObjectCandidate(oid string) (*drsapi.Dr
 		return obj, nil
 	}
 	size := file.Size
-	if size <= 0 {
-		stat, err := os.Stat(file.Name)
-		if err != nil {
-			return nil, fmt.Errorf("failed to stat file %s for oid %s: %w", file.Name, oid, err)
-		}
-		size = stat.Size()
-	}
 	obj, err := scopedDRSObjectForPush(s.rt, oid, file.Name, size, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build drs object for oid %s: %w", oid, err)
@@ -673,13 +671,8 @@ func scopedDRSObjectForPush(rt *pushRuntime, oid string, path string, size int64
 	if rt == nil {
 		return existing, nil
 	}
-	if existing != nil && size <= 0 {
+	if existing != nil && size < 0 {
 		size = existing.Size
-	}
-	if size <= 0 {
-		if stat, err := os.Stat(path); err == nil {
-			size = stat.Size()
-		}
 	}
 
 	name := strings.TrimSpace(filepath.Base(path))
@@ -790,38 +783,78 @@ func (s *batchSyncSession) identifyUploadCandidates() ([]uploadCandidate, error)
 
 		entry := s.filesByOID[oid]
 		file := entry.info
-		srcPath, canUpload, err := resolveUploadSourcePathsAt(s.ctx, s.rt.ObjectsRoot, oid, entry.paths, file.IsPointer)
+		if entry.sizeConflict {
+			return nil, fmt.Errorf("aliases for oid %s declare conflicting sizes; refusing to upload or register a payload with ambiguous size", oid)
+		}
+		if s.worktreeRoot == "" {
+			root, rootErr := resolveUploadWorktreeRoot(s.ctx)
+			if rootErr != nil {
+				return nil, rootErr
+			}
+			s.worktreeRoot = root
+		}
+		srcPath, canUpload, sourceErr := resolveUploadSourcePathsAt(s.ctx, s.rt.ObjectsRoot, oid, entry.paths, file.IsPointer, s.worktreeRoot)
 		if ctxErr := s.ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
-		if err != nil && (!file.IsPointer || canUpload) {
-			return nil, fmt.Errorf("failed to resolve upload source for oid %s: %w", oid, err)
+		obj := s.drsObjByOID[oid]
+		candidate := uploadCandidate{oid: oid, obj: obj, file: file, src: srcPath, unregistered: !s.presentInScope[oid]}
+		if s.rt != nil && strings.TrimSpace(s.rt.DRSObjectsRoot) != "" && obj != nil {
+			expected := uploadChecksumForCandidate(file, obj)
+			snapshotPath, snapshotErr := verifiedUploadSnapshotPath(s.rt, candidate, expected)
+			if snapshotErr != nil {
+				return nil, snapshotErr
+			}
+			if info, statErr := os.Lstat(snapshotPath); statErr == nil {
+				if !canUpload && info.Mode().IsRegular() {
+					// Upload code verifies this file again under the stable staging lock.
+					// If another process finishes and removes it first, failing is safe.
+					srcPath, canUpload, sourceErr = snapshotPath, true, nil
+				}
+			} else if !os.IsNotExist(statErr) {
+				return nil, fmt.Errorf("inspect retained upload snapshot %s: %w", snapshotPath, statErr)
+			}
 		}
 		if !canUpload {
+			if sourceErr != nil && !file.IsPointer {
+				return nil, fmt.Errorf("failed to resolve upload source for oid %s: %w", oid, sourceErr)
+			}
 			s.unavailable = append(s.unavailable, fmt.Sprintf("%q (sha256:%s)", file.Name, oid))
 			if log := drslog.RepositoryLogger(s.rt.Logger); log != nil {
 				log.WarnContext(s.ctx, "skipping upload without local payload",
-					"stage", "resolve local payload", "oid", oid, "file", file.Name, "source_error", err)
+					"stage", "resolve local payload", "oid", oid, "file", file.Name, "source_error", sourceErr)
 			}
 			continue
 		}
 
-		stat, err := os.Stat(srcPath)
+		stat, err := os.Lstat(srcPath)
 		if err != nil {
 			return nil, fmt.Errorf("failed to stat upload source %s: %w", srcPath, err)
 		}
+		if !stat.Mode().IsRegular() {
+			return nil, fmt.Errorf("upload source %s is not a regular file", srcPath)
+		}
 
-		candidates = append(candidates, uploadCandidate{
-			oid:          oid,
-			obj:          s.drsObjByOID[oid],
-			file:         file,
-			size:         stat.Size(),
-			src:          srcPath,
-			unregistered: !s.presentInScope[oid],
-		})
+		candidate.src = srcPath
+		candidate.size = stat.Size()
+		candidates = append(candidates, candidate)
 	}
 	return candidates, nil
 }
+
+func resolveUploadWorktreeRoot(ctx context.Context) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel")
+	output, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("resolve upload worktree root: %w", err)
+	}
+	root := strings.TrimSuffix(string(output), "\n")
+	if root == "" || !filepath.IsAbs(root) {
+		return "", fmt.Errorf("Git returned invalid upload worktree root %q", root)
+	}
+	return filepath.Clean(root), nil
+}
+
 func hasResolvableAccessMethod(obj *drsapi.DrsObject) bool {
 	if obj == nil || obj.AccessMethods == nil || len(*obj.AccessMethods) == 0 {
 		return false

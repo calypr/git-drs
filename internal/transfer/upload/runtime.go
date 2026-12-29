@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/calypr/git-drs/internal/config"
 	"github.com/calypr/git-drs/internal/drslog"
@@ -28,6 +29,7 @@ import (
 	syservices "github.com/calypr/syfon/client/services"
 	sytransfer "github.com/calypr/syfon/client/transfer"
 	"github.com/calypr/syfon/client/transfer/engine"
+	"github.com/gofrs/flock"
 )
 
 type pushScope struct {
@@ -232,7 +234,7 @@ func uploadKeyFromObject(obj *drsapi.DrsObject, bucket string, storagePrefix str
 	return ""
 }
 
-func resolveUploadSourcePathsAt(ctx context.Context, objectsRoot string, oid string, worktreePaths []string, isPointer bool) (string, bool, error) {
+func resolveUploadSourcePathsAt(ctx context.Context, objectsRoot string, oid string, worktreePaths []string, isPointer bool, repositoryRoot ...string) (string, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
@@ -244,16 +246,22 @@ func resolveUploadSourcePathsAt(ctx context.Context, objectsRoot string, oid str
 	lfsObjPath, cacheErr := lfs.ObjectPath(objectsRoot, oid)
 	if cacheErr != nil {
 		cacheErr = fmt.Errorf("resolve LFS object path: %w", cacheErr)
-	} else if st, statErr := os.Stat(lfsObjPath); statErr != nil {
+	} else if st, statErr := os.Lstat(lfsObjPath); statErr != nil {
 		cacheErr = fmt.Errorf("stat LFS object %s: %w", lfsObjPath, statErr)
-	} else if st.IsDir() {
-		cacheErr = fmt.Errorf("LFS object %s is a directory", lfsObjPath)
-	} else if st.Size() > 0 || oid == fmt.Sprintf("%x", sha256.Sum256(nil)) {
+	} else if !st.Mode().IsRegular() {
+		cacheErr = fmt.Errorf("LFS object %s is not a regular file", lfsObjPath)
+	} else if matches, hashErr := lfs.FileMatchesSHA256Context(ctx, lfsObjPath, oid); hashErr != nil {
+		cacheErr = fmt.Errorf("validate LFS object %s against SHA-256 %s: %w", lfsObjPath, oid, hashErr)
+	} else if matches {
 		return lfsObjPath, true, nil
 	} else {
-		cacheErr = fmt.Errorf("LFS object %s is empty", lfsObjPath)
+		cacheErr = fmt.Errorf("LFS object %s does not match SHA-256 %s", lfsObjPath, oid)
 	}
 
+	worktreeRoot := ""
+	if len(repositoryRoot) > 0 {
+		worktreeRoot = repositoryRoot[0]
+	}
 	if isPointer {
 		var sourceErrors []error
 		if cacheErr != nil {
@@ -264,13 +272,14 @@ func resolveUploadSourcePathsAt(ctx context.Context, objectsRoot string, oid str
 		// historical path for this checksum because one alias can be hydrated
 		// while another still contains its pointer file.
 		for _, worktreePath := range worktreePaths {
-			st, statErr := os.Stat(worktreePath)
+			worktreePath = resolveUploadWorktreePath(worktreeRoot, worktreePath)
+			st, statErr := os.Lstat(worktreePath)
 			if statErr != nil {
 				sourceErrors = append(sourceErrors, fmt.Errorf("stat worktree path %s: %w", worktreePath, statErr))
 				continue
 			}
-			if st.IsDir() {
-				sourceErrors = append(sourceErrors, fmt.Errorf("worktree path %s is a directory", worktreePath))
+			if !st.Mode().IsRegular() {
+				sourceErrors = append(sourceErrors, fmt.Errorf("worktree path %s is not a regular file", worktreePath))
 				continue
 			}
 			matches, hashErr := lfs.FileMatchesSHA256Context(ctx, worktreePath, oid)
@@ -290,16 +299,211 @@ func resolveUploadSourcePathsAt(ctx context.Context, objectsRoot string, oid str
 
 	worktreePath := ""
 	if len(worktreePaths) > 0 {
-		worktreePath = worktreePaths[0]
+		worktreePath = resolveUploadWorktreePath(worktreeRoot, worktreePaths[0])
 	}
-	st, statErr := os.Stat(worktreePath)
+	st, statErr := os.Lstat(worktreePath)
 	if statErr != nil {
+		if cacheErr != nil {
+			return "", false, fmt.Errorf("no valid local payload for oid %s: %w", oid, errors.Join(cacheErr, fmt.Errorf("stat worktree path %s: %w", worktreePath, statErr)))
+		}
 		return "", false, fmt.Errorf("stat worktree path %s: %w", worktreePath, statErr)
 	}
-	if st.IsDir() {
-		return "", false, fmt.Errorf("worktree path %s is a directory", worktreePath)
+	if !st.Mode().IsRegular() {
+		return "", false, fmt.Errorf("worktree path %s is not a regular file", worktreePath)
 	}
 	return worktreePath, true, nil
+}
+
+func resolveUploadWorktreePath(repositoryRoot, path string) string {
+	if path == "" || filepath.IsAbs(path) || strings.TrimSpace(repositoryRoot) == "" {
+		return path
+	}
+	return filepath.Join(repositoryRoot, filepath.FromSlash(path))
+}
+
+type contextUploadReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r contextUploadReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.r.Read(p)
+}
+
+func verifiedUploadSnapshotPath(rt *pushRuntime, candidate uploadCandidate, expectedSHA256 string) (string, error) {
+	if rt == nil || strings.TrimSpace(rt.DRSObjectsRoot) == "" {
+		return "", fmt.Errorf("DRS objects root is required for verified upload staging")
+	}
+	checksum := hash.NormalizeChecksum(expectedSHA256)
+	if checksum == "" && !candidate.file.Placeholder {
+		return "", fmt.Errorf("a valid SHA-256 is required to upload oid %s", candidate.oid)
+	}
+	if checksum != "" && len(checksum) != sha256.Size*2 {
+		return "", fmt.Errorf("a valid SHA-256 is required to upload oid %s", candidate.oid)
+	}
+	if candidate.obj == nil {
+		return "", fmt.Errorf("DRS object is required for upload oid %s", candidate.oid)
+	}
+	if candidate.obj.Size < 0 {
+		return "", fmt.Errorf("DRS object %s has invalid negative size %d", candidate.obj.Id, candidate.obj.Size)
+	}
+	identity := strings.Join([]string{
+		pushEndpoint(rt),
+		strings.TrimSpace(rt.Scope.Organization),
+		strings.TrimSpace(rt.Scope.Project),
+		strings.TrimSpace(rt.Scope.Bucket),
+		strings.TrimSpace(rt.Scope.StoragePref),
+		localdrsobject.NormalizeOid(candidate.oid),
+		strings.TrimSpace(candidate.obj.Id),
+		uploadKeyFromObject(candidate.obj, rt.Scope.Bucket, rt.Scope.StoragePref),
+		checksum,
+		fmt.Sprint(candidate.obj.Size),
+	}, "\x00")
+	sum := sha256.Sum256([]byte(identity))
+	return filepath.Join(filepath.Dir(rt.DRSObjectsRoot), "push-staging", hex.EncodeToString(sum[:])+".payload"), nil
+}
+
+func verifyUploadSnapshot(ctx context.Context, path, checksum string, size int64) (bool, error) {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("verified upload snapshot %s is not a regular file", path)
+	}
+	if info.Size() != size {
+		return false, nil
+	}
+	if checksum == "" {
+		return true, nil
+	}
+	matches, err := lfs.FileMatchesSHA256Context(ctx, path, checksum)
+	if err != nil {
+		return false, err
+	}
+	return matches, nil
+}
+
+func stageVerifiedUploadSource(ctx context.Context, source, snapshot, checksum string, expectedSize int64) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if _, statErr := os.Lstat(snapshot); statErr == nil {
+		matches, verifyErr := verifyUploadSnapshot(ctx, snapshot, checksum, expectedSize)
+		if verifyErr != nil {
+			return "", fmt.Errorf("verify retained upload snapshot %s: %w", snapshot, verifyErr)
+		}
+		if matches {
+			return snapshot, nil
+		}
+		if err := os.Remove(snapshot); err != nil {
+			return "", fmt.Errorf("remove invalid retained upload snapshot %s: %w", snapshot, err)
+		}
+	} else if !os.IsNotExist(statErr) {
+		return "", fmt.Errorf("inspect retained upload snapshot %s: %w", snapshot, statErr)
+	}
+
+	info, err := os.Lstat(source)
+	if err != nil {
+		return "", fmt.Errorf("inspect upload source %s: %w", source, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("upload source %s is not a regular file", source)
+	}
+
+	src, err := os.Open(source)
+	if err != nil {
+		return "", fmt.Errorf("open upload source %s: %w", source, err)
+	}
+	defer src.Close()
+	info, err = src.Stat()
+	if err != nil {
+		return "", fmt.Errorf("stat upload source %s: %w", source, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("upload source %s is not a regular file", source)
+	}
+
+	dir := filepath.Dir(snapshot)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("create verified upload staging directory: %w", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return "", fmt.Errorf("secure verified upload staging directory: %w", err)
+	}
+	temporary, err := os.CreateTemp(dir, ".git-drs-upload-stage-*")
+	if err != nil {
+		return "", fmt.Errorf("create verified upload snapshot: %w", err)
+	}
+	temporaryPath := temporary.Name()
+	defer os.Remove(temporaryPath)
+	if err := temporary.Chmod(0o600); err != nil {
+		_ = temporary.Close()
+		return "", fmt.Errorf("secure verified upload snapshot: %w", err)
+	}
+	digest := sha256.New()
+	bytesCopied, copyErr := io.Copy(io.MultiWriter(temporary, digest), contextUploadReader{ctx: ctx, r: src})
+	if copyErr != nil {
+		_ = temporary.Close()
+		return "", fmt.Errorf("stage upload source %s: %w", source, copyErr)
+	}
+	actualChecksum := hex.EncodeToString(digest.Sum(nil))
+	if checksum != "" && actualChecksum != checksum {
+		_ = temporary.Close()
+		return "", fmt.Errorf("upload source %s changed or does not match SHA-256 %s (got %s)", source, checksum, actualChecksum)
+	}
+	if bytesCopied != expectedSize {
+		_ = temporary.Close()
+		return "", fmt.Errorf("upload source %s has %d bytes, but DRS metadata declares %d", source, bytesCopied, expectedSize)
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return "", fmt.Errorf("sync verified upload snapshot: %w", err)
+	}
+	if err := temporary.Close(); err != nil {
+		return "", fmt.Errorf("close verified upload snapshot: %w", err)
+	}
+	if err := os.Rename(temporaryPath, snapshot); err != nil {
+		return "", fmt.Errorf("publish verified upload snapshot %s: %w", snapshot, err)
+	}
+	if err := syncPushMarkerDirectory(dir); err != nil {
+		return "", fmt.Errorf("sync verified upload staging directory: %w", err)
+	}
+	return snapshot, nil
+}
+
+func pushEndpoint(rt *pushRuntime) string {
+	if rt == nil || rt.API == nil {
+		return ""
+	}
+	return strings.TrimRight(strings.TrimSpace(rt.API.Endpoint), "/")
+}
+
+func verifiedUploadSnapshotLockPath(snapshot string) (string, error) {
+	name := strings.TrimSuffix(filepath.Base(snapshot), ".payload")
+	if len(name) < 2 {
+		return "", fmt.Errorf("invalid verified upload snapshot path %q", snapshot)
+	}
+	return filepath.Join(filepath.Dir(snapshot), ".locks", name[:2]+".lock"), nil
+}
+
+func removeVerifiedUploadSnapshot(rt *pushRuntime, candidate uploadCandidate, expectedSHA256 string) error {
+	path, err := verifiedUploadSnapshotPath(rt, candidate, expectedSHA256)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return syncPushMarkerDirectory(filepath.Dir(path))
 }
 
 func uploadFileForCandidate(rt *pushRuntime, ctx context.Context, candidate uploadCandidate) error {
@@ -342,6 +546,10 @@ func (b signingPushBackend) Upload(ctx context.Context, key string, body io.Read
 func uploadChecksumForCandidate(file lfs.LfsFileInfo, drsObject *drsapi.DrsObject) string {
 	want := objectSHA256(drsObject)
 	if !file.Placeholder {
+		pointerOID := localdrsobject.NormalizeOid(file.Oid)
+		if len(pointerOID) == sha256.Size*2 {
+			return pointerOID
+		}
 		return want
 	}
 	placeholderOID := localdrsobject.NormalizeOid(file.Oid)
@@ -359,34 +567,69 @@ func uploadFileForObjectWithSHA256(rt *pushRuntime, ctx context.Context, candida
 		return err
 	}
 	drsObject, filePath := candidate.obj, candidate.src
-	log := drslog.RepositoryLogger(rt.Logger).With("oid", candidate.oid, "did", drsObject.Id, "path", candidate.file.Name)
-	if expectedSHA256 != "" {
-		log.DebugContext(ctx, "verifying upload source", "source", filePath, "expected_sha256", expectedSHA256)
-		matches, err := lfs.FileMatchesSHA256Context(ctx, filePath, expectedSHA256)
-		if err != nil {
-			return fmt.Errorf("verify upload source %s against SHA-256 %s: %w", filePath, expectedSHA256, err)
-		}
-		if !matches {
-			return fmt.Errorf("upload source %s does not match SHA-256 %s", filePath, expectedSHA256)
+	if drsObject == nil {
+		return fmt.Errorf("DRS object is required for upload oid %s", candidate.oid)
+	}
+	if rt.Backend == nil {
+		return fmt.Errorf("upload backend is required")
+	}
+	if !candidate.file.Placeholder {
+		pointerOID := localdrsobject.NormalizeOid(candidate.file.Oid)
+		declaredSHA256 := objectSHA256(drsObject)
+		if len(pointerOID) == sha256.Size*2 && declaredSHA256 != "" && declaredSHA256 != pointerOID {
+			return fmt.Errorf("DRS metadata SHA-256 %s conflicts with tracked payload SHA-256 %s for oid %s", declaredSHA256, pointerOID, candidate.oid)
 		}
 	}
+	snapshotPath, err := verifiedUploadSnapshotPath(rt, candidate, expectedSHA256)
+	if err != nil {
+		return err
+	}
+	lockPath, err := verifiedUploadSnapshotLockPath(snapshotPath)
+	if err != nil {
+		return err
+	}
+	lockDir := filepath.Dir(lockPath)
+	if err := os.MkdirAll(lockDir, 0o700); err != nil {
+		return fmt.Errorf("create verified upload staging directory: %w", err)
+	}
+	if err := os.Chmod(lockDir, 0o700); err != nil {
+		return fmt.Errorf("secure verified upload staging directory: %w", err)
+	}
+	stageLock := flock.New(lockPath)
+	locked, err := stageLock.TryLockContext(ctx, 100*time.Millisecond)
+	if err != nil {
+		_ = stageLock.Close()
+		return fmt.Errorf("lock verified upload snapshot: %w", err)
+	}
+	if !locked {
+		_ = stageLock.Close()
+		return fmt.Errorf("lock verified upload snapshot: %w", ctx.Err())
+	}
+	defer func() {
+		_ = stageLock.Unlock()
+		_ = stageLock.Close()
+	}()
+	snapshotPath, err = stageVerifiedUploadSource(ctx, filePath, snapshotPath, hash.NormalizeChecksum(expectedSHA256), drsObject.Size)
+	if err != nil {
+		return err
+	}
+	log := drslog.RepositoryLogger(rt.Logger).With("oid", candidate.oid, "did", drsObject.Id, "path", candidate.file.Name)
+	log.DebugContext(ctx, "using verified upload snapshot", "source", filePath, "snapshot", snapshotPath, "expected_sha256", hash.NormalizeChecksum(expectedSHA256))
 	multiPartThreshold := int64(config.DefaultMultipartThresholdMiB * 1024 * 1024)
 	if rt.Tuning.MultiPartThreshold > 0 {
 		multiPartThreshold = rt.Tuning.MultiPartThreshold
 	}
-	fileStat, statErr := os.Stat(filePath)
+	fileStat, statErr := os.Lstat(snapshotPath)
 	if statErr != nil {
-		return fmt.Errorf("error stat file %s: %v", filePath, statErr)
+		return fmt.Errorf("error stat verified upload snapshot %s: %v", snapshotPath, statErr)
+	}
+	if !fileStat.Mode().IsRegular() {
+		return fmt.Errorf("verified upload snapshot %s is not a regular file", snapshotPath)
 	}
 	fileSize := fileStat.Size()
 	drsSize := drsObject.Size
 	if drsSize != fileSize {
-		rt.Logger.WarnContext(ctx, "drs metadata size differs from local source size; using local file size for upload mode decision",
-			"did", drsObject.Id,
-			"path", filePath,
-			"drs_size", drsSize,
-			"file_size", fileSize,
-		)
+		return fmt.Errorf("verified upload source for oid %s has %d bytes, but DRS metadata declares %d", candidate.oid, fileSize, drsSize)
 	}
 
 	objectKey := uploadKeyFromObject(drsObject, rt.Scope.Bucket, rt.Scope.StoragePref)
@@ -437,7 +680,7 @@ func uploadFileForObjectWithSHA256(rt *pushRuntime, ctx context.Context, candida
 	}
 	uploader := engine.GenericUploader{Backend: backend}
 	location, err := uploader.UploadWithLocation(ctx, sytransfer.TransferRequest{
-		SourcePath:     filePath,
+		SourcePath:     snapshotPath,
 		ObjectKey:      objectKey,
 		GUID:           checkpointID,
 		Bucket:         rt.Scope.Bucket,
@@ -449,6 +692,9 @@ func uploadFileForObjectWithSHA256(rt *pushRuntime, ctx context.Context, candida
 	}
 	if expectedLocation != "" && location != expectedLocation {
 		return fmt.Errorf("multipart completion did not confirm the new storage location %s for oid %s", expectedLocation, candidate.oid)
+	}
+	if err := removeVerifiedUploadSnapshot(rt, candidate, expectedSHA256); err != nil {
+		log.WarnContext(ctx, "uploaded payload but could not remove verified upload snapshot", "snapshot", snapshotPath, "error", err)
 	}
 	return nil
 }

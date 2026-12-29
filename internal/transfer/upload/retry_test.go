@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/calypr/git-drs/internal/lfs"
 	"github.com/calypr/git-drs/internal/remoteruntime"
@@ -102,17 +103,22 @@ func TestConcurrentSuccessfulUploadsBothPublishReceipt(t *testing.T) {
 			results <- session.uploadCandidate(ctx, candidate, false)
 		}()
 	}
-	for range 2 {
-		select {
-		case <-backend.started:
-		case err := <-results:
-			t.Fatalf("upload stopped before the barrier: %v", err)
-		}
+	select {
+	case <-backend.started:
+	case err := <-results:
+		t.Fatalf("upload stopped before the barrier: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("first upload did not reach the barrier")
 	}
 	close(backend.release)
 	for range 2 {
-		if err := <-results; err != nil {
-			t.Errorf("successful upload failed to publish its receipt: %v", err)
+		select {
+		case err := <-results:
+			if err != nil {
+				t.Errorf("successful upload failed to publish its receipt: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("concurrent upload did not finish after release")
 		}
 	}
 	if _, err := os.Stat(receipt); err != nil {
@@ -305,6 +311,18 @@ func (b *capturePushUploadBackend) Upload(_ context.Context, _ string, body io.R
 	return err
 }
 
+type editSourceAfterSnapshotBackend struct {
+	capturePushUploadBackend
+	sourcePath string
+}
+
+func (b *editSourceAfterSnapshotBackend) ResolveUploadURL(ctx context.Context, guid, key string, metadata sycommon.FileMetadata, bucket string) (string, error) {
+	if err := os.WriteFile(b.sourcePath, []byte("edited after checksum"), 0o600); err != nil {
+		return "", err
+	}
+	return b.capturePushUploadBackend.ResolveUploadURL(ctx, guid, key, metadata, bucket)
+}
+
 type markerClearFailureBackend struct {
 	capturePushUploadBackend
 	markerPath string
@@ -332,7 +350,8 @@ func TestUploadFileForObjectRejectsCorruptCachedPayload(t *testing.T) {
 	const corrupted = "evil-payload"
 	sum := sha256.Sum256([]byte(expected))
 	oid := hex.EncodeToString(sum[:])
-	objectsRoot := filepath.Join(t.TempDir(), "lfs", "objects")
+	root := t.TempDir()
+	objectsRoot := filepath.Join(root, "lfs", "objects")
 	cachePath, err := lfs.ObjectPath(objectsRoot, oid)
 	if err != nil {
 		t.Fatal(err)
@@ -343,23 +362,79 @@ func TestUploadFileForObjectRejectsCorruptCachedPayload(t *testing.T) {
 	if err := os.WriteFile(cachePath, []byte(corrupted), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	worktreePath := filepath.Join(root, "data.bin")
+	if err := os.WriteFile(worktreePath, []byte(expected), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
-	source, canUpload, err := resolveUploadSourcePathsAt(t.Context(), objectsRoot, oid, []string{"data.bin"}, true)
-	if err != nil || !canUpload || source != cachePath {
-		t.Fatalf("push source = %q, canUpload=%v, err=%v; want corrupt cache path selected for validation", source, canUpload, err)
+	source, canUpload, err := resolveUploadSourcePathsAt(t.Context(), objectsRoot, oid, []string{worktreePath}, true)
+	if err != nil || !canUpload || source != worktreePath {
+		t.Fatalf("push source = %q, canUpload=%v, err=%v; want verified hydrated alias %q", source, canUpload, err, worktreePath)
 	}
 	backend := &capturePushUploadBackend{}
 	obj := &drsapi.DrsObject{Id: "did:example:payload", Size: int64(len(expected)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: oid}}}
 	err = uploadFileForCandidate(&pushRuntime{
-		Backend: backend,
-		Logger:  slog.Default(),
-		Tuning:  pushTuning{MultiPartThreshold: 1 << 20},
-	}, context.Background(), uploadCandidate{file: lfs.LfsFileInfo{Oid: oid}, obj: obj, src: source})
-	if err == nil || !strings.Contains(err.Error(), "does not match SHA-256") {
-		t.Fatalf("uploadFileForCandidate error = %v, want corrupt SHA-256 error", err)
+		Backend:        backend,
+		Logger:         slog.Default(),
+		DRSObjectsRoot: filepath.Join(root, "drs", "objects"),
+		Tuning:         pushTuning{MultiPartThreshold: 1 << 20},
+	}, context.Background(), uploadCandidate{oid: oid, file: lfs.LfsFileInfo{Oid: oid}, obj: obj, src: source})
+	if err != nil {
+		t.Fatalf("uploadFileForCandidate: %v", err)
+	}
+	if backend.resolveCalls != 1 || string(backend.uploaded) != expected {
+		t.Fatalf("uploaded alias bytes = %q, resolve calls=%d; want verified payload", backend.uploaded, backend.resolveCalls)
+	}
+}
+
+func TestUploadUsesVerifiedSnapshotWhenSourceChangesBeforeSDKRead(t *testing.T) {
+	const payload = "original verified payload"
+	sum := sha256.Sum256([]byte(payload))
+	oid := hex.EncodeToString(sum[:])
+	root := t.TempDir()
+	source := writeUploadTestFile(t, payload)
+	backend := &editSourceAfterSnapshotBackend{sourcePath: source}
+	obj := &drsapi.DrsObject{Id: "did:example:payload", Size: int64(len(payload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: oid}}}
+	rt := &pushRuntime{
+		Backend:        backend,
+		Logger:         slog.Default(),
+		DRSObjectsRoot: filepath.Join(root, "drs", "objects"),
+		Tuning:         pushTuning{MultiPartThreshold: 1 << 20},
+	}
+	if err := uploadFileForCandidate(rt, context.Background(), uploadCandidate{oid: oid, file: lfs.LfsFileInfo{Oid: oid}, obj: obj, src: source}); err != nil {
+		t.Fatalf("uploadFileForCandidate: %v", err)
+	}
+	if string(backend.uploaded) != payload {
+		t.Fatalf("uploaded bytes = %q, want original verified payload %q", backend.uploaded, payload)
+	}
+	current, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(current) != "edited after checksum" {
+		t.Fatalf("source bytes = %q, want backend mutation", current)
+	}
+}
+
+func TestUploadRejectsDeclaredSizeMismatchBeforeBackend(t *testing.T) {
+	const payload = "actual payload"
+	sum := sha256.Sum256([]byte(payload))
+	oid := hex.EncodeToString(sum[:])
+	root := t.TempDir()
+	source := writeUploadTestFile(t, payload)
+	backend := &capturePushUploadBackend{}
+	obj := &drsapi.DrsObject{Id: "did:example:payload", Size: int64(len(payload) + 1), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: oid}}}
+	err := uploadFileForCandidate(&pushRuntime{
+		Backend:        backend,
+		Logger:         slog.Default(),
+		DRSObjectsRoot: filepath.Join(root, "drs", "objects"),
+		Tuning:         pushTuning{MultiPartThreshold: 1 << 20},
+	}, context.Background(), uploadCandidate{oid: oid, file: lfs.LfsFileInfo{Oid: oid}, obj: obj, src: source})
+	if err == nil || !strings.Contains(err.Error(), "declares") {
+		t.Fatalf("uploadFileForCandidate error = %v, want declared-size mismatch", err)
 	}
 	if backend.resolveCalls != 0 || len(backend.uploaded) != 0 {
-		t.Fatalf("corrupt cache reached upload backend: resolve calls=%d, uploaded=%q", backend.resolveCalls, backend.uploaded)
+		t.Fatalf("backend received mismatched source: resolve calls=%d uploaded=%q", backend.resolveCalls, backend.uploaded)
 	}
 }
 
@@ -390,9 +465,10 @@ func TestUploadCandidateDoesNotHashPlaceholderOIDAsPayload(t *testing.T) {
 		src:  cachePath,
 	}
 	if err := uploadFileForCandidate(&pushRuntime{
-		Backend: backend,
-		Logger:  slog.Default(),
-		Tuning:  pushTuning{MultiPartThreshold: 1 << 20},
+		Backend:        backend,
+		Logger:         slog.Default(),
+		DRSObjectsRoot: filepath.Join(t.TempDir(), "drs", "objects"),
+		Tuning:         pushTuning{MultiPartThreshold: 1 << 20},
 	}, context.Background(), candidate); err != nil {
 		t.Fatalf("uploadFileForCandidate rejected a placeholder OID: %v", err)
 	}

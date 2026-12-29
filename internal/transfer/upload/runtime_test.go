@@ -82,8 +82,9 @@ func TestUploadFileForObjectPassesScopeToSingleResolver(t *testing.T) {
 	backend := &uploadMetadataBackend{}
 	path := writeUploadTestFile(t, "payload")
 	rt := &pushRuntime{
-		Backend: backend,
-		Logger:  slog.Default(),
+		Backend:        backend,
+		Logger:         slog.Default(),
+		DRSObjectsRoot: t.TempDir(),
 		Scope: pushScope{
 			Organization: " org ",
 			Project:      " project ",
@@ -108,8 +109,9 @@ func TestUploadFileForObjectPassesScopeToMultipartInitializer(t *testing.T) {
 	backend := &uploadMetadataBackend{}
 	path := writeUploadTestFile(t, "payload")
 	rt := &pushRuntime{
-		Backend: backend,
-		Logger:  slog.Default(),
+		Backend:        backend,
+		Logger:         slog.Default(),
+		DRSObjectsRoot: t.TempDir(),
 		Scope: pushScope{
 			Organization: "org",
 			Project:      "project",

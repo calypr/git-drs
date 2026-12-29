@@ -10,8 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/calypr/git-drs/pkg/drs/request"
+
 	drsobject "github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/remote"
 
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/calypr/syfon/apigen/errorapi"
@@ -47,18 +48,18 @@ func GetObject(ctx context.Context, client *syclient.Client, objectID string) (d
 // requested project. It returns only missing values and does not hydrate DRS
 // records. Older servers return 404; callers can fall back to the legacy
 // record lookup in that case.
-func MissingSHA256ForScope(ctx context.Context, drsCtx *remote.GitContext, checksums []string) ([]string, error) {
-	if drsCtx == nil || drsCtx.Client == nil {
+func MissingSHA256ForScope(ctx context.Context, client *syclient.Client, organization, project string, checksums []string) ([]string, error) {
+	if client == nil {
 		return nil, fmt.Errorf("DRS client unavailable")
 	}
 	if len(checksums) == 0 {
 		return []string{}, nil
 	}
 
-	return remote.RetryRead(ctx, func() ([]string, error) {
-		resp, err := drsCtx.Client.InternalAPI().InternalBulkMissingSHA256WithResponse(ctx, internalapi.BulkMissingSHA256Request{
-			Organization: drsCtx.Organization,
-			Project:      drsCtx.ProjectId,
+	return request.RetryRead(ctx, func() ([]string, error) {
+		resp, err := client.InternalAPI().InternalBulkMissingSHA256WithResponse(ctx, internalapi.BulkMissingSHA256Request{
+			Organization: organization,
+			Project:      project,
 			Sha256:       checksums,
 		})
 		if err != nil {
@@ -116,23 +117,23 @@ func normalizePresenceChecksum(checksum string) string {
 	return strings.TrimSpace(checksum)
 }
 
-func ObjectsByHash(ctx context.Context, drsCtx *remote.GitContext, checksum string) ([]drsapi.DrsObject, error) {
-	if drsCtx == nil || drsCtx.Client == nil {
+func ObjectsByHash(ctx context.Context, client *syclient.Client, checksum string) ([]drsapi.DrsObject, error) {
+	if client == nil {
 		return nil, fmt.Errorf("DRS client unavailable")
 	}
 	checksum = hash.NormalizeChecksum(checksum)
 	if checksum == "" {
 		return nil, nil
 	}
-	objects, err := ObjectsByHashes(ctx, drsCtx, []string{checksum})
+	objects, err := ObjectsByHashes(ctx, client, []string{checksum})
 	if err != nil {
 		return nil, err
 	}
 	return objects[checksum], nil
 }
 
-func ObjectsByHashes(ctx context.Context, drsCtx *remote.GitContext, checksums []string) (map[string][]drsapi.DrsObject, error) {
-	if drsCtx == nil || drsCtx.Client == nil {
+func ObjectsByHashes(ctx context.Context, client *syclient.Client, checksums []string) (map[string][]drsapi.DrsObject, error) {
+	if client == nil {
 		return nil, fmt.Errorf("DRS client unavailable")
 	}
 	normalizedToOriginal := make(map[string]string, len(checksums))
@@ -152,7 +153,7 @@ func ObjectsByHashes(ctx context.Context, drsCtx *remote.GitContext, checksums [
 		return map[string][]drsapi.DrsObject{}, nil
 	}
 
-	resp, err := bulkHashLookup(ctx, drsCtx, queryChecksums)
+	resp, err := bulkHashLookup(ctx, client, queryChecksums)
 	if err != nil {
 		return nil, fmt.Errorf("batch objects by checksum: %w", err)
 	}
@@ -175,7 +176,7 @@ func ObjectsByHashes(ctx context.Context, drsCtx *remote.GitContext, checksums [
 				queries = append(queries, query)
 			}
 		}
-		fallback, err := bulkHashLookup(ctx, drsCtx, queries)
+		fallback, err := bulkHashLookup(ctx, client, queries)
 		if err != nil {
 			return nil, fmt.Errorf("batch placeholder objects by checksum: %w", err)
 		}
@@ -202,9 +203,9 @@ func ObjectsByHashes(ctx context.Context, drsCtx *remote.GitContext, checksums [
 	return results, nil
 }
 
-func bulkHashLookup(ctx context.Context, drsCtx *remote.GitContext, hashes []string) (*internalapi.InternalBulkHashesResp, error) {
-	return remote.RetryRead(ctx, func() (*internalapi.InternalBulkHashesResp, error) {
-		resp, err := drsCtx.Client.InternalAPI().InternalBulkHashesWithResponse(ctx, internalapi.BulkHashesRequest{Hashes: hashes})
+func bulkHashLookup(ctx context.Context, client *syclient.Client, hashes []string) (*internalapi.InternalBulkHashesResp, error) {
+	return request.RetryRead(ctx, func() (*internalapi.InternalBulkHashesResp, error) {
+		resp, err := client.InternalAPI().InternalBulkHashesWithResponse(ctx, internalapi.BulkHashesRequest{Hashes: hashes})
 		if err != nil {
 			return nil, err
 		}
@@ -263,22 +264,22 @@ func internalRecordToDRSObject(record internalapi.InternalRecord) drsapi.DrsObje
 	return obj
 }
 
-func ObjectsByHashForScope(ctx context.Context, drsCtx *remote.GitContext, checksum string) ([]drsapi.DrsObject, error) {
-	objects, err := ObjectsByHash(ctx, drsCtx, checksum)
+func ObjectsByHashForScope(ctx context.Context, client *syclient.Client, organization, project string, checksum string) ([]drsapi.DrsObject, error) {
+	objects, err := ObjectsByHash(ctx, client, checksum)
 	if err != nil {
 		return nil, err
 	}
 	result := make([]drsapi.DrsObject, 0, len(objects))
 	for _, obj := range objects {
-		if MatchesScope(&obj, drsCtx.Organization, drsCtx.ProjectId) {
+		if MatchesScope(&obj, organization, project) {
 			result = append(result, obj)
 		}
 	}
 	return result, nil
 }
 
-func ObjectsByHashesForScope(ctx context.Context, drsCtx *remote.GitContext, checksums []string) (map[string][]drsapi.DrsObject, error) {
-	objectsByChecksum, err := ObjectsByHashes(ctx, drsCtx, checksums)
+func ObjectsByHashesForScope(ctx context.Context, client *syclient.Client, organization, project string, checksums []string) (map[string][]drsapi.DrsObject, error) {
+	objectsByChecksum, err := ObjectsByHashes(ctx, client, checksums)
 	if err != nil {
 		return nil, err
 	}
@@ -286,7 +287,7 @@ func ObjectsByHashesForScope(ctx context.Context, drsCtx *remote.GitContext, che
 	for checksum, objects := range objectsByChecksum {
 		filtered := make([]drsapi.DrsObject, 0, len(objects))
 		for _, obj := range objects {
-			if MatchesScope(&obj, drsCtx.Organization, drsCtx.ProjectId) {
+			if MatchesScope(&obj, organization, project) {
 				filtered = append(filtered, obj)
 			}
 		}

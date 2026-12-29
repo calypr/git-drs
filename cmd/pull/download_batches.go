@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/drs/resolver"
+	"github.com/calypr/git-drs/pkg/drs/connection"
+	"github.com/calypr/git-drs/pkg/drs/terra"
 	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
-	"github.com/calypr/git-drs/pkg/remote"
 	"github.com/calypr/git-drs/pkg/transfer/download"
 	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
 	drsapi "github.com/calypr/syfon/apigen/drs"
@@ -22,8 +22,9 @@ type pendingPullDownload struct {
 }
 
 type pullDownloadSession struct {
-	drs      *remote.GitContext
-	anvil    resolver.Resolver
+	drs      *connection.Connection
+	options  download.Options
+	anvil    terra.Resolver
 	progress *transferprogress.PullProgressRenderer
 	results  map[string]pullDownloadResult
 }
@@ -31,15 +32,6 @@ type pullDownloadSession struct {
 type pullDownloadResult struct {
 	record           *drsapi.DrsObject
 	verifyOnCheckout bool
-}
-
-func (s *pullDownloadSession) needsCheckoutVerification() bool {
-	for _, result := range s.results {
-		if result.verifyOnCheckout {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pendingPullDownload, single bool) error {
@@ -81,7 +73,7 @@ func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pending
 		f := pending.file
 		requests[i] = download.Request{OID: f.Oid, CachePath: pending.cachePath, Placeholder: f.Placeholder}
 	}
-	results, err := download.Batch(ctx, s.drs, s.anvil, requests, single, s.progress.OnStage, func(i int, external bool) (context.Context, error) {
+	results, err := download.Batch(ctx, s.drs, s.options, s.anvil, requests, single, s.progress.OnStage, func(i int, external bool) (context.Context, error) {
 		pending := active[i]
 		f := pending.file
 		if external {

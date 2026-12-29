@@ -5,11 +5,10 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"strings"
-)
 
-var sha256OIDRe = regexp.MustCompile(`(?i)^[a-f0-9]{64}$`)
+	"github.com/calypr/git-drs/pkg/gitrepo/pointer"
+)
 
 // ObjectPath returns the Git LFS fanout path for an object ID.
 //
@@ -29,7 +28,7 @@ func ObjectPath(basePath string, oid string) (string, error) {
 func cacheKeyForOID(oid string) (string, error) {
 	oid = strings.TrimSpace(oid)
 	oid = strings.TrimPrefix(oid, "sha256:")
-	if sha256OIDRe.MatchString(oid) {
+	if pointer.IsSHA256(oid) {
 		return strings.ToLower(oid), nil
 	}
 

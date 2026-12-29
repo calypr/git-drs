@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/calypr/git-drs/pkg/drs/config"
 	"github.com/calypr/git-drs/pkg/gitrepo"
-	"github.com/calypr/git-drs/pkg/remote/config"
 	"github.com/calypr/git-drs/tests/testutils"
 	syconf "github.com/calypr/syfon/client/config"
 	"github.com/golang-jwt/jwt/v5"

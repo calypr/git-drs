@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/calypr/git-drs/pkg/drslog"
+	"github.com/calypr/git-drs/pkg/drs/config"
+	"github.com/calypr/git-drs/pkg/drs/connection"
 	"github.com/calypr/git-drs/pkg/gitrepo"
-	"github.com/calypr/git-drs/pkg/remote"
-	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/pkg/logger"
 	bucketapi "github.com/calypr/syfon/apigen/bucketapi"
 	syclient "github.com/calypr/syfon/client"
 	syconf "github.com/calypr/syfon/client/config"
@@ -99,7 +99,7 @@ var addCmd = &cobra.Command{
 		return nil
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
-		logg := drslog.GetLogger()
+		logg := logger.GetLogger()
 
 		bucket := strings.TrimSpace(flagBucket)
 		if bucket == "" {
@@ -175,7 +175,7 @@ var addProjectCmd = &cobra.Command{
 }
 
 func addScope(args []string, requireProject bool) error {
-	logg := drslog.GetLogger()
+	logg := logger.GetLogger()
 	org := strings.TrimSpace(flagOrg)
 	project := strings.TrimSpace(flagProject)
 	scopePath := strings.TrimSpace(flagPath)
@@ -196,7 +196,7 @@ func addScope(args []string, requireProject bool) error {
 	if !requireProject && project != "" {
 		return fmt.Errorf("--project is not valid for add-organization; use add-project")
 	}
-	if existing, ok, err := gitrepo.GetBucketMapping(org, project); err != nil {
+	if existing, ok, err := config.GetBucketMapping(org, project); err != nil {
 		return fmt.Errorf("failed checking existing mapping: %w", err)
 	} else if ok && !flagForce {
 		return fmt.Errorf("mapping already exists for organization=%q project=%q (bucket=%q prefix=%q); use --force to overwrite", org, project, existing.Bucket, existing.Prefix)
@@ -217,7 +217,7 @@ func addScope(args []string, requireProject bool) error {
 	}); err != nil {
 		return err
 	}
-	if err := gitrepo.SetBucketMapping(org, project, bucket, prefix); err != nil {
+	if err := config.SetBucketMapping(org, project, bucket, prefix); err != nil {
 		return fmt.Errorf("failed to persist bucket mapping: %w", err)
 	}
 	logg.Info("bucket mapping saved", "organization", org, "project", project, "bucket", bucket, "path", prefix)
@@ -225,7 +225,7 @@ func addScope(args []string, requireProject bool) error {
 }
 
 func resolveEndpointAndToken(remoteName string) (string, string, error) {
-	configure := syconf.NewConfigure(drslog.GetLogger())
+	configure := syconf.NewConfigure(logger.GetLogger())
 
 	// Resolve token
 	token := strings.TrimSpace(flagToken)
@@ -240,7 +240,7 @@ func resolveEndpointAndToken(remoteName string) (string, string, error) {
 		}
 	}
 	if token == "" {
-		if repoToken, err := gitrepo.GetRemoteToken(remoteName); err == nil {
+		if repoToken, err := config.GetRemoteToken(remoteName); err == nil {
 			token = strings.TrimSpace(repoToken)
 		}
 	}
@@ -248,7 +248,7 @@ func resolveEndpointAndToken(remoteName string) (string, string, error) {
 		if prof, err := configure.Load(remoteName); err == nil {
 			previousToken := prof.AccessToken
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			ensureErr := remote.EnsureValidCredential(ctx, prof, drslog.GetLogger())
+			ensureErr := connection.EnsureValidCredential(ctx, prof, logger.GetLogger())
 			cancel()
 			if ensureErr != nil {
 				return "", "", fmt.Errorf("validate credential for remote %q: %w", remoteName, ensureErr)
@@ -301,7 +301,7 @@ func upsertServerBucket(ctx context.Context, endpoint, token string, payload buc
 	if err != nil {
 		return fmt.Errorf("failed to configure syfon client: %w", err)
 	}
-	drslog.DebugHTTPClient(client.HTTPClient())
+	logger.DebugHTTPClient(client.HTTPClient())
 	if err := client.Buckets().Put(ctx, payload); err != nil {
 		return fmt.Errorf("bucket credential upsert request failed: %w", err)
 	}
@@ -322,7 +322,7 @@ func addServerBucketScope(ctx context.Context, endpoint, token, bucket string, p
 	if err != nil {
 		return fmt.Errorf("failed to configure syfon client: %w", err)
 	}
-	drslog.DebugHTTPClient(client.HTTPClient())
+	logger.DebugHTTPClient(client.HTTPClient())
 
 	request := bucketapi.AddBucketScopeRequest{
 		Organization: payload.Organization,

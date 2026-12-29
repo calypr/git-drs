@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/calypr/git-drs/pkg/gitrepo/pointer"
+
 	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
 )
 
@@ -23,7 +25,7 @@ func SmudgeContent(ctx context.Context, pathname string, ptr io.Reader, dst io.W
 	if tooLarge {
 		return writeSmudgePassthrough(ptrBytes, ptr, dst)
 	}
-	if _, _, ok := lfs.ParseLFSPointer(ptrBytes); !ok {
+	if _, _, ok := pointer.Identity(ptrBytes); !ok {
 		return smudgeContentBytes(ctx, "", pathname, ptrBytes, dst, logger, download)
 	}
 	objectsRoot, err := lfs.ResolveObjectsRoot(ctx)
@@ -45,12 +47,12 @@ func SmudgeContentWithObjectsRoot(ctx context.Context, objectsRoot, pathname str
 }
 
 func readSmudgePointer(ptr io.Reader) ([]byte, bool, error) {
-	limited := &io.LimitedReader{R: ptr, N: lfs.MaxPointerFileBytes + 1}
+	limited := &io.LimitedReader{R: ptr, N: pointer.MaxFileBytes + 1}
 	data, err := io.ReadAll(limited)
 	if err != nil {
 		return nil, false, err
 	}
-	return data, int64(len(data)) > lfs.MaxPointerFileBytes, nil
+	return data, int64(len(data)) > pointer.MaxFileBytes, nil
 }
 
 func writeSmudgePassthrough(prefix []byte, remainder io.Reader, dst io.Writer) error {
@@ -64,7 +66,7 @@ func writeSmudgePassthrough(prefix []byte, remainder io.Reader, dst io.Writer) e
 }
 
 func smudgeContentBytes(ctx context.Context, objectsRoot, pathname string, ptrBytes []byte, dst io.Writer, logger *slog.Logger, download SmudgeDownloadFunc) error {
-	oid, size, ok := lfs.ParseLFSPointer(ptrBytes)
+	oid, size, ok := pointer.Identity(ptrBytes)
 	if !ok {
 		_, err := dst.Write(ptrBytes)
 		if err != nil {

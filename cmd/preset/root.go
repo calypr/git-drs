@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/pkg/drs/config"
 	"github.com/spf13/cobra"
 )
 

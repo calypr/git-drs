@@ -3,8 +3,8 @@ package initialize
 import (
 	"fmt"
 
-	"github.com/calypr/git-drs/pkg/drslog"
 	"github.com/calypr/git-drs/pkg/gitrepo/setup"
+	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
 )
 
@@ -24,7 +24,7 @@ var Cmd = &cobra.Command{
 		return nil
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
-		logg := drslog.GetLogger()
+		logg := logger.GetLogger()
 		if err := setup.Initialize(logg, options); err != nil {
 			return err
 		}

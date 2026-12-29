@@ -44,12 +44,9 @@ func ResolveRepositoryPaths(ctx context.Context) (RepositoryPaths, error) {
 	return RepositoryPaths{GitDir: gitDir, CommonDir: commonDir, HooksDir: hooksDir}, nil
 }
 
-func ResolveDRSDir(ctx context.Context) (string, error) {
-	commonDir, err := ResolveGitCommonDir(ctx)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(commonDir, "drs"), nil
+// WorktreeRoot returns the absolute root of the active worktree.
+func WorktreeRoot(ctx context.Context) (string, error) {
+	return resolveGitPath(ctx, "--show-toplevel")
 }
 
 func ResolveDRSObjectsDir(ctx context.Context) (string, error) {

@@ -30,14 +30,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/calypr/git-drs/pkg/drs/config"
+	"github.com/calypr/git-drs/pkg/drs/connection"
 	localdrsobject "github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/drs/resolver"
-	"github.com/calypr/git-drs/pkg/drslog"
+	"github.com/calypr/git-drs/pkg/drs/terra"
 	"github.com/calypr/git-drs/pkg/gitrepo"
 	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
 	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
-	remoteruntime "github.com/calypr/git-drs/pkg/remote"
-	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/pkg/logger"
 	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	syclient "github.com/calypr/syfon/client"
@@ -206,8 +206,8 @@ func TestPlaceholderPointerValidationUsesSize(t *testing.T) {
 	if err != nil || !state.complete {
 		t.Fatalf("state = %+v, err = %v", state, err)
 	}
-	if err := verifyPointerAtPath(path, file); err != nil {
-		t.Fatalf("verifyPointerAtPath returned error: %v", err)
+	if err := verifyPointerAtPathWithProgress(path, file, nil); err != nil {
+		t.Fatalf("verifyPointerAtPathWithProgress returned error: %v", err)
 	}
 }
 
@@ -389,7 +389,7 @@ func TestPullDryRunListsMatchingPaths(t *testing.T) {
 
 	loadCfg = func() (*config.Config, error) { return &config.Config{}, nil }
 	resolveRemote = func(cfg *config.Config, name string) (config.Remote, error) { return config.Remote("origin"), nil }
-	newRemoteClient = func(cfg *config.Config, remote config.Remote, logger *slog.Logger) (*remoteruntime.GitContext, error) {
+	newRemoteClient = func(cfg *config.Config, remote config.Remote, logger *slog.Logger) (*connection.Connection, error) {
 		t.Fatal("newRemoteClient should not be called during dry-run")
 		return nil, nil
 	}
@@ -610,8 +610,8 @@ func TestPullSingleFileDoesNotRetryPermanentChecksumLookupFailure(t *testing.T) 
 	})
 	loadCfg = func() (*config.Config, error) { return &config.Config{}, nil }
 	resolveRemote = func(*config.Config, string) (config.Remote, error) { return "origin", nil }
-	newRemoteClient = func(*config.Config, config.Remote, *slog.Logger) (*remoteruntime.GitContext, error) {
-		return &remoteruntime.GitContext{Client: client, Capabilities: remoteruntime.Capabilities{Resolve: true, Download: true}}, nil
+	newRemoteClient = func(*config.Config, config.Remote, *slog.Logger) (*connection.Connection, error) {
+		return &connection.Connection{Client: client, Capabilities: connection.Capabilities{Resolve: true, Download: true}}, nil
 	}
 	loadWorktreeFile = func(_ context.Context, _ string, path string) (lfs.LfsFileInfo, bool, error) {
 		return lfs.LfsFileInfo{Name: path, Oid: strings.Repeat("a", 64), Size: 123}, true, nil
@@ -733,17 +733,17 @@ func newTerraPullFixture(t *testing.T, checksum string, dataHandler http.Handler
 	}
 	runGitCmdTest(t, f.repo, "add", f.filename)
 
-	oldNewAnVILResolver := newAnVILResolver
+	oldNewTerraResolver := newTerraResolver
 	t.Cleanup(func() {
-		newAnVILResolver = oldNewAnVILResolver
+		newTerraResolver = oldNewTerraResolver
 		resetPullFlagsForTest()
 	})
 	if _, err := config.UpdateRemote("anvil", config.RemoteSelect{Terra: &config.TerraRemote{Endpoint: f.resolver.URL, Mode: "read-only"}}); err != nil {
 		t.Fatalf("configure Terra remote: %v", err)
 	}
-	newAnVILResolver = func(ctx context.Context, endpoint string) (resolver.Resolver, error) {
+	newTerraResolver = func(ctx context.Context, endpoint, hubEndpoint string) (terra.Resolver, error) {
 		if opts.useADC {
-			return resolver.NewAnVIL(ctx, endpoint)
+			return terra.New(ctx, endpoint, hubEndpoint)
 		}
 		client := f.resolver.Client()
 		base := client.Transport
@@ -752,7 +752,7 @@ func newTerraPullFixture(t *testing.T, checksum string, dataHandler http.Handler
 			authorized.Header.Set("Authorization", "Bearer test-resolver-token")
 			return base.RoundTrip(authorized)
 		})
-		return resolver.NewAnVILWithClient(endpoint, client)
+		return terra.NewAnVILWithClient(endpoint, client)
 	}
 	includePatterns = []string{f.filename}
 	t.Cleanup(func() {
@@ -1047,7 +1047,7 @@ func TestPullUsesTrackedInventoryForHydratedFiles(t *testing.T) {
 		_ = os.Chdir(oldWD)
 	})
 
-	files, err := loadWorktreeInventory(drslog.NewNoOpLogger(), repo)
+	files, err := loadWorktreeInventory(logger.NewNoOpLogger(), repo)
 	if err != nil {
 		t.Fatalf("loadWorktreeInventory error: %v", err)
 	}
@@ -1142,24 +1142,6 @@ func TestStrictAccessMethod(t *testing.T) {
 	t.Setenv("GIT_DRS_TRANSFER_PROVIDER", "require:globus")
 	if method, ok := strictAccessMethod("", "require:globus"); ok || method != "" {
 		t.Fatalf("lower-priority requirement overrode preference: %q, %v", method, ok)
-	}
-}
-
-func TestVerifyObjectAtPath(t *testing.T) {
-	tmpDir := t.TempDir()
-	objectPath := filepath.Join(tmpDir, "obj")
-	content := []byte("hello world")
-	sum := sha256.Sum256(content)
-	oid := hex.EncodeToString(sum[:])
-
-	if err := os.WriteFile(objectPath, content, 0o644); err != nil {
-		t.Fatalf("write object: %v", err)
-	}
-	if err := verifyObjectAtPath(objectPath, oid, int64(len(content))); err != nil {
-		t.Fatalf("verifyObjectAtPath returned error for valid object: %v", err)
-	}
-	if err := verifyObjectAtPath(objectPath, oid, int64(len(content)+1)); err == nil {
-		t.Fatal("expected size mismatch error")
 	}
 }
 

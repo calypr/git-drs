@@ -1,12 +1,11 @@
 # Globus tutorial integration test
 
-This user-driven test creates DRS pointer files for the three public files in
-[Globus Tutorial Collection 1](https://docs.globus.org/guides/tutorials/manage-files/transfer-files/),
-creates three local TSV files, and pushes all six through one project. It then
-clears both payload types, pulls them from Syfon and Globus, verifies their
-checksums, and prints their DRS records for inspection. It builds `git-drs`
-from the current checkout and requires Go, Git LFS, and `jq`; it does not
-require `globus-cli` or a private source collection.
+This test uses three Globus-backed DRS records already registered in Syfon.
+It commits references alongside three local TSV files, pushes the local payloads,
+and verifies that pull restores all six files. Supply a reference manifest with
+the header `drs_uri<TAB>path<TAB>sha256` and destinations
+`tutorial/file1.txt` through `tutorial/file3.txt`. Use checksums and DRS URIs
+for the records in your configured Syfon instance.
 
 ## What you must provide
 
@@ -14,6 +13,7 @@ require `globus-cli` or a private source collection.
 | --- | --- | --- |
 | `GIT_DRS_GLOBUS_CLIENT_ID` | UUID of a Globus Thick Client application | No |
 | `GIT_DRS_GLOBUS_DESTINATION_COLLECTION` | UUID of a writable collection exposing this machine | No |
+| `TUTORIAL_GLOBUS_REFERENCES` | Path to the fixture TSV for the three registered objects | No |
 | `WORK_ROOT` | Local directory where the test creates disposable repositories | No |
 | `GLOBUS_DESTINATION_ROOT_PATH` | The same directory as viewed inside the destination collection | No |
 
@@ -123,7 +123,7 @@ The `--scope` value above belongs to **Globus Tutorial Collection 1**, the
 source collection used by this test. `git-drs` combines it with the Globus
 Transfer API scope. Open the URL printed by `login`, sign in, approve both
 requests, and paste the new, one-time authorization code into the terminal.
-The source collection UUID and tutorial files are documented in the
+If your manifest uses another collection, log in with that collection’s required scope. The public collection and its files are documented in the
 [official Globus transfer tutorial](https://docs.globus.org/guides/tutorials/manage-files/transfer-files/).
 
 Do not construct a `data_access` scope from the destination collection UUID.
@@ -144,26 +144,11 @@ use or share credentials from the Globus CLI.
 scripts/tutorial.sh
 ```
 
-The script:
-
-1. builds and uses `git-drs` from the current checkout;
-2. creates a disposable repository and local bare Git remote beneath
-   `WORK_ROOT`;
-3. imports `file*.txt` with a quoted Globus wildcard and verifies the exact
-   three matched paths;
-4. creates and tracks three local TSV files in the same commit;
-5. pushes the local payloads and registers all six records in Syfon;
-6. resolves all OIDs in one Syfon checksum batch during push;
-7. prints the local DRS records for both the Globus imports and tracked TSVs,
-   then prints and verifies the Syfon records containing each temporary
-   pointer OID;
-8. verifies that Syfon preserves each inline `globus://` URL without signing it;
-9. clears the worktree and cache, then restores the three local files from
-   Syfon and the three external files through one Globus batch;
-10. saves each learned Globus SHA-256 in the local DRS record, then publishes
-    those metadata refinements with an explicit second push; and
-11. verifies all six downloaded SHA-256 values and leaves the repository for
-    inspection.
+The script builds git-drs, creates a disposable repository and bare Git remote,
+and adds the registered DRS references with `git drs add-ref --manifest`.
+It pushes the local TSVs, clears the worktree payloads and local TSV cache,
+then pulls the referenced objects through Globus and the TSVs through Syfon.
+It verifies the six payload checksums and checks that hydration leaves Git clean.
 
 View submitted tasks in [Globus Activity](https://app.globus.org/activity).
 

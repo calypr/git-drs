@@ -2,6 +2,7 @@ package download
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -14,8 +15,7 @@ import (
 
 	"github.com/calypr/git-drs/pkg/gitrepo"
 	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
-	"github.com/calypr/git-drs/pkg/remote"
-	"github.com/calypr/git-drs/pkg/remote/globusauth"
+	"github.com/calypr/git-drs/pkg/transfer/globus"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
 
@@ -31,8 +31,6 @@ type GlobusDownload struct {
 	Object         *drsapi.DrsObject
 	AccessURL      string
 	Placeholder    bool
-	ObjectsRoot    string
-	RepositoryRoot string
 }
 
 type globusStagedDownload struct {
@@ -41,12 +39,12 @@ type globusStagedDownload struct {
 }
 
 type globusClient interface {
-	SubmitTransferItems(context.Context, string, string, []globusauth.TransferItem, string) (string, error)
+	SubmitTransferItems(context.Context, string, string, []globus.TransferItem, string) (string, error)
 	WaitForTask(context.Context, string, time.Duration) error
 	Close() error
 }
 
-var newGlobusClient = func(ctx context.Context) (globusClient, error) { return globusauth.NewClient(ctx) }
+var newGlobusClient = func(ctx context.Context) (globusClient, error) { return globus.NewClient(ctx) }
 
 func isGlobusURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
@@ -77,27 +75,12 @@ func parseGlobusURL(raw string) (globusLocator, error) {
 	return globusLocator{Collection: u.Host, Path: p}, nil
 }
 
-func globusDestinationForCachePath(ctx context.Context, drsCtx *remote.GitContext, sourceCollection, cachePath string, roots ...string) (globusLocator, error) {
-	collection, repositoryPath, err := resolveGlobusDestination(drsCtx, sourceCollection)
+func globusDestinationForCachePath(ctx context.Context, options Options, sourceCollection, cachePath string) (globusLocator, error) {
+	collection, repositoryPath, err := resolveGlobusDestination(options, sourceCollection)
 	if err != nil {
 		return globusLocator{}, err
 	}
-	objectsRoot := ""
-	if len(roots) > 0 {
-		objectsRoot = roots[0]
-	}
-	repositoryRoot := ""
-	if len(roots) > 1 {
-		repositoryRoot = roots[1]
-	}
-	if drsCtx != nil {
-		if objectsRoot == "" {
-			objectsRoot = drsCtx.LFSObjectsRoot
-		}
-		if repositoryRoot == "" {
-			repositoryRoot = drsCtx.RepositoryRoot
-		}
-	}
+	objectsRoot, repositoryRoot := options.LFSObjectsRoot, options.RepositoryRoot
 	if objectsRoot == "" {
 		objectsRoot, err = lfs.ResolveObjectsRoot(ctx)
 		if err != nil {
@@ -149,11 +132,11 @@ func globusStorageRepresentationError(objectsRoot, repositoryRoot string) error 
 	return nil
 }
 
-func resolveGlobusDestination(drsCtx *remote.GitContext, sourceCollection string) (string, string, error) {
-	if drsCtx != nil && drsCtx.AllowedGlobusSources != nil {
+func resolveGlobusDestination(options Options, sourceCollection string) (string, string, error) {
+	if options.AllowedGlobusSources != nil {
 		source := strings.ToLower(strings.TrimSpace(sourceCollection))
 		allowed := false
-		for _, candidate := range drsCtx.AllowedGlobusSources {
+		for _, candidate := range options.AllowedGlobusSources {
 			if source == candidate {
 				allowed = true
 				break
@@ -165,11 +148,9 @@ func resolveGlobusDestination(drsCtx *remote.GitContext, sourceCollection string
 	}
 	collection := strings.TrimSpace(os.Getenv(globusDestCollectionEnv))
 	if collection == "" {
-		if drsCtx != nil {
-			collection = drsCtx.GlobusCollections[strings.ToLower(strings.TrimSpace(sourceCollection))]
-			if collection == "" {
-				collection = drsCtx.GlobusDefaultDestination
-			}
+		collection = options.GlobusCollections[strings.ToLower(strings.TrimSpace(sourceCollection))]
+		if collection == "" {
+			collection = options.GlobusDefaultDestination
 		}
 		if strings.TrimSpace(collection) == "" {
 			return "", "", fmt.Errorf("destination_collection_unmapped: no Globus destination configured for source collection %q; set %s, globus-collection, or globus-default-destination", sourceCollection, globusDestCollectionEnv)
@@ -177,10 +158,8 @@ func resolveGlobusDestination(drsCtx *remote.GitContext, sourceCollection string
 	}
 	collection = strings.TrimSpace(collection)
 	repositoryPath := "/"
-	if drsCtx != nil {
-		if configured := strings.TrimSpace(drsCtx.GlobusDestinationPaths[strings.ToLower(collection)]); configured != "" {
-			repositoryPath = configured
-		}
+	if configured := strings.TrimSpace(options.GlobusDestinationPaths[strings.ToLower(collection)]); configured != "" {
+		repositoryPath = configured
 	}
 	repositoryPath, err := normalizeGlobusRepositoryPath(repositoryPath)
 	if err != nil {
@@ -205,10 +184,10 @@ func normalizeGlobusRepositoryPath(raw string) (string, error) {
 	return path.Clean(raw), nil
 }
 
-func DownloadGlobusBatch(ctx context.Context, drsCtx *remote.GitContext, downloads []GlobusDownload) error {
+func DownloadGlobusBatch(ctx context.Context, options Options, downloads []GlobusDownload) error {
 	type groupKey struct{ source, destination string }
 	type group struct {
-		items     []globusauth.TransferItem
+		items     []globus.TransferItem
 		downloads []globusStagedDownload
 	}
 	groups := map[groupKey]*group{}
@@ -224,6 +203,9 @@ func DownloadGlobusBatch(ctx context.Context, drsCtx *remote.GitContext, downloa
 		}
 	}()
 	for _, download := range downloads {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if _, ok := seen[download.CachePath]; ok {
 			continue
 		}
@@ -232,11 +214,7 @@ func DownloadGlobusBatch(ctx context.Context, drsCtx *remote.GitContext, downloa
 		if err != nil {
 			return err
 		}
-		var roots []string
-		if download.ObjectsRoot != "" || download.RepositoryRoot != "" {
-			roots = []string{download.ObjectsRoot, download.RepositoryRoot}
-		}
-		dst, err := globusDestinationForCachePath(ctx, drsCtx, src.Collection, download.CachePath, roots...)
+		dst, err := globusDestinationForCachePath(ctx, options, src.Collection, download.CachePath)
 		if err != nil {
 			return err
 		}
@@ -246,7 +224,7 @@ func DownloadGlobusBatch(ctx context.Context, drsCtx *remote.GitContext, downloa
 		// A completed cache object is authoritative only when its SHA-256 can be
 		// checked. Reuse it directly so a later task failure cannot displace it.
 		if globusHasUsableSHA256(download.OID, download.Object, download.Placeholder) &&
-			verifyGlobusDownload(download.CachePath, download.OID, download.Object, download.Placeholder) == nil {
+			verifyGlobusDownload(ctx, download.CachePath, download.OID, download.Object, download.Placeholder) == nil {
 			continue
 		}
 		stage, err := os.CreateTemp(filepath.Dir(download.CachePath), ".git-drs-globus-*")
@@ -268,7 +246,7 @@ func DownloadGlobusBatch(ctx context.Context, drsCtx *remote.GitContext, downloa
 		}
 		// Globus collection checksum capabilities are not advertised here, so rely
 		// on Globus verification in transit and authoritative DRS checks locally.
-		groups[key].items = append(groups[key].items, globusauth.TransferItem{SourcePath: src.Path, DestinationPath: dst.Path})
+		groups[key].items = append(groups[key].items, globus.TransferItem{SourcePath: src.Path, DestinationPath: dst.Path})
 		groups[key].downloads = append(groups[key].downloads, globusStagedDownload{GlobusDownload: download, stage: stagePath})
 	}
 	if len(groups) == 0 {
@@ -293,28 +271,32 @@ func DownloadGlobusBatch(ctx context.Context, drsCtx *remote.GitContext, downloa
 			// destinations. Recover only files with a usable authoritative SHA-256;
 			// copy each verified result to an isolated snapshot before publication,
 			// since a canceled Globus task may still be writing to its stage path.
-			if recoveryErr := recoverCompletedGlobusDownloads(group.downloads); recoveryErr != nil {
+			if ctx.Err() != nil {
+				return err
+			}
+			if recoveryErr := recoverCompletedGlobusDownloads(ctx, group.downloads); recoveryErr != nil {
 				return errors.Join(err, fmt.Errorf("recover completed Globus downloads: %w", recoveryErr))
 			}
 			return err
 		}
-		if err := promoteSuccessfulGlobusDownloads(group.downloads); err != nil {
+		if err := promoteSuccessfulGlobusDownloads(ctx, group.downloads); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func promoteSuccessfulGlobusDownloads(downloads []globusStagedDownload) error {
-	verified := make([]globusStagedDownload, 0, len(downloads))
-	var failures []error
+func promoteSuccessfulGlobusDownloads(ctx context.Context, downloads []globusStagedDownload) error {
 	for _, download := range downloads {
-		if err := verifyGlobusDownload(download.stage, download.OID, download.Object, download.Placeholder); err != nil {
+		if err := verifyGlobusDownload(ctx, download.stage, download.OID, download.Object, download.Placeholder); err != nil {
 			return fmt.Errorf("verify Globus download for %s: %w", download.OID, err)
 		}
-		verified = append(verified, download)
 	}
-	for _, download := range verified {
+	var failures []error
+	for _, download := range downloads {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(failures, err)...)
+		}
 		if err := os.Rename(download.stage, download.CachePath); err != nil {
 			failures = append(failures, fmt.Errorf("promote Globus download for %s: %w", download.OID, err))
 		}
@@ -322,46 +304,77 @@ func promoteSuccessfulGlobusDownloads(downloads []globusStagedDownload) error {
 	return errors.Join(failures...)
 }
 
-func recoverCompletedGlobusDownloads(downloads []globusStagedDownload) error {
+func recoverCompletedGlobusDownloads(ctx context.Context, downloads []globusStagedDownload) error {
 	var failures []error
 	for _, download := range downloads {
-		if !globusHasUsableSHA256(download.OID, download.Object, download.Placeholder) {
-			continue
+		if ctx.Err() != nil {
+			break
 		}
-		source, err := os.Open(download.stage)
-		if err != nil {
-			// Missing stage files are expected for peers that did not complete.
-			if !os.IsNotExist(err) {
-				failures = append(failures, fmt.Errorf("open completed Globus stage for %s: %w", download.OID, err))
-			}
-			continue
-		}
-		snapshot, err := os.CreateTemp(filepath.Dir(download.CachePath), ".git-drs-globus-recovery-*")
-		if err != nil {
-			source.Close()
-			failures = append(failures, fmt.Errorf("create Globus recovery snapshot for %s: %w", download.OID, err))
-			continue
-		}
-		snapshotPath := snapshot.Name()
-		defer os.Remove(snapshotPath)
-		_, copyErr := io.Copy(snapshot, source)
-		closeSourceErr := source.Close()
-		closeSnapshotErr := snapshot.Close()
-		if copyErr != nil || closeSourceErr != nil || closeSnapshotErr != nil {
-			// A concurrently changing or incomplete stage is discarded. It is not
-			// safe to replace a prior cache object with this snapshot.
-			continue
-		}
-		if err := verifyGlobusDownload(snapshotPath, download.OID, download.Object, download.Placeholder); err != nil {
-			continue
-		}
-		if err := os.Chmod(snapshotPath, 0o644); err != nil {
-			failures = append(failures, fmt.Errorf("set Globus recovery snapshot mode for %s: %w", download.OID, err))
-			continue
-		}
-		if err := os.Rename(snapshotPath, download.CachePath); err != nil {
-			failures = append(failures, fmt.Errorf("promote recovered Globus download for %s: %w", download.OID, err))
+		if err := recoverGlobusDownload(ctx, download); err != nil {
+			failures = append(failures, fmt.Errorf("recover Globus stage for %s: %w", download.OID, err))
 		}
 	}
 	return errors.Join(failures...)
+}
+
+func recoverGlobusDownload(ctx context.Context, download globusStagedDownload) error {
+	if !globusHasUsableSHA256(download.OID, download.Object, download.Placeholder) {
+		return nil
+	}
+	info, err := os.Lstat(download.stage)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() != download.Object.Size {
+		return nil
+	}
+	source, err := os.Open(download.stage)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+
+	snapshot, err := os.CreateTemp(filepath.Dir(download.CachePath), ".git-drs-globus-recovery-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(snapshot.Name())
+	digest := sha256.New()
+	copied, copyErr := io.CopyN(io.MultiWriter(snapshot, digest), globusRecoveryReader{ctx: ctx, Reader: source}, download.Object.Size)
+	closeErr := snapshot.Close()
+	if ctx.Err() != nil {
+		return nil
+	}
+	if errors.Is(copyErr, io.EOF) {
+		return nil
+	}
+	if err := errors.Join(copyErr, closeErr); err != nil {
+		return err
+	}
+	want := globusExpectedSHA256(download.OID, download.Object, download.Placeholder)
+	if copied != download.Object.Size || fmt.Sprintf("%x", digest.Sum(nil)) != want {
+		return nil
+	}
+	if err := os.Chmod(snapshot.Name(), 0o644); err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	return os.Rename(snapshot.Name(), download.CachePath)
+}
+
+type globusRecoveryReader struct {
+	ctx context.Context
+	io.Reader
+}
+
+func (r globusRecoveryReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.Reader.Read(p)
 }

@@ -10,12 +10,12 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/calypr/git-drs/pkg/drs/config"
+	"github.com/calypr/git-drs/pkg/drs/connection"
 	"github.com/calypr/git-drs/pkg/drs/lookup"
-	"github.com/calypr/git-drs/pkg/drslog"
 	"github.com/calypr/git-drs/pkg/gitrepo"
 	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
-	remoteruntime "github.com/calypr/git-drs/pkg/remote"
-	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
 
@@ -33,8 +33,8 @@ type fileRow struct {
 var (
 	loadConfig      = config.LoadConfig
 	resolveRemote   = func(cfg *config.Config, name string) (config.Remote, error) { return cfg.GetRemoteOrDefault(name) }
-	newRemoteClient = func(cfg *config.Config, remote config.Remote, logger *slog.Logger) (*remoteruntime.GitContext, error) {
-		return remoteruntime.New(cfg, remote, logger)
+	newRemoteClient = func(cfg *config.Config, remote config.Remote, logger *slog.Logger) (*connection.Connection, error) {
+		return connection.New(cfg, remote, logger)
 	}
 	loadLFSInventory = func(gitRemoteName, gitRemoteLocation string, branches []string, logger *slog.Logger) (map[string]lfs.LfsFileInfo, error) {
 		if len(branches) == 0 {
@@ -116,9 +116,9 @@ func defaultResolveDefaultRemote() string {
 }
 
 func collectRows(ctx context.Context, gitRemoteName, drsRemoteName string, patterns []string, resolveDRS bool) ([]fileRow, error) {
-	logger := drslog.GetLogger()
+	logger := logger.GetLogger()
 
-	var client *remoteruntime.GitContext
+	var client *connection.Connection
 	if resolveDRS {
 		cfg, err := loadConfig()
 		if err != nil {
@@ -194,7 +194,7 @@ func collectRows(ctx context.Context, gitRemoteName, drsRemoteName string, patte
 			seenOIDs[oid] = struct{}{}
 			oids = append(oids, oid)
 		}
-		drsResults, drsLookupErr = lookupScopedObjectsBatch(ctx, client, oids)
+		drsResults, drsLookupErr = lookupScopedObjectsBatch(ctx, client.Client, client.Organization, client.ProjectId, oids)
 	}
 	for _, path := range keys {
 		if !matchesPointerPath(path, patterns) {

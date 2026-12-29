@@ -3,7 +3,7 @@ package add
 import (
 	"testing"
 
-	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/pkg/drs/config"
 	"github.com/calypr/git-drs/tests/testutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

@@ -15,7 +15,7 @@ These tests turn the ADR acceptance criteria into executable checks so implement
 
 ## Test files
 
-### `pkg/remote/config/terra_remote_acceptance_test.go`
+### `pkg/drs/config/terra_remote_acceptance_test.go`
 
 Covers the Terra remote configuration acceptance criterion.
 
@@ -114,7 +114,7 @@ Current behavior:
 From the repository root, run:
 
 ```bash
-go test -timeout 30s ./pkg/gitrepo/lfs ./pkg/remote/config ./cmd/addref ./cmd/ping
+go test -timeout 30s ./pkg/gitrepo/lfs ./pkg/drs/config ./cmd/addref ./cmd/ping
 ```
 
 These tests are currently expected to fail. A failure is useful because it confirms the tests are exercising missing Terra/AnVIL behavior rather than silently passing against existing Gen3/Syfon-only behavior.
@@ -151,7 +151,7 @@ Use this while implementing pointer parsing, DRS URI normalization, and cache-ke
 ### Terra remote config test
 
 ```bash
-go test -timeout 30s ./pkg/remote/config -run TestAcceptanceLoadTerraRemoteConfig
+go test -timeout 30s ./pkg/drs/config -run TestAcceptanceLoadTerraRemoteConfig
 ```
 
 Use this while adding config structs, parsing, and persistence for `type = terra` remotes.

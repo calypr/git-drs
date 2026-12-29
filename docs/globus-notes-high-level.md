@@ -395,32 +395,11 @@ Before pulling Globus-backed objects:
 
 When git-drs receives a `globus://` access URL, it loads and refreshes the stored Globus credential, verifies Transfer API authentication with the same check used by `git drs auth globus status`, requests a submission ID, submits a transfer task to the Globus Transfer API, polls task status until completion, and then validates the hydrated cache object using the normal size/checksum checks.
 
-## Importing a Globus collection tree
+## Referencing a Globus collection tree
 
-Materialize a collection subtree as individual DRS objects by passing its
-`globus://` URL. The scheme and directory are detected automatically:
-
-```bash
-git drs add-url globus://<source-collection>/release-1/ data/release-1
-  --dry-run
-git drs add-url globus://<source-collection>/release-1/ data/release-1 \
-git add data/release-1 .gitattributes
-git commit -m "add release 1 Globus references"
-git drs push
-```
-
-The writer does not download the data. When SHA-256 is unavailable, it marks a
-stable local OID derived from each member URL, size, and modification time as a
-placeholder rather than a content checksum. It creates one pointer and local
-DRS record per selected member and one
-`data/release-1/** drs=ro` tree rule. An existing conflicting read-write tree
-rule is rejected. An optional authoritative TSV manifest can still supply real
-SHA-256 values.
-
-Wildcards `*`, `?`, `[...]`, and recursive `**` are supported when the URL is
-quoted. The resolved member URLs are frozen at write time. Later collection
-changes do not change committed DRS objects; run a new import and commit to
-create a new version.
+Register one DRS object per member in the source service. List the DRS URIs
+and repository destinations in a TSV, then use
+[`git drs add-ref --manifest`](globus-add-url.md) to write the references.
 
 On pull, git-drs uses the explicit member paths stored in those DRS objects. It
 never re-lists the source collection. Compatible members are submitted together

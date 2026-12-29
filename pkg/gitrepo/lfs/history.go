@@ -1,14 +1,13 @@
 package lfs
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"os/exec"
-	"strconv"
 	"strings"
+
+	"github.com/calypr/git-drs/pkg/gitrepo/pointer"
 )
 
 // PointerInventoryForObjects returns every LFS/DRS pointer blob reachable from
@@ -48,13 +47,14 @@ func PointerInventoryForObjects(ctx context.Context, targets, exclusions []strin
 		return map[string]LfsFileInfo{}, nil
 	}
 
-	candidates, err := batchCheckSmallBlobs(ctx, objectIDs)
+	var pointers []pointerBlob
+	err = scanSmallGitBlobs(ctx, "", objectIDs, func(oid string, data []byte) {
+		if parsed, ok := pointer.Parse(string(data)); ok {
+			pointers = append(pointers, pointerBlob{blobOID: oid, Pointer: parsed})
+		}
+	})
 	if err != nil {
-		return nil, err
-	}
-	pointers, err := batchReadPointers(ctx, candidates)
-	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("scan Git history for pointers: %w", err)
 	}
 	pathsByOID, err := pathsForHistoricalPointers(ctx, targets, exclusions, pointers)
 	if err != nil {
@@ -64,20 +64,22 @@ func PointerInventoryForObjects(ctx context.Context, targets, exclusions []strin
 	for _, pointer := range pointers {
 		paths := pathsByOID[pointer.blobOID]
 		if len(paths) == 0 {
-			paths = []string{pointer.oid}
+			paths = []string{pointer.Oid}
 		}
 		for _, path := range paths {
 			key := path
 			if _, exists := files[key]; exists {
-				key = pointer.oid
+				// Git paths cannot contain NUL. Preserve each blob/path pair
+				// even when several historical blobs share the same path.
+				key = path + "\x00" + pointer.blobOID
 			}
 			files[key] = LfsFileInfo{
 				Name:        path,
-				Size:        pointer.size,
+				Size:        pointer.Size,
 				IsPointer:   true,
-				OidType:     pointer.oidType,
-				Oid:         pointer.oid,
-				Placeholder: pointer.placeholder,
+				OidType:     pointer.OidType,
+				Oid:         pointer.Oid,
+				Placeholder: pointer.Placeholder,
 			}
 		}
 	}
@@ -132,118 +134,9 @@ func pathsForHistoricalPointers(ctx context.Context, targets, exclusions []strin
 	return paths, nil
 }
 
-type pointerBlobCandidate struct {
-	blobOID string
-	path    string
-}
-
 type pointerBlob struct {
-	blobOID, oidType, oid string
-	size                  int64
-	placeholder           bool
-}
-
-const maxPointerBlobSize = 4096
-
-func batchCheckSmallBlobs(ctx context.Context, objectIDs []string) ([]pointerBlobCandidate, error) {
-	cmd := exec.CommandContext(ctx, "git", "cat-file", "--batch-check")
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start git cat-file --batch-check: %w", err)
-	}
-	go func() {
-		defer stdin.Close()
-		for _, oid := range objectIDs {
-			_, _ = io.WriteString(stdin, oid+"\n")
-		}
-	}()
-
-	var candidates []pointerBlobCandidate
-	scanner := bufio.NewScanner(stdout)
-	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) != 3 || fields[1] != "blob" {
-			continue
-		}
-		size, err := strconv.ParseInt(fields[2], 10, 64)
-		if err != nil || size < 0 || size > maxPointerBlobSize {
-			continue
-		}
-		candidates = append(candidates, pointerBlobCandidate{blobOID: fields[0]})
-	}
-	if err := scanner.Err(); err != nil {
-		_ = cmd.Process.Kill()
-		return nil, err
-	}
-	if err := cmd.Wait(); err != nil {
-		return nil, fmt.Errorf("git cat-file --batch-check: %w", err)
-	}
-	return candidates, nil
-}
-
-func batchReadPointers(ctx context.Context, candidates []pointerBlobCandidate) ([]pointerBlob, error) {
-	if len(candidates) == 0 {
-		return nil, nil
-	}
-	cmd := exec.CommandContext(ctx, "git", "cat-file", "--batch")
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start git cat-file --batch: %w", err)
-	}
-	go func() {
-		defer stdin.Close()
-		for _, candidate := range candidates {
-			_, _ = io.WriteString(stdin, candidate.blobOID+"\n")
-		}
-	}()
-
-	reader := bufio.NewReader(stdout)
-	var pointers []pointerBlob
-	for _, candidate := range candidates {
-		header, err := reader.ReadString('\n')
-		if err != nil {
-			_ = cmd.Process.Kill()
-			return nil, fmt.Errorf("read git cat-file header: %w", err)
-		}
-		fields := strings.Fields(header)
-		if len(fields) < 3 || fields[1] != "blob" {
-			continue
-		}
-		size, err := strconv.ParseInt(fields[2], 10, 64)
-		if err != nil || size < 0 || size > maxPointerBlobSize {
-			continue
-		}
-		payload := make([]byte, size)
-		if _, err := io.ReadFull(reader, payload); err != nil {
-			return nil, fmt.Errorf("read git blob %s: %w", candidate.blobOID, err)
-		}
-		if _, err := reader.ReadByte(); err != nil {
-			return nil, fmt.Errorf("read git blob separator %s: %w", candidate.blobOID, err)
-		}
-		pointer, ok := parseLFSPointer(string(payload))
-		if !ok {
-			continue
-		}
-		pointers = append(pointers, pointerBlob{blobOID: candidate.blobOID, oidType: pointer.OidType, oid: pointer.Oid, size: pointer.Size, placeholder: pointer.Placeholder})
-	}
-	if err := cmd.Wait(); err != nil {
-		return nil, fmt.Errorf("git cat-file --batch: %w", err)
-	}
-	return pointers, nil
+	blobOID string
+	pointer.Pointer
 }
 
 func runHistoryGit(ctx context.Context, args ...string) ([]byte, error) {

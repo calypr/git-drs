@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/calypr/git-drs/pkg/drs/connection"
 	"github.com/calypr/git-drs/pkg/drs/lookup"
-	"github.com/calypr/git-drs/pkg/drs/resolver"
+	"github.com/calypr/git-drs/pkg/drs/terra"
 	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
-	remoteruntime "github.com/calypr/git-drs/pkg/remote"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
 
@@ -30,8 +30,8 @@ type resolvedDownload struct {
 
 // Batch resolves access and downloads one bounded batch. Results follow
 // request order, regardless of which transport serves an object.
-func Batch(ctx context.Context, remote *remoteruntime.GitContext, anvil resolver.Resolver, requests []Request, preferSingleLookup bool, onStage func(string), onStart func(int, bool) (context.Context, error)) ([]Result, error) {
-	plans, err := resolveDownloadBatch(ctx, remote, anvil, requests, preferSingleLookup, onStage)
+func Batch(ctx context.Context, remote *connection.Connection, options Options, anvil terra.Resolver, requests []Request, preferSingleLookup bool, onStage func(string), onStart func(int, bool) (context.Context, error)) ([]Result, error) {
+	plans, err := resolveDownloadBatch(ctx, remote, options, anvil, requests, preferSingleLookup, onStage)
 	if err != nil {
 		return nil, err
 	}
@@ -47,14 +47,13 @@ func Batch(ctx context.Context, remote *remoteruntime.GitContext, anvil resolver
 		request := plan.request
 		globus = append(globus, GlobusDownload{
 			OID: request.OID, CachePath: request.CachePath, Object: plan.object, AccessURL: url, Placeholder: request.Placeholder,
-			ObjectsRoot: remote.LFSObjectsRoot, RepositoryRoot: remote.RepositoryRoot,
 		})
 		results[i].Globus = true
 		if _, err := onStart(i, true); err != nil {
 			return nil, err
 		}
 	}
-	if err := DownloadGlobusBatch(ctx, remote, globus); err != nil {
+	if err := DownloadGlobusBatch(ctx, options, globus); err != nil {
 		return nil, fmt.Errorf("Globus batch download failed: %w", err)
 	}
 	for i, plan := range plans {
@@ -67,25 +66,29 @@ func Batch(ctx context.Context, remote *remoteruntime.GitContext, anvil resolver
 			return nil, err
 		}
 		if plan.object == nil {
-			if err := resolver.DownloadToCache(downloadCtx, anvil, lfs.NormalizeDRSURI(request.OID), request.CachePath); err != nil {
+			if err := TerraToCache(downloadCtx, anvil, lfs.NormalizeDRSURI(request.OID), request.CachePath); err != nil {
 				return nil, fmt.Errorf("download DRS URI %s to %s: %w", request.OID, request.CachePath, err)
 			}
-		} else if err := resolvedToCache(downloadCtx, remote, request.OID, request.CachePath, plan.object, plan.access); err != nil {
+		} else if err := resolvedToCache(downloadCtx, remote, options, request.OID, request.CachePath, plan.object, plan.access); err != nil {
 			return nil, fmt.Errorf("download OID %s (DRS record %s) to %s: %w", request.OID, plan.object.Id, request.CachePath, err)
 		}
 	}
 	return results, nil
 }
 
-func resolveDownloadBatch(ctx context.Context, remote *remoteruntime.GitContext, anvil resolver.Resolver, requests []Request, preferSingleLookup bool, onStage func(string)) ([]resolvedDownload, error) {
+func resolveDownloadBatch(ctx context.Context, remote *connection.Connection, options Options, anvil terra.Resolver, requests []Request, preferSingleLookup bool, onStage func(string)) ([]resolvedDownload, error) {
 	if len(requests) == 1 && preferSingleLookup && anvil == nil {
 		request := requests[0]
 		onStage("Resolving DRS record and download access")
-		access, obj, err := resolveObjectAccess(ctx, remote, request.OID)
+		access, obj, err := resolveObjectAccess(ctx, remote, options, request.OID)
 		if err != nil {
 			return nil, fmt.Errorf("resolve DRS record and download access for %s: %w", request.OID, err)
 		}
 		return []resolvedDownload{{request: request, object: obj, access: access}}, nil
+	}
+
+	if len(requests) > 0 && anvil == nil && remote == nil {
+		return nil, fmt.Errorf("DRS client unavailable")
 	}
 
 	plans := make([]resolvedDownload, len(requests))
@@ -112,7 +115,7 @@ func resolveDownloadBatch(ctx context.Context, remote *remoteruntime.GitContext,
 	}
 	if len(checksums) > 0 {
 		onStage("Looking up DRS records")
-		records, err := lookup.ObjectsByHashesForScope(ctx, remote, checksums)
+		records, err := lookup.ObjectsByHashesForScope(ctx, remote.Client, remote.Organization, remote.ProjectId, checksums)
 		if err != nil {
 			return nil, fmt.Errorf("look up DRS records by checksum: %w", err)
 		}
@@ -134,7 +137,7 @@ func resolveDownloadBatch(ctx context.Context, remote *remoteruntime.GitContext,
 	for _, plan := range plans {
 		objects = append(objects, *plan.object)
 	}
-	accesses, err := BulkResolvedAccessURLsForObjects(ctx, remote, objects)
+	accesses, err := BulkResolvedAccessURLsForObjects(ctx, remote, options, objects)
 	if err != nil {
 		return nil, fmt.Errorf("resolve download access: %w", err)
 	}

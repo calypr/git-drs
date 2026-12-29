@@ -13,12 +13,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/calypr/git-drs/cmd/copyrecords"
+	"github.com/calypr/git-drs/pkg/drs/config"
+	"github.com/calypr/git-drs/pkg/drs/connection"
+	"github.com/calypr/git-drs/pkg/drs/reconcile"
 	"github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/drslog"
 	"github.com/calypr/git-drs/pkg/gitrepo"
-	remoteruntime "github.com/calypr/git-drs/pkg/remote"
-	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
 	"github.com/calypr/syfon/client/apierror"
@@ -241,11 +241,7 @@ func runManifest(cmd *cobra.Command, args []string) (retErr error) {
 		if status != "" {
 			return fmt.Errorf("repository must have a clean working tree and index")
 		}
-		validation := make([]globusEntry, 0, len(entries))
-		for _, e := range entries {
-			validation = append(validation, globusEntry{destination: e.destination})
-		}
-		if err = validateImportDestinations(validation); err != nil {
+		if err = validateImportDestinations(root, entries); err != nil {
 			return err
 		}
 	}
@@ -257,8 +253,8 @@ func runManifest(cmd *cobra.Command, args []string) (retErr error) {
 	if err != nil {
 		return err
 	}
-	logger := drslog.GetLogger()
-	runtime, err := remoteruntime.New(cfg, name, logger)
+	logger := logger.GetLogger()
+	runtime, err := connection.New(cfg, name, logger)
 	if err != nil {
 		return err
 	}
@@ -296,7 +292,7 @@ func runManifest(cmd *cobra.Command, args []string) (retErr error) {
 		}
 	}()
 	if gitOnly {
-		if err = copyrecords.VerifyObjects(cmd.Context(), runtime.Client.InternalAPI(), objects); err != nil {
+		if err = reconcile.VerifyObjects(cmd.Context(), runtime.Client.InternalAPI(), objects); err != nil {
 			return fmt.Errorf("verify existing Syfon records: %w", err)
 		}
 		fmt.Fprintf(cmd.OutOrStdout(), "Verified %d existing Syfon records\n", len(objects))
@@ -304,7 +300,7 @@ func runManifest(cmd *cobra.Command, args []string) (retErr error) {
 			return nil
 		}
 	} else {
-		if err = copyrecords.RegisterObjects(cmd.Context(), runtime.Client.InternalAPI(), objects, org, project, logger); err != nil {
+		if err = reconcile.RegisterObjects(cmd.Context(), runtime.Client.InternalAPI(), objects, org, project, logger); err != nil {
 			return fmt.Errorf("register Syfon records: %w", err)
 		}
 		fmt.Fprintf(cmd.OutOrStdout(), "Registered %d objects with Syfon\n", len(objects))
@@ -322,7 +318,7 @@ func runManifest(cmd *cobra.Command, args []string) (retErr error) {
 		if err = os.MkdirAll(filepath.Dir(destination), 0755); err != nil {
 			return err
 		}
-		if err = writePointerFile(destination, e.sha, e.size, false); err != nil {
+		if err = writePointerFile(destination, e.sha, e.size); err != nil {
 			return err
 		}
 		tracked = append(tracked, e.destination)
@@ -363,6 +359,46 @@ func runManifest(cmd *cobra.Command, args []string) (retErr error) {
 		fmt.Fprintln(cmd.OutOrStdout(), "Git push completed")
 	} else {
 		fmt.Fprintln(cmd.OutOrStdout(), "Use git push to publish it")
+	}
+	return nil
+}
+
+func normalizeSHA256(raw string) (string, error) {
+	sha := strings.TrimSpace(raw)
+	if len(sha) >= len("sha256:") && strings.EqualFold(sha[:len("sha256:")], "sha256:") {
+		sha = sha[len("sha256:"):]
+	}
+	sha = strings.ToLower(strings.TrimSpace(sha))
+	if len(sha) != 64 || strings.Trim(sha, "0123456789abcdef") != "" {
+		return "", fmt.Errorf("invalid SHA-256 %q; expected 64 hexadecimal characters", raw)
+	}
+	return sha, nil
+}
+
+func validateImportDestinations(root string, entries []manifestEntry) error {
+	for _, entry := range entries {
+		if !filepath.IsLocal(filepath.FromSlash(entry.destination)) {
+			return fmt.Errorf("destination escapes repository: %s", entry.destination)
+		}
+		if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(entry.destination))); err == nil {
+			return fmt.Errorf("destination already exists: %s", entry.destination)
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		current := root
+		for _, component := range strings.Split(filepath.FromSlash(entry.destination), string(filepath.Separator)) {
+			current = filepath.Join(current, component)
+			info, err := os.Lstat(current)
+			if os.IsNotExist(err) {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("destination contains symlink: %s", entry.destination)
+			}
+		}
 	}
 	return nil
 }

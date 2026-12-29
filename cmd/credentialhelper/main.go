@@ -10,9 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/calypr/git-drs/pkg/drslog"
+	"github.com/calypr/git-drs/pkg/drs/config"
+
+	"github.com/calypr/git-drs/pkg/drs/connection"
 	"github.com/calypr/git-drs/pkg/gitrepo"
-	"github.com/calypr/git-drs/pkg/remote"
+	"github.com/calypr/git-drs/pkg/logger"
 	syconf "github.com/calypr/syfon/client/config"
 	"github.com/spf13/cobra"
 )
@@ -44,7 +46,7 @@ var Cmd = &cobra.Command{
 			return nil
 		}
 
-		logg := drslog.GetLogger()
+		logg := logger.GetLogger()
 		remoteName, endpoint, err := resolveRemote()
 		if err != nil {
 			return nil
@@ -54,11 +56,11 @@ var Cmd = &cobra.Command{
 		}
 
 		// Local/basic-auth remotes: prefer explicit repo credentials.
-		if username, password, err := gitrepo.GetRemoteBasicAuth(remoteName); err == nil && username != "" && password != "" {
+		if username, password, err := config.GetRemoteBasicAuth(remoteName); err == nil && username != "" && password != "" {
 			if _, err := fmt.Fprintf(os.Stdout, "username=%s\npassword=%s\n\n", username, password); err != nil {
 				return fmt.Errorf("write credential helper response: %w", err)
 			}
-			if err := gitrepo.SetRemoteLFSURL(remoteName, endpoint); err != nil {
+			if err := config.SetRemoteLFSURL(remoteName, endpoint); err != nil {
 				return fmt.Errorf("sync LFS URL for remote %q: %w", remoteName, err)
 			}
 			return nil
@@ -66,7 +68,7 @@ var Cmd = &cobra.Command{
 
 		token := ""
 		// Prefer repo-local token first to keep git-drs local and deterministic.
-		if repoToken, err := gitrepo.GetRemoteToken(remoteName); err == nil && strings.TrimSpace(repoToken) != "" {
+		if repoToken, err := config.GetRemoteToken(remoteName); err == nil && strings.TrimSpace(repoToken) != "" {
 			token = strings.TrimSpace(repoToken)
 		}
 
@@ -79,7 +81,7 @@ var Cmd = &cobra.Command{
 				cred.AccessToken = token
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			ensureErr := remote.EnsureValidCredential(ctx, cred, logg)
+			ensureErr := connection.EnsureValidCredential(ctx, cred, logg)
 			cancel()
 			if ensureErr == nil {
 				if err := manager.Save(cred); err != nil {
@@ -99,7 +101,7 @@ var Cmd = &cobra.Command{
 		}
 
 		// Keep lfsurl synced for this remote.
-		if err := gitrepo.SetRemoteLFSURL(remoteName, endpoint); err != nil {
+		if err := config.SetRemoteLFSURL(remoteName, endpoint); err != nil {
 			return fmt.Errorf("sync LFS URL for remote %q: %w", remoteName, err)
 		}
 		return nil

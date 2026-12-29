@@ -1,6 +1,6 @@
 // Package filter implements the git long-running filter-process protocol v2
 // (https://git-scm.com/docs/gitattributes#_long_running_filter_process) for
-// git-drs. It is configured as the filter.lfs.process handler and intercepts
+// git-drs. It is configured as the filter.drs.process handler and intercepts
 // smudge (checkout) and clean (stage) operations, wiring them directly to the
 // DRS transfer stack without spawning a separate transfer agent.
 //
@@ -19,13 +19,13 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/calypr/git-drs/pkg/drs/resolver"
-	"github.com/calypr/git-drs/pkg/drslog"
+	"github.com/calypr/git-drs/pkg/drs/config"
+	"github.com/calypr/git-drs/pkg/drs/connection"
+	"github.com/calypr/git-drs/pkg/drs/terra"
 	"github.com/calypr/git-drs/pkg/gitrepo"
 	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
 	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
-	remoteruntime "github.com/calypr/git-drs/pkg/remote"
-	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/calypr/git-drs/pkg/transfer/download"
 	"github.com/spf13/cobra"
 )
@@ -46,7 +46,7 @@ func runFilter(cmd *cobra.Command, _ []string) error {
 		ctx = context.Background()
 	}
 
-	logger := drslog.GetLogger()
+	logger := logger.GetLogger()
 	logger.Debug("Starting filter")
 	cfg, err := config.LoadConfig()
 	if err != nil {
@@ -54,22 +54,19 @@ func runFilter(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("filter: load config: %w", err)
 	}
 
-	var drsCtx *remoteruntime.GitContext
-	var terraResolver resolver.Resolver
+	var drsCtx *connection.Connection
+	var options download.Options
+	var terraResolver terra.Resolver
 
 	remote, err := cfg.GetDefaultRemote()
 	if err != nil {
 		logger.Info("filter: no default remote", "err", err)
 	} else {
-		drsCtx, err = remoteruntime.New(cfg, remote, logger)
+		drsCtx, err = connection.New(cfg, remote, logger)
 		if err != nil {
 			logger.Info("DRS server not configured or unreachable", "err", err)
 		} else if drsCtx.RemoteType == config.TerraServerType && !internalfilter.ShouldSkipSmudge() {
-			if drsCtx.HubEndpoint != "" {
-				terraResolver, err = resolver.NewTerraHub(ctx, drsCtx.HubEndpoint, drsCtx.Endpoint)
-			} else {
-				terraResolver, err = resolver.NewAnVIL(ctx, drsCtx.Endpoint)
-			}
+			terraResolver, err = terra.New(ctx, drsCtx.Endpoint, drsCtx.HubEndpoint)
 			if err != nil {
 				return fmt.Errorf("filter: create Terra resolver: %w", err)
 			}
@@ -88,15 +85,14 @@ func runFilter(cmd *cobra.Command, _ []string) error {
 		if err != nil {
 			return fmt.Errorf("filter: resolve worktree root: %w", err)
 		}
-		drsCtx.LFSObjectsRoot = objectsRoot
-		drsCtx.RepositoryRoot = worktreeRoot
+		options = download.NewOptions(cfg.Remotes[remote], objectsRoot, worktreeRoot)
 	}
 	clean, err := internalfilter.NewCleanHandler(ctx, lfsRoot, drsObjectsRoot, logger)
 	if err != nil {
 		return err
 	}
 	f := internalfilter.NewGitFilter(os.Stdin, os.Stdout, logger).
-		OnSmudge(makeSmudgeHandlerWithRoot(drsCtx, terraResolver, objectsRoot, logger)).
+		OnSmudge(makeSmudgeHandlerWithRoot(drsCtx, terraResolver, objectsRoot, logger, options)).
 		OnClean(clean)
 
 	return f.Run(ctx)
@@ -106,33 +102,18 @@ func runFilter(cmd *cobra.Command, _ []string) error {
 // Smudge handler — checkout: LFS pointer → real file content
 // --------------------------------------------------------------------------
 
-func makeSmudgeHandler(drsCtx *remoteruntime.GitContext, terraResolver resolver.Resolver, logger *slog.Logger) internalfilter.SmudgeFunc {
-	objectsRoot, resolveErr := lfs.ResolveObjectsRoot(context.Background())
-	handler := makeSmudgeHandlerWithRoot(drsCtx, terraResolver, objectsRoot, logger)
-	return func(ctx context.Context, req internalfilter.FilterRequest, ptr io.Reader, dst io.Writer) error {
-		if resolveErr != nil {
-			return fmt.Errorf("filter: resolve LFS objects root: %w", resolveErr)
-		}
-		return handler(ctx, req, ptr, dst)
-	}
-}
-
-func makeSmudgeHandlerWithRoot(drsCtx *remoteruntime.GitContext, terraResolver resolver.Resolver, objectsRoot string, logger *slog.Logger) internalfilter.SmudgeFunc {
+func makeSmudgeHandlerWithRoot(drsCtx *connection.Connection, terraResolver terra.Resolver, objectsRoot string, logger *slog.Logger, options download.Options) internalfilter.SmudgeFunc {
 	return func(ctx context.Context, req internalfilter.FilterRequest, ptr io.Reader, dst io.Writer) error {
 		logger.Debug("smudge handler invoked", "pathname", req.Pathname)
 		var downloadFn internalfilter.SmudgeDownloadFunc
 		if drsCtx != nil && !internalfilter.ShouldSkipSmudge() {
 			downloadFn = func(callCtx context.Context, oid, cachePath string) error {
 				if terraResolver != nil {
-					return resolver.DownloadToCache(callCtx, terraResolver, lfs.NormalizeDRSURI(oid), cachePath)
+					return download.TerraToCache(callCtx, terraResolver, lfs.NormalizeDRSURI(oid), cachePath)
 				}
-				return download.ToCache(download.WithResumableDownload(callCtx), drsCtx, oid, cachePath)
+				return download.ToCache(download.WithResumableDownload(callCtx), drsCtx, options, oid, cachePath)
 			}
 		}
 		return internalfilter.SmudgeContentWithObjectsRoot(ctx, objectsRoot, req.Pathname, ptr, dst, logger, downloadFn)
 	}
 }
-
-// --------------------------------------------------------------------------
-// GitContext alias — expose the client package type without a circular import.
-// --------------------------------------------------------------------------

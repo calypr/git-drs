@@ -54,15 +54,6 @@ func resolveLFSRoot(ctx context.Context, gitCommonDir string) (string, error) {
 	return filepath.Clean(val), nil
 }
 
-func runGit(ctx context.Context, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
-	b, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("%v: %s", err, strings.TrimSpace(string(b)))
-	}
-	return string(b), nil
-}
-
 func userHomeDir() (string, error) {
 	if runtime.GOOS == "windows" {
 		return "", errors.New("home expansion not supported on windows in this helper")

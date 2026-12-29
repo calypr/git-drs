@@ -1,16 +1,9 @@
-// Package precommit updates the local `.git/drs/pre-commit` cache from staged
-// pointer changes. The cache is rebuildable local bookkeeping, distinct from
-// the authoritative local DRS metadata stored under `.git/drs/lfs/objects`.
+// Package precommit warns before oversized payloads are committed directly to Git.
 package precommit
 
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
-	"time"
-
-	"github.com/calypr/git-drs/pkg/gitrepo/pathcache"
 )
 
 type ChangeKind int
@@ -33,18 +26,6 @@ func run(ctx context.Context) error {
 		ctx = context.Background()
 	}
 
-	cache, err := pathcache.Open(ctx)
-	if err != nil {
-		return err
-	}
-	if err := pathcache.EnsureLayout(cache); err != nil {
-		return err
-	}
-	tombsDir := filepath.Join(cache.Root, "tombstones")
-	if err := os.MkdirAll(tombsDir, 0o755); err != nil {
-		return fmt.Errorf("create tombstones directory: %w", err)
-	}
-
 	changes, err := stagedChanges(ctx)
 	if err != nil {
 		return err
@@ -63,51 +44,6 @@ func run(ctx context.Context) error {
 		}
 		if !allowed {
 			return fmt.Errorf("commit aborted so you can track large files before committing them directly to Git")
-		}
-	}
-
-	now := time.Now().UTC().Format(time.RFC3339)
-	for _, ch := range changes {
-		if ch.Kind != KindRename {
-			continue
-		}
-		newOID, newIsLFS, err := stagedLFSOID(ctx, ch.NewPath)
-		if err != nil {
-			return fmt.Errorf("read staged rename %q: %w", ch.NewPath, err)
-		}
-
-		if _, _, err := clearPathBookkeeping(cache, ch.OldPath, now); err != nil {
-			return fmt.Errorf("clear renamed path bookkeeping for %s: %w", ch.OldPath, err)
-		}
-		if newIsLFS {
-			if err := pathcache.WritePathEntry(cache, pathcache.PathEntry{
-				Path:      ch.NewPath,
-				LFSOID:    newOID,
-				UpdatedAt: now,
-			}); err != nil {
-				return err
-			}
-
-			if err := pathcache.UpsertOIDPath(cache, newOID, ch.OldPath, ch.NewPath, "", now, false); err != nil {
-				return err
-			}
-		}
-	}
-
-	for _, ch := range changes {
-		switch ch.Kind {
-		case KindAdd, KindModify:
-			if err := handleUpsert(ctx, cache, ch.NewPath, now); err != nil {
-				return err
-			}
-		case KindRename:
-			if err := handleUpsert(ctx, cache, ch.NewPath, now); err != nil {
-				return err
-			}
-		case KindDelete:
-			if err := handleDelete(cache, tombsDir, ch.NewPath, now); err != nil {
-				return err
-			}
 		}
 	}
 

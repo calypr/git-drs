@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"github.com/calypr/git-drs/pkg/gitrepo/pointer"
 )
 
 // FileMatchesPointer reports whether path contains a complete payload for the
@@ -14,7 +16,7 @@ import (
 // pointers and placeholder OIDs use their optional sha256 extension and
 // otherwise fall back to the size recorded by the pointer.
 func FileMatchesPointer(path string, pointerData []byte) (bool, error) {
-	pointer, ok := parseLFSPointer(string(pointerData))
+	pointer, ok := pointer.Parse(string(pointerData))
 	if !ok {
 		return false, nil
 	}

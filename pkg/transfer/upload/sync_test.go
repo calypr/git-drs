@@ -11,11 +11,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/calypr/git-drs/pkg/drs/connection"
 	localdrsobject "github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/drslog"
 	"github.com/calypr/git-drs/pkg/gitrepo"
 	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
-	"github.com/calypr/git-drs/pkg/remote"
+	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/calypr/git-drs/tests/testutils"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
@@ -208,8 +208,8 @@ func TestPushChecksAlreadyRegisteredObjectsAlongsideUploadBatches(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	drs := &remote.GitContext{Client: client, Organization: "org", ProjectId: "target", BucketName: "bucket", Logger: drslog.NewNoOpLogger()}
-	if err := Sync(drs, t.Context(), files, nil); err != nil {
+	drs := &connection.Connection{Client: client, Organization: "org", ProjectId: "target", BucketName: "bucket", Logger: logger.NewNoOpLogger()}
+	if err := Sync(t.Context(), drs, files, Options{ObjectsRoot: gitrepo.LFSObjectsPath, DRSObjectsRoot: gitrepo.DRSObjectsPath}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(requests, []string{"/index/bulk/sha256/missing", "/index/bulk/sha256/missing"}) {
@@ -298,8 +298,8 @@ func TestPushCompletesEarlierBatchBeforeLaterPresenceFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	drs := &remote.GitContext{Client: client, Organization: "org", ProjectId: "target", BucketName: "bucket", Logger: drslog.NewNoOpLogger()}
-	err = Sync(drs, t.Context(), files, nil)
+	drs := &connection.Connection{Client: client, Organization: "org", ProjectId: "target", BucketName: "bucket", Logger: logger.NewNoOpLogger()}
+	err = Sync(t.Context(), drs, files, Options{ObjectsRoot: gitrepo.LFSObjectsPath, DRSObjectsRoot: gitrepo.DRSObjectsPath}, nil)
 	if err == nil || !strings.Contains(err.Error(), "batch metadata existence check failed") {
 		t.Fatalf("Sync error = %v, want late presence failure", err)
 	}
@@ -364,8 +364,8 @@ func TestRegistrationResponseMustConfirmRequestedIdentityAndPreservesReceipt(t *
 		t.Fatal(err)
 	}
 	rt := &pushRuntime{
-		API:            &remote.GitContext{Client: client, Organization: "org", ProjectId: "project"},
-		Logger:         drslog.NewNoOpLogger(),
+		API:            &connection.Connection{Client: client, Organization: "org", ProjectId: "project"},
+		Logger:         logger.NewNoOpLogger(),
 		Scope:          pushScope{Organization: "org", Project: "project", Bucket: "bucket"},
 		ObjectsRoot:    filepath.Join(root, "lfs", "objects"),
 		DRSObjectsRoot: objectsRoot,
@@ -492,7 +492,7 @@ func TestPushLookupFindsReusableRecordOutsideTargetScope(t *testing.T) {
 	}
 	session := &batchSyncSession{
 		ctx:  t.Context(),
-		rt:   &pushRuntime{API: &remote.GitContext{Client: client, Organization: "org", ProjectId: "target"}, Scope: pushScope{Organization: "org", Project: "target", Bucket: "target-bucket"}},
+		rt:   &pushRuntime{API: &connection.Connection{Client: client, Organization: "org", ProjectId: "target"}, Scope: pushScope{Organization: "org", Project: "target", Bucket: "target-bucket"}},
 		oids: []string{missingOID, presentOID},
 	}
 	presence, err := session.lookupScopedPresence()
@@ -550,9 +550,9 @@ func TestForceUploadKeepsExistingScopedDID(t *testing.T) {
 	session := &batchSyncSession{
 		ctx: t.Context(),
 		rt: &pushRuntime{
-			API:            &remote.GitContext{Client: client, Organization: "org", ProjectId: "target"},
+			API:            &connection.Connection{Client: client, Organization: "org", ProjectId: "target"},
 			Scope:          pushScope{Organization: "org", Project: "target"},
-			Tuning:         pushTuning{ForceUpload: true},
+			Tuning:         Tuning{ForceUpload: true},
 			DRSObjectsRoot: t.TempDir(),
 		},
 		filesByOID:     map[string]pushFile{oid: {info: lfs.LfsFileInfo{Oid: oid, Name: "data/file.bin", Size: 10}, paths: []string{"data/file.bin"}}},
@@ -585,7 +585,7 @@ func TestForceUploadRejectsMissingScopedRecord(t *testing.T) {
 		ctx: t.Context(),
 		rt: &pushRuntime{
 			Scope:          pushScope{Organization: "org", Project: "target"},
-			Tuning:         pushTuning{ForceUpload: true},
+			Tuning:         Tuning{ForceUpload: true},
 			DRSObjectsRoot: t.TempDir(),
 		},
 		filesByOID:     map[string]pushFile{oid: {info: lfs.LfsFileInfo{Oid: oid, Name: "data/file.bin", Size: 10}, paths: []string{"data/file.bin"}}},
@@ -662,8 +662,8 @@ func TestSyncObjectsResumesRetargetedUploadFromTargetReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt := &pushRuntime{
-		API:            &remote.GitContext{Client: client, Endpoint: "http://example.test", Organization: "org", ProjectId: "project"},
-		Logger:         drslog.NewNoOpLogger(),
+		API:            &connection.Connection{Client: client, Endpoint: "http://example.test", Organization: "org", ProjectId: "project"},
+		Logger:         logger.NewNoOpLogger(),
 		Scope:          pushScope{Organization: "org", Project: "project", Bucket: "bucket"},
 		DRSObjectsRoot: objectsRoot,
 	}

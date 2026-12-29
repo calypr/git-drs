@@ -25,29 +25,24 @@ The important command split is:
 | `cmd/...` | CLI flags, argument parsing, and command workflows |
 | `pkg/gitrepo` | Git configuration, paths, path matching, and attribute rules |
 | `pkg/gitrepo/setup` | Repository initialization and hook installation |
+| `pkg/gitrepo/pointer` | Git LFS and Git-DRS pointer formats |
 | `pkg/gitrepo/lfs` and `pkg/gitrepo/filter` | Pointer scanning, object caching, and clean/smudge integration |
-| `pkg/gitrepo/pathcache` | Shared pre-commit and add-url path bookkeeping |
-| `pkg/drs/{record,lookup,resolver}` | Local DRS metadata, scoped Syfon lookup, and DRS URI resolution |
-| `pkg/remote` and `pkg/remote/config` | Remote setup, authentication, persisted configuration, and presets |
-| `pkg/remote/globusauth` | Globus credentials and authorization |
-| `pkg/transfer/{download,upload,progress}` | Payload transfer, upload registration, and progress reporting |
-| `pkg/drslog` | Repository logs and HTTP diagnostics |
+| `pkg/drs/reconcile` | Record copying, registration, and verification |
+| `pkg/drs/{record,lookup,terra}` | Local DRS metadata, scoped Syfon lookup, and DRS URI resolution |
+| `pkg/drs/config` | Saved remote configuration, presets, and scope routing |
+| `pkg/drs/connection` | Authenticated DRS clients and provider capabilities |
+| `pkg/drs/request` | Retry policy for idempotent DRS reads |
+| `pkg/transfer/globus` | Globus credentials and transfer jobs |
+| `pkg/transfer/{download,upload,progress}` | Payload transfer, upload registration, and terminal progress rendering |
+| `pkg/logger` | Repository logs and HTTP diagnostics |
 | `tests/testutils` | Shared test fixtures |
 
 ## Repository-Local State
 
 `git-drs` keeps local state under `.git/drs/`.
 
-The important split is:
-
-- `.git/drs/lfs/objects`
-  - authoritative local DRS metadata objects
-  - consumed directly by commands such as `git drs push` and `git drs query`
-- `.git/drs/pre-commit`
-  - rebuildable local cache for path/OID/external URL bookkeeping
-  - currently written by `git drs precommit` and `git drs add-url`
-
-The pre-commit cache is non-authoritative and safe to rebuild. The local DRS metadata objects are the real local source of truth.
+The DRS object records in `.git/drs/lfs/objects` are used by commands such as
+`git drs push` and `git drs query`. The previous pre-commit path cache is obsolete.
 
 ## Current Workflow Paths
 
@@ -116,8 +111,8 @@ return download.PullFiles(ctx, sdk, download.PullOptions{
 
 Callers migrating from `github.com/calypr/git-drs/client` can use
 `lfs.ParseCanonicalPointer` for strict Git LFS pointer parsing,
-`setup.Initialize` for Git setup, and `remote.ConfigureGen3` for repository
-remote configuration. The CLI `git drs pull` handles the Git checkout and
+`setup.Initialize` for Git setup. Use `git drs remote add gen3` to configure
+a repository remote. The CLI `git drs pull` handles the Git checkout and
 index while `download.PullFiles` writes verified payloads to the given root.
 
 ### Filter path
@@ -132,18 +127,8 @@ These commands use `pkg/gitrepo/filter` for Git integration and `pkg/transfer/do
 
 ## Pre-Commit Ownership
 
-The current hook story is narrower than older versions of the repo:
-
-- `git drs precommit`
-  - reads staged Git content only
-  - updates the rebuildable `.git/drs/pre-commit` cache
-  - does not perform network I/O
-- `git drs add-url`
-  - writes a pointer file
-  - writes authoritative local DRS metadata
-  - updates the pre-commit cache for local coherence
-
-Neither plain `git push` nor `git drs push` depends on the pre-commit cache for remote registration.
+`git drs precommit` inspects staged content and warns before oversized files
+are committed directly to Git. See [Pre-commit hook](precommit.md).
 
 ## Development Notes
 

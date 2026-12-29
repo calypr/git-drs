@@ -175,10 +175,6 @@ func TrackReadOnlyFiles(ctx context.Context, paths []string) error {
 	return err
 }
 
-func TrackReadOnlyPattern(ctx context.Context, pattern string) (bool, error) {
-	return trackReadOnly(ctx, pattern, false)
-}
-
 func trackReadOnly(ctx context.Context, path string, literal bool) (bool, error) {
 	repoRoot, err := GitTopLevel()
 	if err != nil {

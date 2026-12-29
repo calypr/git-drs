@@ -54,7 +54,7 @@ remotes:
     mode: read-only
 ```
 
-`pkg/remote/config.loadRepositoryConfig` parses this file with strict YAML field
+`pkg/drs/config.loadRepositoryConfig` parses this file with strict YAML field
 checking. The committed schema accepts only:
 
 - remote type `terra`;
@@ -67,10 +67,10 @@ Tokens, headers, credential paths, and unknown fields are rejected. Existing
 precedence. `git drs remote add terra ...` writes only the established
 clone-local Git configuration; it does not create the optional tracked YAML.
 
-`pkg/remote.New` turns the selected config into a Terra
-`GitContext`. Unlike a Gen3/Syfon context, a Terra context has no Syfon client,
+`pkg/drs/connection.New` turns the selected config into a Terra
+`Connection`. Unlike a Gen3/Syfon context, a Terra context has no Syfon client,
 project, bucket, or storage prefix. Terra-aware commands branch on
-`RemoteType == terra` and use `pkg/drs/resolver` instead.
+`RemoteType == terra` and use `pkg/drs/terra` instead.
 
 ## Authentication and resolver requests
 
@@ -193,9 +193,10 @@ reference.
 
 | Area | Responsibility |
 |---|---|
-| `pkg/remote/config/config.go`, `pkg/remote/config/remote.go` | Strict committed config, local overrides, and the Terra remote model |
-| `pkg/remote/runtime.go` | Selects a Terra runtime without constructing a Syfon client |
-| `pkg/drs/resolver/resolver.go` | ADC, DRS URI normalization, metadata/access lookup, and ephemeral download |
+| `pkg/drs/config/config.go`, `pkg/drs/config/remote.go` | Strict committed config, local overrides, and the Terra remote model |
+| `pkg/drs/connection/runtime.go` | Selects a Terra runtime without constructing a Syfon client |
+| `pkg/drs/terra/resolver.go` | ADC, DRS URI normalization, and metadata and access lookup |
+| `pkg/transfer/download/terra.go` | Resumable Terra payload downloads and cache promotion |
 | `cmd/addref/add-ref.go` | Single and TSV reference creation |
 | `pkg/gitrepo/lfs/inventory.go` | DRS pointer parsing/writing and optional SHA256 metadata |
 | `pkg/gitrepo/lfs/object_path.go` | Deterministic DRS-URI-to-cache-key mapping |

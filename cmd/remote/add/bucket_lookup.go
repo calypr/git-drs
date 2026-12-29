@@ -6,15 +6,16 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/drslog"
-	"github.com/calypr/git-drs/pkg/gitrepo"
-	"github.com/calypr/git-drs/pkg/remote"
+	"github.com/calypr/git-drs/pkg/drs/config"
+
+	"github.com/calypr/git-drs/pkg/drs/connection"
+	"github.com/calypr/git-drs/pkg/logger"
 	syclient "github.com/calypr/syfon/client"
 )
 
-func resolveBucketScopeFromLocalServer(ctx context.Context, endpoint, username, password, organization, project, preferredBucket string) (gitrepo.ResolvedBucketScope, error) {
+func resolveBucketScopeFromLocalServer(ctx context.Context, endpoint, username, password, organization, project, preferredBucket string) (config.ResolvedBucketScope, error) {
 	if strings.TrimSpace(endpoint) == "" {
-		return gitrepo.ResolvedBucketScope{}, fmt.Errorf("missing API endpoint for server bucket lookup")
+		return config.ResolvedBucketScope{}, fmt.Errorf("missing API endpoint for server bucket lookup")
 	}
 
 	client, err := syclient.New(endpoint,
@@ -22,8 +23,8 @@ func resolveBucketScopeFromLocalServer(ctx context.Context, endpoint, username, 
 		syclient.WithBasicAuth(username, password),
 	)
 	if err != nil {
-		return gitrepo.ResolvedBucketScope{}, fmt.Errorf("build bucket list client: %w", err)
+		return config.ResolvedBucketScope{}, fmt.Errorf("build bucket list client: %w", err)
 	}
-	drslog.DebugHTTPClient(client.HTTPClient())
-	return remote.ResolveBucketScope(ctx, client, organization, project, preferredBucket)
+	logger.DebugHTTPClient(client.HTTPClient())
+	return connection.ResolveBucketScope(ctx, client, organization, project, preferredBucket)
 }

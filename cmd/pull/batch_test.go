@@ -20,28 +20,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/calypr/git-drs/pkg/gitrepo/pointer"
+
+	"github.com/calypr/git-drs/pkg/drs/config"
+	"github.com/calypr/git-drs/pkg/drs/connection"
 	"github.com/calypr/git-drs/pkg/gitrepo"
 	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
-	"github.com/calypr/git-drs/pkg/remote"
-	"github.com/calypr/git-drs/pkg/remote/config"
 	"github.com/calypr/git-drs/tests/testutils"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
-
-func TestPullDownloadSessionNeedsCheckoutVerification(t *testing.T) {
-	session := &pullDownloadSession{results: map[string]pullDownloadResult{}}
-	if session.needsCheckoutVerification() {
-		t.Fatal("empty session needs checkout verification")
-	}
-	session.results["already-verified"] = pullDownloadResult{}
-	if session.needsCheckoutVerification() {
-		t.Fatal("session without unverified download needs checkout verification")
-	}
-	session.results["fresh-download"] = pullDownloadResult{verifyOnCheckout: true}
-	if !session.needsCheckoutVerification() {
-		t.Fatal("session with fresh download does not need checkout verification")
-	}
-}
 
 func TestPullSignsEachBatchBeforeDownloadingIt(t *testing.T) {
 	resetPullFlagsForTest()
@@ -208,8 +195,8 @@ func TestPullHydratesCompletedBatchBeforeLaterFailure(t *testing.T) {
 	})
 	loadCfg = func() (*config.Config, error) { return &config.Config{}, nil }
 	resolveRemote = func(*config.Config, string) (config.Remote, error) { return "mock", nil }
-	newRemoteClient = func(*config.Config, config.Remote, *slog.Logger) (*remote.GitContext, error) {
-		return &remote.GitContext{Capabilities: remote.Capabilities{Resolve: true, Download: true}}, nil
+	newRemoteClient = func(*config.Config, config.Remote, *slog.Logger) (*connection.Connection, error) {
+		return &connection.Connection{Capabilities: connection.Capabilities{Resolve: true, Download: true}}, nil
 	}
 	batchCalls := 0
 	runPullDownloadBatch = func(_ context.Context, _ *pullDownloadSession, batch []pendingPullDownload, _ bool) error {
@@ -250,7 +237,7 @@ func TestPullHydratesCompletedBatchBeforeLaterFailure(t *testing.T) {
 			if !bytes.Equal(got, want) {
 				t.Fatalf("completed file %s = %q, want %q", path, got, want)
 			}
-		} else if _, _, isPointer := lfs.ParseLFSPointer(got); !isPointer {
+		} else if _, _, isPointer := pointer.Identity(got); !isPointer {
 			t.Fatalf("uncompleted file %s no longer contains its pointer: %q", path, got)
 		}
 	}
@@ -299,7 +286,7 @@ func TestPullReusesVerifiedWorktreeAfterCachePrunedWithoutRemote(t *testing.T) {
 		loadCalls++
 		return nil, errors.New("offline config path must not be reached")
 	}
-	newRemoteClient = func(*config.Config, config.Remote, *slog.Logger) (*remote.GitContext, error) {
+	newRemoteClient = func(*config.Config, config.Remote, *slog.Logger) (*connection.Connection, error) {
 		clientCalls++
 		return nil, errors.New("offline remote path must not be reached")
 	}
@@ -327,7 +314,7 @@ func TestPullReusesVerifiedWorktreeAfterCachePrunedWithoutRemote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read refreshed index pointer: %v", err)
 	}
-	if _, _, ok := lfs.ParseLFSPointer(indexedPointer); !ok {
+	if _, _, ok := pointer.Identity(indexedPointer); !ok {
 		t.Fatalf("index entry stopped being a pointer after reuse: %q", indexedPointer)
 	}
 }

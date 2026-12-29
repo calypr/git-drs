@@ -11,12 +11,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/calypr/git-drs/pkg/drs/connection"
+
+	"github.com/calypr/git-drs/pkg/drs/config"
 	"github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/drslog"
 	"github.com/calypr/git-drs/pkg/gitrepo"
 	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
-	drsremote "github.com/calypr/git-drs/pkg/remote"
-	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/spf13/cobra"
 )
@@ -219,7 +220,7 @@ func TestAddRefTrackingMakesDRSPointerDiscoverable(t *testing.T) {
 	}
 	runGitCmd(t, repo, "add", ".gitattributes", path)
 
-	files, err := lfs.GetTrackedLfsFiles(drslog.NewNoOpLogger())
+	files, err := lfs.GetTrackedLfsFiles(logger.NewNoOpLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +272,7 @@ func TestResolveAddRefObjectUsesSourceAuthorityRemoteCredentials(t *testing.T) {
 			"source":  {Local: &config.LocalRemote{BaseURL: source.URL, BasicUsername: "source-user", BasicPassword: "source-pass"}},
 		},
 	}
-	primaryCtx, err := drsremote.New(cfg, "primary", drslog.NewNoOpLogger())
+	primaryCtx, err := connection.New(cfg, "primary", logger.NewNoOpLogger())
 	if err != nil {
 		t.Fatalf("create primary runtime: %v", err)
 	}
@@ -318,7 +319,7 @@ func TestResolveAddRefObjectIgnoresPrimaryEvenWhenPrimaryCanResolve(t *testing.T
 			"source":  {Local: &config.LocalRemote{BaseURL: source.URL}},
 		},
 	}
-	primaryCtx, err := drsremote.New(cfg, "primary", drslog.NewNoOpLogger())
+	primaryCtx, err := connection.New(cfg, "primary", logger.NewNoOpLogger())
 	if err != nil {
 		t.Fatalf("create primary runtime: %v", err)
 	}
@@ -362,7 +363,7 @@ func TestResolveAddRefObjectUsesSourceAuthorityWhenNoRemoteMatches(t *testing.T)
 			"primary": {Local: &config.LocalRemote{BaseURL: primary.URL}},
 		},
 	}
-	primaryCtx, err := drsremote.New(cfg, "primary", drslog.NewNoOpLogger())
+	primaryCtx, err := connection.New(cfg, "primary", logger.NewNoOpLogger())
 	if err != nil {
 		t.Fatalf("create primary runtime: %v", err)
 	}

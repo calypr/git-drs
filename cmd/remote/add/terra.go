@@ -5,9 +5,9 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/drslog"
+	"github.com/calypr/git-drs/pkg/drs/config"
 	"github.com/calypr/git-drs/pkg/gitrepo/setup"
-	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
 )
 
@@ -27,7 +27,7 @@ var TerraCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if err := setup.EnsureInitialized(drslog.GetLogger()); err != nil {
+		if err := setup.EnsureInitialized(logger.GetLogger()); err != nil {
 			return fmt.Errorf("failed to initialize repository: %w", err)
 		}
 

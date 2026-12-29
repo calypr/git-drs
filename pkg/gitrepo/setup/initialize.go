@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/calypr/git-drs/pkg/drs/config"
 	"github.com/calypr/git-drs/pkg/gitrepo"
-	"github.com/calypr/git-drs/pkg/remote/config"
 )
 
 // Options controls repo-local filter and transfer defaults installed by Initialize.

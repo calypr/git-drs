@@ -1,7 +1,6 @@
 package lfs
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -11,11 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 
-	drsapi "github.com/calypr/syfon/apigen/drs"
-	"github.com/calypr/syfon/client/hash"
+	"github.com/calypr/git-drs/pkg/gitrepo/pointer"
 )
 
 // LfsFileInfo represents a Git LFS pointer discovered in Git history or CLI output.
@@ -31,9 +28,6 @@ type LfsFileInfo struct {
 	SHA256      string `json:"sha256,omitempty"`
 	Placeholder bool   `json:"placeholder,omitempty"`
 }
-
-const MaxPointerFileBytes int64 = 64 << 10
-const placeholderPointerMarker = "ext-0-gitdrsplaceholder sha256:"
 
 func IsLFSTracked(path string) (bool, error) {
 	if path == "" {
@@ -121,7 +115,7 @@ func AddReachablePlaceholders(ctx context.Context, ref string, files map[string]
 	if err != nil {
 		return err
 	}
-	paths, err := grepRefPaths(ctx, repoDir, ref, placeholderPointerMarker)
+	paths, err := grepRefPaths(ctx, repoDir, ref, pointer.PlaceholderMarker)
 	if err != nil {
 		return fmt.Errorf("git grep failed for %s: %w", ref, err)
 	}
@@ -264,7 +258,7 @@ func ReadIndexPointers(ctx context.Context, repoDir string, paths []string) (map
 			return
 		}
 		blob := string(payload)
-		pointer, ok := parseLFSPointer(blob)
+		pointer, ok := pointer.Parse(blob)
 		if !ok {
 			return
 		}
@@ -285,100 +279,6 @@ func ReadIndexPointers(ctx context.Context, repoDir string, paths []string) (map
 		return nil, err
 	}
 	return files, nil
-}
-
-func scanSmallGitBlobs(ctx context.Context, repoDir string, objectIDs []string, visit func(string, []byte)) (retErr error) {
-	if len(objectIDs) == 0 {
-		return nil
-	}
-	checkOutput, err := runGitBatchCommand(ctx, repoDir, "--batch-check", objectIDs)
-	if err != nil {
-		return err
-	}
-	smallObjectIDs := make([]string, 0, len(objectIDs))
-	for _, line := range strings.Split(checkOutput, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) != 3 || fields[1] != "blob" {
-			continue
-		}
-		size, err := strconv.ParseInt(fields[2], 10, 64)
-		if err == nil && size >= 0 && size <= MaxPointerFileBytes {
-			smallObjectIDs = append(smallObjectIDs, fields[0])
-		}
-	}
-	if len(smallObjectIDs) == 0 {
-		return nil
-	}
-
-	cmd := exec.CommandContext(ctx, "git", "cat-file", "--batch")
-	cmd.Dir = repoDir
-	cmd.Stdin = strings.NewReader(strings.Join(smallObjectIDs, "\n") + "\n")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		_ = stdout.Close()
-		return err
-	}
-	defer func() {
-		if retErr != nil {
-			_ = cmd.Process.Kill()
-			_ = stdout.Close()
-		}
-		if err := cmd.Wait(); err != nil && retErr == nil {
-			retErr = fmt.Errorf("git cat-file --batch: %w: %s", err, strings.TrimSpace(stderr.String()))
-		}
-	}()
-
-	reader := bufio.NewReader(stdout)
-	buffer := make([]byte, MaxPointerFileBytes)
-	for _, oid := range smallObjectIDs {
-		header, err := readBatchHeader(reader)
-		if err != nil {
-			return fmt.Errorf("read git cat-file header for %s: %w", oid, err)
-		}
-		if strings.HasSuffix(header, " missing") {
-			continue
-		}
-		fields := strings.Fields(header)
-		if len(fields) != 3 || fields[0] != oid || fields[1] != "blob" {
-			return fmt.Errorf("unexpected git cat-file blob header %q for %s", header, oid)
-		}
-		size, err := strconv.Atoi(fields[2])
-		if err != nil || size < 0 || int64(size) > MaxPointerFileBytes {
-			return fmt.Errorf("unexpected git cat-file object size in header %q", header)
-		}
-		payload := buffer[:size]
-		if _, err := io.ReadFull(reader, payload); err != nil {
-			return fmt.Errorf("read git blob %s: %w", oid, err)
-		}
-		if err := consumeBatchSeparator(reader); err != nil {
-			return fmt.Errorf("read git blob separator %s: %w", oid, err)
-		}
-		visit(oid, payload)
-	}
-	_, err = io.Copy(io.Discard, reader)
-	return err
-}
-
-func runGitBatchCommand(ctx context.Context, repoDir, batchMode string, objectIDs []string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", "cat-file", batchMode)
-	cmd.Dir = repoDir
-	cmd.Stdin = strings.NewReader(strings.Join(objectIDs, "\n") + "\n")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
-		}
-		return "", fmt.Errorf("git cat-file %s failed: %s", batchMode, msg)
-	}
-	return stdout.String(), nil
 }
 
 // GetTrackedLfsFileAt reads one exact repository-relative path from the
@@ -438,7 +338,7 @@ func GetTrackedLfsFileAt(ctx context.Context, repoDir, path string) (LfsFileInfo
 	if err != nil {
 		return LfsFileInfo{}, false, nil
 	}
-	pointer, ok := parseLFSPointer(blob)
+	pointer, ok := pointer.Parse(blob)
 	if !ok {
 		return LfsFileInfo{}, false, nil
 	}
@@ -472,7 +372,7 @@ func addFilesFromPaths(ctx context.Context, repoDir, ref string, paths []string,
 		return fmt.Errorf("git cat-file batch failed for %s: %w", ref, err)
 	}
 	for path, blob := range blobs {
-		pointer, ok := parseLFSPointer(blob)
+		pointer, ok := pointer.Parse(blob)
 		if !ok {
 			continue
 		}
@@ -517,90 +417,27 @@ func readRefBlobsBatch(ctx context.Context, repoDir, ref string, paths []string)
 			objectIDs[path] = fields[2]
 		}
 	}
+	pathsByOID := make(map[string][]string, len(paths))
 	specs := make([]string, 0, len(paths))
 	for _, path := range paths {
 		oid, ok := objectIDs[path]
 		if !ok {
 			return nil, fmt.Errorf("pointer path %q is absent from ref %s", path, ref)
 		}
-		specs = append(specs, oid)
-	}
-
-	cmd := exec.CommandContext(ctx, "git", "cat-file", "--batch")
-	cmd.Dir = repoDir
-	cmd.Stdin = strings.NewReader(strings.Join(specs, "\n") + "\n")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
+		if len(pathsByOID[oid]) == 0 {
+			specs = append(specs, oid)
 		}
-		return nil, fmt.Errorf("%s", msg)
+		pathsByOID[oid] = append(pathsByOID[oid], path)
 	}
 
-	reader := bytes.NewReader(stdout.Bytes())
 	blobs := make(map[string]string, len(paths))
-	for _, path := range paths {
-		header, err := readBatchHeader(reader)
-		if err != nil {
-			return nil, err
+	err = scanSmallGitBlobs(ctx, repoDir, specs, func(oid string, data []byte) {
+		blob := string(data)
+		for _, path := range pathsByOID[oid] {
+			blobs[path] = blob
 		}
-		if strings.HasSuffix(header, " missing") {
-			continue
-		}
-		size, err := parseBatchHeaderSize(header)
-		if err != nil {
-			return nil, err
-		}
-		payload := make([]byte, size)
-		if _, err := io.ReadFull(reader, payload); err != nil {
-			return nil, fmt.Errorf("read batch payload for %s:%s: %w", ref, path, err)
-		}
-		if err := consumeBatchSeparator(reader); err != nil {
-			return nil, err
-		}
-		blobs[path] = string(payload)
-	}
-	return blobs, nil
-}
-
-func readBatchHeader(r io.ByteReader) (string, error) {
-	var line []byte
-	for {
-		b, err := r.ReadByte()
-		if err != nil {
-			return "", err
-		}
-		if b == '\n' {
-			return strings.TrimSpace(string(line)), nil
-		}
-		line = append(line, b)
-	}
-}
-
-func parseBatchHeaderSize(header string) (int, error) {
-	fields := strings.Fields(header)
-	if len(fields) < 3 {
-		return 0, fmt.Errorf("unexpected git cat-file batch header %q", header)
-	}
-	size, err := strconv.Atoi(fields[2])
-	if err != nil || size < 0 {
-		return 0, fmt.Errorf("unexpected git cat-file object size in header %q", header)
-	}
-	return size, nil
-}
-
-func consumeBatchSeparator(r io.ByteReader) error {
-	b, err := r.ReadByte()
-	if err != nil {
-		return err
-	}
-	if b != '\n' {
-		return fmt.Errorf("unexpected git cat-file batch separator %q", string([]byte{b}))
-	}
-	return nil
+	})
+	return blobs, err
 }
 
 func listTrackedWorktreeFiles(ctx context.Context, repoDir string) ([]string, error) {
@@ -670,14 +507,14 @@ func readWorktreePointerInfo(repoDir, path string) (LfsFileInfo, bool) {
 	}
 	defer file.Close()
 	stat, err := file.Stat()
-	if err != nil || !stat.Mode().IsRegular() || stat.Size() > MaxPointerFileBytes {
+	if err != nil || !stat.Mode().IsRegular() || stat.Size() > pointer.MaxFileBytes {
 		return LfsFileInfo{}, false
 	}
-	payload, err := io.ReadAll(io.LimitReader(file, MaxPointerFileBytes+1))
-	if err != nil || int64(len(payload)) > MaxPointerFileBytes {
+	payload, err := io.ReadAll(io.LimitReader(file, pointer.MaxFileBytes+1))
+	if err != nil || int64(len(payload)) > pointer.MaxFileBytes {
 		return LfsFileInfo{}, false
 	}
-	pointer, ok := parseLFSPointer(string(payload))
+	pointer, ok := pointer.Parse(string(payload))
 	if !ok {
 		return LfsFileInfo{}, false
 	}
@@ -685,27 +522,6 @@ func readWorktreePointerInfo(repoDir, path string) (LfsFileInfo, bool) {
 		Name:        path,
 		Size:        pointer.Size,
 		IsPointer:   true,
-		OidType:     pointer.OidType,
-		Oid:         pointer.Oid,
-		Version:     pointer.Version,
-		SHA256:      pointer.SHA256,
-		Placeholder: pointer.Placeholder,
-	}, true
-}
-
-func readIndexPointerInfo(ctx context.Context, repoDir, path string) (LfsFileInfo, bool) {
-	blob, err := runGitCommand(ctx, repoDir, "show", ":"+path)
-	if err != nil {
-		return LfsFileInfo{}, false
-	}
-	pointer, ok := parseLFSPointer(blob)
-	if !ok {
-		return LfsFileInfo{}, false
-	}
-	return LfsFileInfo{
-		Name:        path,
-		Size:        pointer.Size,
-		IsPointer:   false,
 		OidType:     pointer.OidType,
 		Oid:         pointer.Oid,
 		Version:     pointer.Version,
@@ -768,122 +584,4 @@ func runGitCommand(ctx context.Context, repoDir string, args ...string) (string,
 		return "", fmt.Errorf("%s", msg)
 	}
 	return stdout.String(), nil
-}
-
-type lfsPointer struct {
-	Version     string
-	OidType     string
-	Oid         string
-	Size        int64
-	SHA256      string
-	Placeholder bool
-}
-
-func parseLFSPointer(content string) (lfsPointer, bool) {
-	var p lfsPointer
-	var placeholderOID string
-	for _, line := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		if strings.HasPrefix(line, "version ") {
-			p.Version = strings.TrimSpace(strings.TrimPrefix(line, "version "))
-			continue
-		}
-		if strings.HasPrefix(line, "oid ") {
-			oidSpec := strings.TrimSpace(strings.TrimPrefix(line, "oid "))
-			parts := strings.SplitN(oidSpec, ":", 2)
-			if len(parts) != 2 {
-				return lfsPointer{}, false
-			}
-			p.OidType = strings.TrimSpace(parts[0])
-			p.Oid = strings.TrimSpace(parts[1])
-			continue
-		}
-		if strings.HasPrefix(line, "size ") {
-			szStr := strings.TrimSpace(strings.TrimPrefix(line, "size "))
-			sz, err := strconv.ParseInt(szStr, 10, 64)
-			if err != nil || sz < 0 {
-				return lfsPointer{}, false
-			}
-			p.Size = sz
-			continue
-		}
-		if strings.HasPrefix(line, "sha256 ") {
-			p.SHA256 = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(line, "sha256 ")))
-			if !sha256OIDRe.MatchString(p.SHA256) {
-				return lfsPointer{}, false
-			}
-		}
-		if value, ok := strings.CutPrefix(line, placeholderPointerMarker); ok {
-			placeholderOID = value
-		}
-	}
-
-	if p.Version == "" || p.OidType == "" || p.Oid == "" {
-		return lfsPointer{}, false
-	}
-	switch strings.ToLower(p.OidType) {
-	case "sha256":
-		p.OidType = "sha256"
-		if p.Version != "https://git-lfs.github.com/spec/v1" {
-			return lfsPointer{}, false
-		}
-		if !sha256OIDRe.MatchString(p.Oid) {
-			return lfsPointer{}, false
-		}
-		p.Oid = strings.ToLower(p.Oid)
-	case "drs":
-		p.OidType = "drs"
-		if p.Version != "https://calypr.github.io/spec/v1" || !strings.HasPrefix(p.Oid, "//") {
-			return lfsPointer{}, false
-		}
-	default:
-		return lfsPointer{}, false
-	}
-	p.Placeholder = placeholderOID != "" && placeholderOID == p.Oid
-
-	return p, true
-}
-
-// ParseLFSPointer extracts the sha256 object ID and size from an LFS pointer
-// payload. It returns ok=false when data is not a valid Git LFS pointer.
-func ParseLFSPointer(data []byte) (oid string, size int64, ok bool) {
-	pointer, ok := parseLFSPointer(string(data))
-	if !ok {
-		return "", 0, false
-	}
-	return pointer.Oid, pointer.Size, true
-}
-
-func IsPlaceholderPointer(data []byte) bool {
-	pointer, ok := parseLFSPointer(string(data))
-	return ok && pointer.Placeholder
-}
-
-// CreateDRSPointer writes a git-drs pointer that preserves the retrievable DRS URI.
-func CreateDRSPointer(drsObj *drsapi.DrsObject, dst string, drsURI string) error {
-	drsURI = strings.TrimSpace(drsURI)
-	if !strings.HasPrefix(strings.ToLower(drsURI), "drs://") {
-		return fmt.Errorf("DRS URI %q must start with drs://", drsURI)
-	}
-	pointerOID := "//" + drsURI[len("drs://"):]
-	pointerContent := "version https://calypr.github.io/spec/v1\n"
-	pointerContent += fmt.Sprintf("oid drs:%s\n", pointerOID)
-	pointerContent += fmt.Sprintf("size %d\n", drsObj.Size)
-	if checksum := hash.NormalizeChecksum(hash.ConvertDrsChecksumsToHashInfo(drsObj.Checksums).SHA256); checksum != "" {
-		pointerContent += fmt.Sprintf("sha256 %s\n", strings.ToLower(checksum))
-	}
-	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
-	if err != nil {
-		return fmt.Errorf("failed to write DRS pointer file: %w", err)
-	}
-	_, writeErr := io.WriteString(f, pointerContent)
-	closeErr := f.Close()
-	if writeErr != nil || closeErr != nil {
-		_ = os.Remove(dst)
-		return fmt.Errorf("failed to write DRS pointer file: %w", errors.Join(writeErr, closeErr))
-	}
-	return nil
 }

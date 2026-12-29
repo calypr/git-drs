@@ -11,11 +11,12 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/calypr/git-drs/pkg/drs/config"
+	"github.com/calypr/git-drs/pkg/drs/connection"
 	"github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/drslog"
-	"github.com/calypr/git-drs/pkg/remote"
-	"github.com/calypr/git-drs/pkg/remote/config"
-	"github.com/calypr/git-drs/pkg/remote/globusauth"
+	"github.com/calypr/git-drs/pkg/drs/request"
+	"github.com/calypr/git-drs/pkg/logger"
+	"github.com/calypr/git-drs/pkg/transfer/globus"
 
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/calypr/syfon/client/apierror"
@@ -34,13 +35,13 @@ type ResolvedAccess struct {
 // BulkResolvedAccessURLsForObjects plans each object before any transfer begins. DRS
 // /access resolution is planning because it may reveal the Globus source used
 // for destination routing.
-func BulkResolvedAccessURLsForObjects(ctx context.Context, drsCtx *remote.GitContext, objects []drsapi.DrsObject) (map[string]ResolvedAccess, error) {
+func BulkResolvedAccessURLsForObjects(ctx context.Context, drsCtx *connection.Connection, options Options, objects []drsapi.DrsObject) (map[string]ResolvedAccess, error) {
 	if drsCtx == nil || drsCtx.Client == nil {
 		return nil, fmt.Errorf("DRS client unavailable")
 	}
 	out := make(map[string]ResolvedAccess, len(objects))
 	var diagnostics []error
-	bulkPlans, ok := bulkAccessRequest(drsCtx, objects)
+	bulkPlans, ok := bulkAccessRequest(drsCtx, options, objects)
 	if ok {
 		if api := drsCtx.Client.DRSAPI(); api != nil {
 			resolvedURLs, err := getBulkAccessURLs(ctx, api, bulkPlans.request)
@@ -63,7 +64,7 @@ func BulkResolvedAccessURLsForObjects(ctx context.Context, drsCtx *remote.GitCon
 					if skipUnsupportedAccessMethod(objectID, drsapi.AccessMethod{AccessId: resolved.DrsAccessId, AccessUrl: &accessURL}) {
 						continue
 					}
-					if state, _ := resolvedAccessReadiness(drsCtx, accessURL.Url); state != globusauth.Ready {
+					if state, _ := resolvedAccessReadiness(drsCtx, options, accessURL.Url); state != globus.Ready {
 						continue
 					}
 					if candidates[objectID] == nil {
@@ -92,7 +93,7 @@ func BulkResolvedAccessURLsForObjects(ctx context.Context, drsCtx *remote.GitCon
 		if _, ok := out[strings.TrimSpace(obj.Id)]; ok {
 			continue
 		}
-		resolvedAccess, err := planResolvedAccess(ctx, drsCtx, obj)
+		resolvedAccess, err := planResolvedAccess(ctx, drsCtx, options, obj)
 		if err != nil {
 			diagnostics = append(diagnostics, err)
 			continue
@@ -105,14 +106,14 @@ func BulkResolvedAccessURLsForObjects(ctx context.Context, drsCtx *remote.GitCon
 // getBulkAccessURLs retries transient bulk reads and recursively divides
 // oversized requests. Some servers count access IDs, rather than object rows,
 // when enforcing their request limit, so a single object's IDs can be split.
-func getBulkAccessURLs(ctx context.Context, api *drsapi.ClientWithResponses, request drsapi.BulkObjectAccessId) ([]drsapi.BulkAccessURL, error) {
-	resolved, err := remote.RetryRead(ctx, func() ([]drsapi.BulkAccessURL, error) {
-		resp, err := api.GetBulkAccessURLWithResponse(ctx, request, setUserProjectHeader)
+func getBulkAccessURLs(ctx context.Context, api *drsapi.ClientWithResponses, query drsapi.BulkObjectAccessId) ([]drsapi.BulkAccessURL, error) {
+	resolved, err := request.RetryRead(ctx, func() ([]drsapi.BulkAccessURL, error) {
+		resp, err := api.GetBulkAccessURLWithResponse(ctx, query, setUserProjectHeader)
 		if err != nil {
 			return nil, err
 		}
 		if resp == nil {
-			return nil, fmt.Errorf("DRS bulk access URL request returned no response")
+			return nil, fmt.Errorf("DRS bulk access URL query returned no response")
 		}
 		if resp.JSON200 == nil {
 			return nil, apierror.FromResponse(resp.HTTPResponse, resp.Body)
@@ -130,7 +131,7 @@ func getBulkAccessURLs(ctx context.Context, api *drsapi.ClientWithResponses, req
 		return nil, err
 	}
 
-	left, right, ok := splitBulkAccessRequest(request)
+	left, right, ok := splitBulkAccessRequest(query)
 	if !ok {
 		return nil, err
 	}
@@ -193,7 +194,7 @@ type bulkAccessPlan struct {
 	rank     map[string]int
 }
 
-func bulkAccessRequest(drsCtx *remote.GitContext, objects []drsapi.DrsObject) (bulkAccessPlan, bool) {
+func bulkAccessRequest(drsCtx *connection.Connection, options Options, objects []drsapi.DrsObject) (bulkAccessPlan, bool) {
 	plan := bulkAccessPlan{byObject: make(map[string]map[string]int), rank: make(map[string]int)}
 	items := make([]struct {
 		BulkAccessIds *[]string `json:"bulk_access_ids,omitempty"`
@@ -204,7 +205,7 @@ func bulkAccessRequest(drsCtx *remote.GitContext, objects []drsapi.DrsObject) (b
 		if objectID == "" {
 			continue
 		}
-		methods, policy, err := orderedAccessMethods(obj, accessPolicyFor(drsCtx))
+		methods, policy, err := orderedAccessMethods(obj, accessPolicyFor(options))
 		if err != nil {
 			continue
 		}
@@ -222,8 +223,8 @@ func bulkAccessRequest(drsCtx *remote.GitContext, objects []drsapi.DrsObject) (b
 				continue
 			}
 			if methodType == "globus" {
-				state, _ := globusauth.CredentialReadiness()
-				if state != globusauth.Ready {
+				state, _ := globus.CredentialReadiness()
+				if state != globus.Ready {
 					continue
 				}
 			}
@@ -234,7 +235,7 @@ func bulkAccessRequest(drsCtx *remote.GitContext, objects []drsapi.DrsObject) (b
 			if method.AccessUrl != nil && strings.TrimSpace(method.AccessUrl.Url) != "" {
 				raw := strings.TrimSpace(method.AccessUrl.Url)
 				if isHTTPURL(raw) || isGlobusURL(raw) || accessID == "" {
-					if state, _ := resolvedAccessReadiness(drsCtx, raw); state == globusauth.Ready {
+					if state, _ := resolvedAccessReadiness(drsCtx, options, raw); state == globus.Ready {
 						// The ordinary planner would choose this embedded URL before
 						// any later access ID, so this object cannot use bulk planning.
 						accessIDs = nil
@@ -284,7 +285,7 @@ func skipUnsupportedAccessMethod(objectID string, method drsapi.AccessMethod) bo
 	if scheme == "" {
 		return false
 	}
-	drslog.InfoFile("Skipping unsupported access method", "oid", objectID, "method_type", method.Type,
+	logger.InfoFile("Skipping unsupported access method", "oid", objectID, "method_type", method.Type,
 		"url_scheme", scheme, "access_id", accessID, "reason", "native cloud downloads are not supported")
 	return true
 }
@@ -315,15 +316,15 @@ func environmentAccessPolicy() string {
 	return strings.TrimSpace(os.Getenv("GIT_DRS_TRANSFER_PROVIDER"))
 }
 
-func accessPolicyFor(ctx *remote.GitContext) string {
-	if ctx != nil && strings.TrimSpace(ctx.CommandAccessMethod) != "" {
-		return "require:" + strings.TrimSpace(ctx.CommandAccessMethod)
+func accessPolicyFor(options Options) string {
+	if method := strings.TrimSpace(options.CommandAccessMethod); method != "" {
+		return "require:" + method
 	}
 	if value := environmentAccessPolicy(); value != "" {
 		return value
 	}
-	if ctx != nil {
-		return ctx.AccessMethodPolicy
+	if options.AccessMethodPolicy != "" {
+		return options.AccessMethodPolicy
 	}
 	return "auto"
 }
@@ -359,8 +360,8 @@ func orderedAccessMethods(obj drsapi.DrsObject, rawPolicy string) ([]drsapi.Acce
 	return methods, policy, nil
 }
 
-func planResolvedAccess(ctx context.Context, drsCtx *remote.GitContext, obj drsapi.DrsObject) (ResolvedAccess, error) {
-	methods, policy, err := orderedAccessMethods(obj, accessPolicyFor(drsCtx))
+func planResolvedAccess(ctx context.Context, drsCtx *connection.Connection, options Options, obj drsapi.DrsObject) (ResolvedAccess, error) {
+	methods, policy, err := orderedAccessMethods(obj, accessPolicyFor(options))
 	if err != nil {
 		return ResolvedAccess{}, err
 	}
@@ -380,8 +381,8 @@ func planResolvedAccess(ctx context.Context, drsCtx *remote.GitContext, obj drsa
 			continue
 		}
 		if methodType == "globus" {
-			state, reason := globusauth.CredentialReadiness()
-			if state != globusauth.Ready {
+			state, reason := globus.CredentialReadiness()
+			if state != globus.Ready {
 				diagnostics = append(diagnostics, fmt.Sprintf("globus=%s (%s)", state, reason))
 				continue
 			}
@@ -397,8 +398,8 @@ func planResolvedAccess(ctx context.Context, drsCtx *remote.GitContext, obj drsa
 			diagnostics = append(diagnostics, methodType+"=disabled (native cloud downloads are not supported)")
 			continue
 		}
-		state, reason := resolvedAccessReadiness(drsCtx, resolved.AccessURL.Url)
-		if state == globusauth.Ready {
+		state, reason := resolvedAccessReadiness(drsCtx, options, resolved.AccessURL.Url)
+		if state == globus.Ready {
 			return resolved, nil
 		}
 		diagnostics = append(diagnostics, fmt.Sprintf("%s=%s (%s)", methodType, state, reason))
@@ -409,7 +410,7 @@ func planResolvedAccess(ctx context.Context, drsCtx *remote.GitContext, obj drsa
 	return ResolvedAccess{}, fmt.Errorf("%w: object %s: no usable access method for %s: %s", ErrAccessMethodSelection, obj.Id, policy.mode, strings.Join(diagnostics, "; "))
 }
 
-func accessURLForMethod(ctx context.Context, drsCtx *remote.GitContext, objectID string, method *drsapi.AccessMethod) (ResolvedAccess, error) {
+func accessURLForMethod(ctx context.Context, drsCtx *connection.Connection, objectID string, method *drsapi.AccessMethod) (ResolvedAccess, error) {
 	accessID := ""
 	if method.AccessId != nil {
 		accessID = strings.TrimSpace(*method.AccessId)
@@ -465,32 +466,32 @@ func cloneAccessURL(accessURL drsapi.AccessURL, resolvedURL string) drsapi.Acces
 	return accessURL
 }
 
-func resolvedAccessReadiness(drsCtx *remote.GitContext, rawURL string) (globusauth.Readiness, string) {
+func resolvedAccessReadiness(drsCtx *connection.Connection, options Options, rawURL string) (globus.Readiness, string) {
 	if isHTTPURL(rawURL) {
-		return globusauth.Ready, "HTTP handler available"
+		return globus.Ready, "HTTP handler available"
 	}
 	if isGlobusURL(rawURL) {
-		if drsCtx != nil && drsCtx.LFSObjectsRoot != "" && drsCtx.RepositoryRoot != "" {
-			if err := globusStorageRepresentationError(drsCtx.LFSObjectsRoot, drsCtx.RepositoryRoot); err != nil {
-				return globusauth.Disabled, err.Error()
+		if options.LFSObjectsRoot != "" && options.RepositoryRoot != "" {
+			if err := globusStorageRepresentationError(options.LFSObjectsRoot, options.RepositoryRoot); err != nil {
+				return globus.Disabled, err.Error()
 			}
 		}
 		source, err := parseGlobusURL(rawURL)
 		if err != nil {
-			return globusauth.Broken, err.Error()
+			return globus.Broken, err.Error()
 		}
-		if _, _, err := resolveGlobusDestination(drsCtx, source.Collection); err != nil {
-			return globusauth.Disabled, err.Error()
+		if _, _, err := resolveGlobusDestination(options, source.Collection); err != nil {
+			return globus.Disabled, err.Error()
 		}
-		return globusauth.CredentialReadiness()
+		return globus.CredentialReadiness()
 	}
 	if isLocalFileURL(rawURL) {
 		if drsCtx != nil && drsCtx.RemoteType == config.LocalServerType {
-			return globusauth.Ready, "local file handler available"
+			return globus.Ready, "local file handler available"
 		}
-		return globusauth.Disabled, "filesystem access is allowed only for local remotes"
+		return globus.Disabled, "filesystem access is allowed only for local remotes"
 	}
-	return globusauth.Disabled, fmt.Sprintf("no handler for resolved URL %q", rawURL)
+	return globus.Disabled, fmt.Sprintf("no handler for resolved URL %q", rawURL)
 }
 
 func accessMethodRank(method string) int {

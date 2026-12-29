@@ -3,10 +3,9 @@ package add
 import (
 	"fmt"
 
-	"github.com/calypr/git-drs/pkg/drslog"
+	"github.com/calypr/git-drs/pkg/drs/config"
 	"github.com/calypr/git-drs/pkg/gitrepo"
-	"github.com/calypr/git-drs/pkg/remote"
-	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
 )
 
@@ -21,7 +20,7 @@ var Gen3Cmd = &cobra.Command{
 		return nil
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
-		logg := drslog.GetLogger()
+		logg := logger.GetLogger()
 
 		remoteName := config.ORIGIN
 		scopeArg := ""
@@ -32,7 +31,7 @@ var Gen3Cmd = &cobra.Command{
 			scopeArg = args[1]
 		}
 
-		err := remote.ConfigureGen3(remote.Gen3Options{
+		err := configureGen3(gen3Options{
 			RemoteName: remoteName,
 			CredFile:   credFile,
 			Token:      fenceToken,

@@ -69,7 +69,7 @@ TEST_STRICT_CLEANUP=true
   - multipart/resume checks
   - LFS compatibility path
 - `tests/e2e-gen3-remote-addurl.sh`
-  - add-url with known SHA and unknown SHA placeholder path
+  - add-url manifest registration with two existing S3 objects and known SHA-256 checksums
 - `tests/e2e-local-full.sh`
   - wrapper for full suite in `local` server mode
 - `tests/e2e-local-addurl.sh`

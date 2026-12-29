@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/calypr/git-drs/pkg/remote"
+	"github.com/calypr/git-drs/pkg/drs/connection"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
 	syclient "github.com/calypr/syfon/client"
@@ -72,7 +72,7 @@ func TestResumableDownloadPreservesPartialAndUsesRangeOnRetry(t *testing.T) {
 	access := ResolvedAccess{AccessURL: drsapi.AccessURL{Url: "https://signed.example/object"}}
 	opts := sydownload.DownloadOptions{MultipartThreshold: 1, Concurrency: 2, RetryStrategy: immediateDownloadRetry{}}
 	ctx := WithResumableDownload(context.Background())
-	err = ResolvedToPath(ctx, &remote.GitContext{Client: client}, oid, path, object, access, opts)
+	err = ResolvedToPath(ctx, &connection.Connection{Client: client}, Options{}, oid, path, object, access, opts)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("interrupted download error = %v, want context.Canceled", err)
 	}
@@ -87,7 +87,7 @@ func TestResumableDownloadPreservesPartialAndUsesRangeOnRetry(t *testing.T) {
 		}
 		return nil
 	})
-	if err := ResolvedToPath(ctx, &remote.GitContext{Client: client}, oid, path, object, access, opts); err != nil {
+	if err := ResolvedToPath(ctx, &connection.Connection{Client: client}, Options{}, oid, path, object, access, opts); err != nil {
 		t.Fatalf("resumed download: %v", err)
 	}
 	checkpointData, err := os.ReadFile(path + ".syfon-download.json")
@@ -142,7 +142,7 @@ func TestResumableDownloadRetriesMidStreamFailureAtSavedOffset(t *testing.T) {
 		}
 		return nil
 	})
-	err = ResolvedToPath(ctx, &remote.GitContext{Client: client}, oid, path, object, access,
+	err = ResolvedToPath(ctx, &connection.Connection{Client: client}, Options{}, oid, path, object, access,
 		sydownload.DownloadOptions{MultipartThreshold: 1, Concurrency: 2, RetryStrategy: immediateDownloadRetry{}})
 	if err != nil {
 		t.Fatalf("download with in-command resume: %v", err)
@@ -202,7 +202,7 @@ func TestResumableDownloadRetriesRequestTimeoutWhileCallerIsLive(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "object")
 	object := &drsapi.DrsObject{Id: "object", Size: payloadSize, Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: oid}}}
 	access := ResolvedAccess{AccessURL: drsapi.AccessURL{Url: "https://signed.example/object"}}
-	err = ResolvedToPath(WithResumableDownload(context.Background()), &remote.GitContext{Client: client}, oid, path, object, access,
+	err = ResolvedToPath(WithResumableDownload(context.Background()), &connection.Connection{Client: client}, Options{}, oid, path, object, access,
 		sydownload.DownloadOptions{MultipartThreshold: 1, Concurrency: 1, RetryStrategy: immediateDownloadRetry{}})
 	if err != nil {
 		t.Fatalf("download with live-caller request timeout: %v", err)
@@ -234,7 +234,7 @@ func TestDownloadHTTPErrorRedactsSignedURLInBody(t *testing.T) {
 		t.Fatal(err)
 	}
 	object := &drsapi.DrsObject{Id: "object", Size: int64(len(payload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: oid}}}
-	err = ResolvedToPath(context.Background(), &remote.GitContext{Client: client}, oid, filepath.Join(t.TempDir(), "object"), object,
+	err = ResolvedToPath(context.Background(), &connection.Connection{Client: client}, Options{}, oid, filepath.Join(t.TempDir(), "object"), object,
 		ResolvedAccess{AccessURL: drsapi.AccessURL{Url: signedURL}}, sydownload.DownloadOptions{})
 	if err == nil {
 		t.Fatal("expected HTTP failure")
@@ -271,7 +271,7 @@ func TestResumableDownloadRestartsPreallocatedIncompleteFile(t *testing.T) {
 	object := &drsapi.DrsObject{Id: "object", Size: int64(len(payload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: oid}}}
 	access := ResolvedAccess{AccessURL: drsapi.AccessURL{Url: "https://signed.example/object"}}
 	ctx := WithResumableDownload(context.Background())
-	if err := ResolvedToPath(ctx, &remote.GitContext{Client: client}, oid, path, object, access, sydownload.DownloadOptions{MultipartThreshold: 1}); err != nil {
+	if err := ResolvedToPath(ctx, &connection.Connection{Client: client}, Options{}, oid, path, object, access, sydownload.DownloadOptions{MultipartThreshold: 1}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(path)
@@ -308,7 +308,7 @@ func TestResumableDownloadResetsProgressWhenServerIgnoresRange(t *testing.T) {
 	})
 	object := &drsapi.DrsObject{Id: "object", Size: int64(len(payload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: oid}}}
 	access := ResolvedAccess{AccessURL: drsapi.AccessURL{Url: "https://signed.example/object"}}
-	if err := ResolvedToPath(ctx, &remote.GitContext{Client: client}, oid, path, object, access, sydownload.DownloadOptions{}); err != nil {
+	if err := ResolvedToPath(ctx, &connection.Connection{Client: client}, Options{}, oid, path, object, access, sydownload.DownloadOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(path)
@@ -348,7 +348,7 @@ func TestDownloadToCachePathDispatchesDRSOIDToURIResolver(t *testing.T) {
 				t.Fatalf("syclient.New: %v", err)
 			}
 
-			err = ToCache(context.Background(), &remote.GitContext{Client: raw}, oid, filepath.Join(t.TempDir(), "object"))
+			err = ToCache(context.Background(), &connection.Connection{Client: raw}, Options{}, oid, filepath.Join(t.TempDir(), "object"))
 			if err == nil {
 				t.Fatal("ToCache unexpectedly succeeded")
 			}
@@ -385,7 +385,7 @@ func TestBulkResolvedAccessURLsForObjects(t *testing.T) {
 	}
 	client := raw
 
-	got, err := BulkResolvedAccessURLsForObjects(context.Background(), &remote.GitContext{Client: client}, []drsapi.DrsObject{
+	got, err := BulkResolvedAccessURLsForObjects(context.Background(), &connection.Connection{Client: client}, Options{}, []drsapi.DrsObject{
 		{Id: "obj-1", AccessMethods: &methods},
 	})
 	if err != nil {
@@ -413,14 +413,14 @@ func TestVerifyGlobusDownloadRejectsWrongContent(t *testing.T) {
 		Size:      int64(len("incorrect")),
 		Checksums: []drsapi.Checksum{{Type: "sha-256", Checksum: hex.EncodeToString(want[:])}},
 	}
-	if err := verifyGlobusDownload(path, "drs://example.org/object", obj, false); err == nil {
+	if err := verifyGlobusDownload(t.Context(), path, "drs://example.org/object", obj, false); err == nil {
 		t.Fatal("expected checksum mismatch")
 	}
-	if err := verifyGlobusDownload(path, strings.Repeat("a", 64), obj, true); err == nil {
+	if err := verifyGlobusDownload(t.Context(), path, strings.Repeat("a", 64), obj, true); err == nil {
 		t.Fatal("expected placeholder download to use the published checksum")
 	}
 	malformed := &drsapi.DrsObject{Size: int64(len("incorrect")), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: "not-a-sha256"}}}
-	if err := verifyGlobusDownload(path, "drs://example.org/object", malformed, false); err == nil {
+	if err := verifyGlobusDownload(t.Context(), path, "drs://example.org/object", malformed, false); err == nil {
 		t.Fatal("expected malformed advertised sha256 to fail verification")
 	}
 }
@@ -432,7 +432,7 @@ func TestVerifyGlobusDownloadDetectsPlaceholderChecksum(t *testing.T) {
 	}
 	oid := strings.Repeat("a", 64)
 	obj := &drsapi.DrsObject{Size: int64(len("payload")), Checksums: []drsapi.Checksum{{Type: "git-drs-placeholder", Checksum: oid}}}
-	if err := verifyGlobusDownload(path, oid, obj, false); err != nil {
+	if err := verifyGlobusDownload(t.Context(), path, oid, obj, false); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -443,7 +443,7 @@ func TestDownloadGlobusResolvedPreservesExistingDestinationOnFailure(t *testing.
 		t.Fatal(err)
 	}
 
-	if err := downloadGlobusResolved(context.Background(), nil, "invalid", dstPath, "oid", &drsapi.DrsObject{}); err == nil {
+	if err := downloadGlobusResolved(context.Background(), Options{}, "invalid", dstPath, "oid", &drsapi.DrsObject{}); err == nil {
 		t.Fatal("expected transfer failure")
 	}
 	got, err := os.ReadFile(dstPath)
@@ -499,9 +499,9 @@ func TestAccessURLForHashScopeFiltersByScope(t *testing.T) {
 		t.Fatalf("syclient.New: %v", err)
 	}
 	client := raw
-	ctx := &remote.GitContext{Client: client, Organization: "org1", ProjectId: "proj1"}
+	ctx := &connection.Connection{Client: client, Organization: "org1", ProjectId: "proj1"}
 
-	accessURL, obj, err := resolveAccessByHash(context.Background(), ctx, "sha256:abc")
+	accessURL, obj, err := resolveAccessByHash(context.Background(), ctx, Options{}, "sha256:abc")
 	if err != nil {
 		t.Fatalf("AccessURLForHashScope returned error: %v", err)
 	}
@@ -541,7 +541,7 @@ func TestDownloadResolvedToPathRangeIgnoredRestartsDownload(t *testing.T) {
 		t.Fatalf("syclient.New: %v", err)
 	}
 	client := raw
-	drsCtx := &remote.GitContext{Client: client}
+	drsCtx := &connection.Connection{Client: client}
 
 	tmpDir := t.TempDir()
 	dstPath := filepath.Join(tmpDir, "cache", "object.bin")
@@ -565,7 +565,7 @@ func TestDownloadResolvedToPathRangeIgnoredRestartsDownload(t *testing.T) {
 	obj := &drsapi.DrsObject{Id: "obj-1", Size: int64(len(payload))}
 	headers := []string{"X-Provider-Token: secret"}
 	accessURL := &drsapi.AccessURL{Url: "https://signed.example/download/object.bin", Headers: &headers}
-	err = ResolvedToPath(context.Background(), drsCtx, "obj-1", dstPath, obj, ResolvedAccess{AccessURL: *accessURL}, sydownload.DownloadOptions{
+	err = ResolvedToPath(context.Background(), drsCtx, Options{}, "obj-1", dstPath, obj, ResolvedAccess{AccessURL: *accessURL}, sydownload.DownloadOptions{
 		MultipartThreshold: int64(len(payload) + 1),
 		Concurrency:        2,
 		ChunkSize:          8,
@@ -606,14 +606,14 @@ func TestDownloadResolvedToPathReturnsHTTPErrorBeforeWritingBody(t *testing.T) {
 		t.Fatalf("syclient.New: %v", err)
 	}
 	client := raw
-	drsCtx := &remote.GitContext{Client: client}
+	drsCtx := &connection.Connection{Client: client}
 
 	tmpDir := t.TempDir()
 	dstPath := filepath.Join(tmpDir, "cache", "object.bin")
 	obj := &drsapi.DrsObject{Id: "obj-1", Size: 685585}
 	accessURL := &drsapi.AccessURL{Url: "https://signed.example/download/object.bin"}
 
-	err = ResolvedToPath(context.Background(), drsCtx, "obj-1", dstPath, obj, ResolvedAccess{AccessURL: *accessURL}, sydownload.DownloadOptions{
+	err = ResolvedToPath(context.Background(), drsCtx, Options{}, "obj-1", dstPath, obj, ResolvedAccess{AccessURL: *accessURL}, sydownload.DownloadOptions{
 		MultipartThreshold: 685586,
 		Concurrency:        2,
 		ChunkSize:          8,
@@ -666,7 +666,7 @@ func TestDownloadResolvedToPathRetriesTransientHTTPError(t *testing.T) {
 	dstPath := filepath.Join(t.TempDir(), "object.bin")
 	err = ResolvedToPath(
 		context.Background(),
-		&remote.GitContext{Client: client},
+		&connection.Connection{Client: client}, Options{},
 		"obj-1",
 		dstPath,
 		&drsapi.DrsObject{Id: "obj-1", Size: int64(len(payload))},
@@ -747,7 +747,7 @@ func TestDownloadResolvedToPathRefreshesExpiredAccessURL(t *testing.T) {
 	dstPath := filepath.Join(t.TempDir(), "object.bin")
 	err = ResolvedToPath(
 		context.Background(),
-		&remote.GitContext{Client: client},
+		&connection.Connection{Client: client}, Options{},
 		"obj-1",
 		dstPath,
 		&drsapi.DrsObject{Id: "obj-1", Size: int64(len(want)), AccessMethods: &methods},
@@ -811,7 +811,7 @@ func TestDownloadResolvedToPathRefreshesSelectedAccessWithHeaders(t *testing.T) 
 	selectedAccessID := selectedID
 	err = ResolvedToPath(
 		context.Background(),
-		&remote.GitContext{Client: client},
+		&connection.Connection{Client: client}, Options{},
 		"obj-1",
 		filepath.Join(t.TempDir(), "object.bin"),
 		&drsapi.DrsObject{Id: "obj-1", Size: int64(len(payload)), AccessMethods: &selectedMethods},
@@ -846,7 +846,7 @@ func TestSyfonDRSURIUsesObjectID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	obj, err := getObjectByURI(context.Background(), &remote.GitContext{Client: client, Endpoint: "http://example.test"}, "drs://example.test/object-1")
+	obj, err := getObjectByURI(context.Background(), &connection.Connection{Client: client, Endpoint: "http://example.test"}, "drs://example.test/object-1")
 	if err != nil {
 		t.Fatal(err)
 	}

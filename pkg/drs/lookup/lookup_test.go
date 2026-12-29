@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/calypr/git-drs/pkg/remote"
+	"github.com/calypr/git-drs/pkg/drs/connection"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
 	syclient "github.com/calypr/syfon/client"
@@ -132,9 +132,9 @@ func TestObjectsByHashesForScopeUsesOneBulkRequestAndFiltersByScope(t *testing.T
 		t.Fatalf("syclient.New: %v", err)
 	}
 	client := raw
-	ctx := &remote.GitContext{Client: client, Organization: "org1", ProjectId: "proj1"}
+	ctx := &connection.Connection{Client: client, Organization: "org1", ProjectId: "proj1"}
 
-	got, err := ObjectsByHashesForScope(context.Background(), ctx, []string{"sha256:abc", "sha256:def", "abc", "temporary"})
+	got, err := ObjectsByHashesForScope(context.Background(), ctx.Client, ctx.Organization, ctx.ProjectId, []string{"sha256:abc", "sha256:def", "abc", "temporary"})
 	if err != nil {
 		t.Fatalf("ObjectsByHashesForScope returned error: %v", err)
 	}
@@ -201,7 +201,7 @@ func TestObjectsByHashFallsBackToPlaceholderChecksumQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("syclient.New: %v", err)
 	}
-	objects, err := ObjectsByHash(context.Background(), &remote.GitContext{Client: raw}, oid)
+	objects, err := ObjectsByHash(context.Background(), raw, oid)
 	if err != nil {
 		t.Fatalf("ObjectsByHash returned error: %v", err)
 	}
@@ -239,9 +239,9 @@ func TestMissingSHA256ForScopeUsesProjectScopedEndpoint(t *testing.T) {
 		t.Fatalf("syclient.New: %v", err)
 	}
 	client := raw
-	ctx := &remote.GitContext{Client: client, Organization: "org", ProjectId: "project"}
+	ctx := &connection.Connection{Client: client, Organization: "org", ProjectId: "project"}
 
-	missing, err := MissingSHA256ForScope(context.Background(), ctx, []string{"present", "missing"})
+	missing, err := MissingSHA256ForScope(context.Background(), ctx.Client, ctx.Organization, ctx.ProjectId, []string{"present", "missing"})
 	if err != nil {
 		t.Fatalf("MissingSHA256ForScope returned error: %v", err)
 	}
@@ -267,7 +267,7 @@ func TestMissingSHA256ForScopeReportsUnsupportedServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("syclient.New: %v", err)
 	}
-	_, err = MissingSHA256ForScope(context.Background(), &remote.GitContext{Client: raw, Organization: "org", ProjectId: "project"}, []string{"oid"})
+	_, err = MissingSHA256ForScope(context.Background(), raw, "org", "project", []string{"oid"})
 	if !errors.Is(err, ErrBulkMissingSHA256Unsupported) {
 		t.Fatalf("expected unsupported endpoint error, got %v", err)
 	}
@@ -297,7 +297,7 @@ func TestMissingSHA256ForScopeRejectsIncompleteOrUnrequestedResults(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = MissingSHA256ForScope(context.Background(), &remote.GitContext{Client: client, Organization: "org", ProjectId: "project"}, requested)
+			_, err = MissingSHA256ForScope(context.Background(), client, "org", "project", requested)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("MissingSHA256ForScope error = %v, want text %q", err, tc.want)
 			}

@@ -11,10 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/calypr/git-drs/pkg/drslog"
-	"github.com/calypr/git-drs/pkg/gitrepo"
-	"github.com/calypr/git-drs/pkg/remote"
-	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/pkg/drs/config"
+	"github.com/calypr/git-drs/pkg/drs/connection"
+	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/calypr/git-drs/tests/testutils"
 	syclient "github.com/calypr/syfon/client"
 )
@@ -37,7 +36,7 @@ func TestCheckScopeAccessVerifiesBucketWithoutOrganization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gc := &remote.GitContext{Client: client, ProjectId: "project", BucketName: "missing"}
+	gc := &connection.Connection{Client: client, ProjectId: "project", BucketName: "missing"}
 	if _, err := checkScopeAccess(t.Context(), gc); err == nil || !strings.Contains(err.Error(), "not visible") {
 		t.Fatalf("expected missing bucket error, got %v", err)
 	}
@@ -79,7 +78,7 @@ func TestPingHealthGen3UsesDRSServiceInfo(t *testing.T) {
 		_, _ = w.Write([]byte(`{"id":"gen3-drs"}`))
 	}))
 	t.Cleanup(server.Close)
-	gc := &remote.GitContext{RemoteType: config.Gen3ServerType, Endpoint: server.URL}
+	gc := &connection.Connection{RemoteType: config.Gen3ServerType, Endpoint: server.URL}
 	got, err := pingHealth(t.Context(), gc)
 	if err != nil {
 		t.Fatalf("Gen3 DRS service-info ping failed: %v", err)
@@ -167,11 +166,11 @@ func TestResolveStatusLocalRemote(t *testing.T) {
 			},
 		},
 	})
-	if err := gitrepo.SetBucketMapping("calypr", "end_to_end_test", "cbds", "prefix"); err != nil {
+	if err := config.SetBucketMapping("calypr", "end_to_end_test", "cbds", "prefix"); err != nil {
 		t.Fatalf("SetBucketMapping failed: %v", err)
 	}
 
-	status, _, err := resolveStatus(nil, drslog.NewNoOpLogger())
+	status, _, err := resolveStatus(nil, logger.NewNoOpLogger())
 	if err != nil {
 		t.Fatalf("resolveStatus returned error: %v", err)
 	}
@@ -207,12 +206,12 @@ func TestPingRunEPrintsStatusAndHealth(t *testing.T) {
 			},
 		},
 	})
-	if err := gitrepo.SetBucketMapping("calypr", "end_to_end_test", "cbds", "prefix"); err != nil {
+	if err := config.SetBucketMapping("calypr", "end_to_end_test", "cbds", "prefix"); err != nil {
 		t.Fatalf("SetBucketMapping failed: %v", err)
 	}
 
 	oldHealth := pingHealth
-	pingHealth = func(ctx context.Context, gc *remote.GitContext) (healthInfo, error) {
+	pingHealth = func(ctx context.Context, gc *connection.Connection) (healthInfo, error) {
 		if gc == nil || gc.ProjectId != "end_to_end_test" {
 			t.Fatalf("unexpected git context: %+v", gc)
 		}
@@ -221,7 +220,7 @@ func TestPingRunEPrintsStatusAndHealth(t *testing.T) {
 	t.Cleanup(func() { pingHealth = oldHealth })
 
 	oldScopeAccess := pingScopeAccess
-	pingScopeAccess = func(ctx context.Context, gc *remote.GitContext) (scopeAccessInfo, error) {
+	pingScopeAccess = func(ctx context.Context, gc *connection.Connection) (scopeAccessInfo, error) {
 		if gc == nil || gc.ProjectId != "end_to_end_test" {
 			t.Fatalf("unexpected git context for scope probe: %+v", gc)
 		}
@@ -285,13 +284,13 @@ func TestPingRunEPrintsServiceInfo(t *testing.T) {
 	})
 
 	oldHealth := pingHealth
-	pingHealth = func(ctx context.Context, gc *remote.GitContext) (healthInfo, error) {
+	pingHealth = func(ctx context.Context, gc *connection.Connection) (healthInfo, error) {
 		return healthInfo{ServiceInfo: `{"id":"terra-drs","name":"Terra DRS"}`}, nil
 	}
 	t.Cleanup(func() { pingHealth = oldHealth })
 
 	oldScopeAccess := pingScopeAccess
-	pingScopeAccess = func(ctx context.Context, gc *remote.GitContext) (scopeAccessInfo, error) {
+	pingScopeAccess = func(ctx context.Context, gc *connection.Connection) (scopeAccessInfo, error) {
 		return scopeAccessInfo{}, nil
 	}
 	t.Cleanup(func() { pingScopeAccess = oldScopeAccess })
@@ -334,16 +333,16 @@ func TestPingRunEReturnsReadableScopeError(t *testing.T) {
 			},
 		},
 	})
-	if err := gitrepo.SetBucketMapping("calypr", "end_to_end_test", "cbds", "prefix"); err != nil {
+	if err := config.SetBucketMapping("calypr", "end_to_end_test", "cbds", "prefix"); err != nil {
 		t.Fatalf("SetBucketMapping failed: %v", err)
 	}
 
 	oldHealth := pingHealth
-	pingHealth = func(ctx context.Context, gc *remote.GitContext) (healthInfo, error) { return healthInfo{}, nil }
+	pingHealth = func(ctx context.Context, gc *connection.Connection) (healthInfo, error) { return healthInfo{}, nil }
 	t.Cleanup(func() { pingHealth = oldHealth })
 
 	oldScopeAccess := pingScopeAccess
-	pingScopeAccess = func(ctx context.Context, gc *remote.GitContext) (scopeAccessInfo, error) {
+	pingScopeAccess = func(ctx context.Context, gc *connection.Connection) (scopeAccessInfo, error) {
 		return scopeAccessInfo{}, errors.New("bucket visibility lookup failed: unexpected response: 403: denied")
 	}
 	t.Cleanup(func() { pingScopeAccess = oldScopeAccess })

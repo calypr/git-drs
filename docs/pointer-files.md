@@ -64,28 +64,12 @@ oid drs://example.org/object-1
 size 123456
 ```
 
-### `git drs add-url <object-url-or-key> [path]`
+### `git drs add-url <manifest.tsv>`
 
-`add-url` creates a reference to an object that already exists in provider storage.
-
-1. The command inspects the provider object through the configured remote.
-2. The input provider URL or resolved provider URL is preserved as source access metadata.
-3. If `--sha256 <hex>` is supplied or a trusted SHA256 is discovered, that value is stored as content metadata and used as the pointer/cache OID.
-4. If SHA256 is unknown, `git-drs` derives a placeholder/local OID from source metadata and writes a pointer with that SHA256-shaped local OID; it does **not** record the placeholder as a content checksum.
-5. The worktree path is in the **pointer only** state until content is hydrated.
-
-Example pointer when SHA256 is unknown:
-
-```text
-version https://git-lfs.github.com/spec/v1
-ext-0-gitdrsplaceholder sha256:<derived-local-oid>
-oid sha256:<derived-local-oid>
-size 123456
-```
-
-In that case, `<derived-local-oid>` is a local/cache identifier, not a payload
-checksum. The extension marker prevents pull and clean-filter validation from
-treating it as one.
+The importer checks existing S3 objects against the expected sizes in the
+[manifest](commands.md#git-drs-add-url-manifesttsv) and registers them with the
+supplied SHA-256 checksums. With `--commit`, it writes and commits standard
+Git LFS pointers whose OIDs are those checksums.
 
 ### `git drs pull`
 
@@ -146,20 +130,12 @@ sequenceDiagram
     end
 
     rect rgb(248, 255, 238)
-        note over User,Provider: add-url: reference an existing provider object
-        User->>Remote: git drs add-url s3://bucket/key data/file [--sha256]
-        Remote->>Provider: Inspect provider object using remote bucket credentials/scope
-        Provider-->>Remote: Provider URL, size, ETag/metadata, optional trusted sha256
-        Remote-->>User: Inspected object metadata
-        alt Real sha256 supplied or trusted
-            User->>Git: Write pointer oid sha256:<real-content-sha256>
-            User->>Local: Store local DRS metadata with checksum sha256=<real-content-sha256>
-        else Real sha256 unknown
-            User->>Local: Calculate placeholder/local OID from provider metadata
-            User->>Git: Write pointer oid sha256:<placeholder-local-oid>
-            User->>Local: Store provider access URL and size without checksum=<placeholder-local-oid>
-        end
-        note over Remote: Inspection does not itself create the durable DRS record for this repo scope.
+        note over User,Provider: add-url imports existing S3 objects
+        User->>Remote: git drs add-url files.tsv --commit --branch main
+        Remote->>Provider: Verify each object and its size
+        Remote->>Remote: Register S3 URL, size, and manifest checksum
+        User->>Git: Commit Git LFS pointers
+        User->>Local: Store local DRS metadata
     end
 
     rect rgb(255, 248, 238)
@@ -202,18 +178,12 @@ Expected state immediately after `add-ref` succeeds:
 
 If the input DRS URI points at another DRS authority or resolver, the primary remote's durable state after `add-ref` is still unchanged. The committed reference remains valid because the pointer/local metadata preserve the source DRS URI and hydration uses that source identity directly.
 
-### After `git drs add-url <object-url-or-key> [path]`
+### After `git drs add-url <manifest.tsv>`
 
-Expected state immediately after `add-url` succeeds:
-
-| Location | Expected state |
-|---|---|
-| Git/worktree | A Git LFS-shaped pointer file exists at `[path]`. With `--sha256`, its OID is the real content SHA256. Without `--sha256`, its OID is a deterministic SHA256-shaped placeholder/local OID derived from inspected provider metadata. |
-| Local git-drs metadata | A local DRS object is written with the resolved provider URL as an access method. When `--sha256` is provided, the local DRS object includes a `sha256` checksum. When SHA256 is unknown, the placeholder/local OID is **not** written as a checksum. |
-| Local payload cache | No payload upload or download is required. The object bytes are expected to already exist at the provider URL inspected by the remote. |
-| Primary remote DRS server | No DRS record is required immediately. On a later `git drs push`, git-drs can bulk-register metadata for the pointer into the primary remote scope. For known-SHA objects, the remote record should include the real SHA256 and size. For unknown-SHA objects, the remote record must preserve the provider access URL and size, and must not claim that the placeholder/local OID is a real content checksum. |
-
-A primary remote may already know about the provider object because of its bucket credential/scope configuration. That inspection ability is not the same thing as a durable DRS record for the repository object; durable registration is a push-time concern.
+Syfon records carry the S3 URLs, sizes, and SHA-256 values from the import.
+With `--commit`, the repository also has local DRS metadata and a commit
+containing the corresponding Git LFS pointers. The existing objects supply the
+payloads when a checkout is hydrated.
 
 ### After a DRS URI is downloaded and a real SHA256 is calculated
 
@@ -237,7 +207,7 @@ When a placeholder or DRS-derived local OID is replaced in metadata by a real SH
 
 When reviewing pointer changes:
 
-- `oid sha256:<64-hex>` means either a real content SHA256 or a SHA256-shaped local OID; check source metadata when the object came from `add-url` without `--sha256`.
+- `oid sha256:<64-hex>` means either a real content SHA256 or a SHA256-shaped local OID; check for the placeholder extension on pointers generated by older releases.
 - `oid drs://...` means the pointer itself preserves the source DRS URI and hydration should resolve by DRS URI, not by checksum lookup.
 - A hash derived from a DRS URI or provider URL must not be used as a content checksum.
 - Temporary access URLs may be created during hydration, but they should not replace the durable source identity in committed pointer state.

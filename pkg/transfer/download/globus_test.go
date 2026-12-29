@@ -3,6 +3,7 @@ package download
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,13 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/calypr/git-drs/pkg/remote"
-	"github.com/calypr/git-drs/pkg/remote/globusauth"
+	"github.com/calypr/git-drs/pkg/transfer/globus"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
 
 type fakeGlobusClient struct {
-	batches [][]globusauth.TransferItem
+	batches [][]globus.TransferItem
 	waitErr error
 	onWait  func(string) error
 }
@@ -27,7 +27,7 @@ func newGlobusTestRoots(t *testing.T) (string, string) {
 	return repo, filepath.Join(repo, ".git", "lfs", "objects")
 }
 
-func (f *fakeGlobusClient) SubmitTransferItems(_ context.Context, _, _ string, items []globusauth.TransferItem, _ string) (string, error) {
+func (f *fakeGlobusClient) SubmitTransferItems(_ context.Context, _, _ string, items []globus.TransferItem, _ string) (string, error) {
 	f.batches = append(f.batches, items)
 	return fmt.Sprintf("task-%d", len(f.batches)), nil
 }
@@ -76,7 +76,7 @@ func TestParseGlobusURLRejectsDecodedTraversalAndUserinfo(t *testing.T) {
 
 func TestGlobusDestinationForCachePathRequiresCollection(t *testing.T) {
 	t.Setenv(globusDestCollectionEnv, "")
-	if _, err := globusDestinationForCachePath(context.Background(), nil, "source", filepath.Join(".git", "drs", "objects", "aa")); err == nil {
+	if _, err := globusDestinationForCachePath(context.Background(), Options{}, "source", filepath.Join(".git", "drs", "objects", "aa")); err == nil {
 		t.Fatal("expected missing destination collection to fail")
 	}
 }
@@ -89,7 +89,7 @@ func TestGlobusDestinationForCachePathUsesLFSCachePath(t *testing.T) {
 	}
 	objectsRoot := filepath.Join(repo, ".git", "lfs", "objects")
 	cachePath := filepath.Join(objectsRoot, "aa", "bb")
-	loc, err := globusDestinationForCachePath(context.Background(), nil, "source", cachePath, objectsRoot, repo)
+	loc, err := globusDestinationForCachePath(context.Background(), Options{LFSObjectsRoot: objectsRoot, RepositoryRoot: repo}, "source", cachePath)
 	if err != nil {
 		t.Fatalf("globusDestinationForCachePath returned error: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestGlobusDestinationForCachePathRejectsNonCachePath(t *testing.T) {
 	}
 	objectsRoot := filepath.Join(repo, ".git", "lfs", "objects")
 	for _, destination := range []string{"file.bin", filepath.Join(t.TempDir(), ".git", "lfs", "objects", "aa")} {
-		if _, err := globusDestinationForCachePath(context.Background(), nil, "source", destination, objectsRoot, repo); err == nil {
+		if _, err := globusDestinationForCachePath(context.Background(), Options{LFSObjectsRoot: objectsRoot, RepositoryRoot: repo}, "source", destination); err == nil {
 			t.Fatalf("expected destination %q to be rejected", destination)
 		}
 	}
@@ -121,14 +121,14 @@ func TestGlobusDestinationForCachePathRejectsExternalCanonicalStorage(t *testing
 	repo := t.TempDir()
 	externalObjects := filepath.Join(t.TempDir(), "lfs", "objects")
 	cachePath := filepath.Join(externalObjects, "aa", "bb", strings.Repeat("a", 64))
-	if _, err := globusDestinationForCachePath(context.Background(), nil, "source", cachePath, externalObjects, repo); err == nil {
+	if _, err := globusDestinationForCachePath(context.Background(), Options{LFSObjectsRoot: externalObjects, RepositoryRoot: repo}, "source", cachePath); err == nil {
 		t.Fatal("expected Globus mapping to reject storage outside repository anchor")
 	}
 }
 
 func TestGlobusDestinationUsesSourceRouteAndRepositoryPath(t *testing.T) {
 	t.Setenv(globusDestCollectionEnv, "")
-	ctx := &remote.GitContext{
+	ctx := Options{
 		GlobusCollections:      map[string]string{"source-a": "destination-west"},
 		GlobusDestinationPaths: map[string]string{"destination-west": "/projects/research/repository"},
 	}
@@ -137,7 +137,8 @@ func TestGlobusDestinationUsesSourceRouteAndRepositoryPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	objectsRoot := filepath.Join(repo, ".git", "lfs", "objects")
-	loc, err := globusDestinationForCachePath(context.Background(), ctx, "SOURCE-A", filepath.Join(objectsRoot, "aa", "bb"), objectsRoot, repo)
+	ctx.LFSObjectsRoot, ctx.RepositoryRoot = objectsRoot, repo
+	loc, err := globusDestinationForCachePath(context.Background(), ctx, "SOURCE-A", filepath.Join(objectsRoot, "aa", "bb"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +149,7 @@ func TestGlobusDestinationUsesSourceRouteAndRepositoryPath(t *testing.T) {
 
 func TestGlobusDestinationEnforcesSharedSourceConstraint(t *testing.T) {
 	t.Setenv(globusDestCollectionEnv, "")
-	ctx := &remote.GitContext{
+	ctx := Options{
 		AllowedGlobusSources:     []string{"source-a"},
 		GlobusDefaultDestination: "destination",
 	}
@@ -193,7 +194,7 @@ func TestDownloadGlobusBatchGroupsCompatibleFiles(t *testing.T) {
 		sourcePath := fmt.Sprintf("/file-%d", i)
 		payloads[sourcePath] = payload
 		obj := &drsapi.DrsObject{Size: int64(len(payload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: sum}}}
-		downloads = append(downloads, GlobusDownload{OID: sum, CachePath: cachePath, Object: obj, AccessURL: "globus://" + source + sourcePath, ObjectsRoot: objectsRoot, RepositoryRoot: repo})
+		downloads = append(downloads, GlobusDownload{OID: sum, CachePath: cachePath, Object: obj, AccessURL: "globus://" + source + sourcePath})
 	}
 	fake.onWait = func(string) error {
 		for _, item := range fake.batches[len(fake.batches)-1] {
@@ -204,7 +205,7 @@ func TestDownloadGlobusBatchGroupsCompatibleFiles(t *testing.T) {
 		return nil
 	}
 	downloads = append(downloads, downloads[0])
-	if err := DownloadGlobusBatch(t.Context(), nil, downloads); err != nil {
+	if err := DownloadGlobusBatch(t.Context(), Options{LFSObjectsRoot: objectsRoot, RepositoryRoot: repo}, downloads); err != nil {
 		t.Fatal(err)
 	}
 	if len(fake.batches) != 2 {
@@ -256,7 +257,7 @@ func TestDownloadGlobusBatchMockTransferE2E(t *testing.T) {
 	newGlobusClient = func(context.Context) (globusClient, error) { return fake, nil }
 	t.Cleanup(func() { newGlobusClient = oldClientFactory })
 
-	drsCtx := &remote.GitContext{
+	drsCtx := Options{
 		GlobusDestinationPaths:   map[string]string{destinationCollection: collectionRoot},
 		GlobusDefaultDestination: destinationCollection,
 	}
@@ -268,12 +269,11 @@ func TestDownloadGlobusBatchMockTransferE2E(t *testing.T) {
 				Size:      int64(len(payload)),
 				Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: oid}},
 			},
-			AccessURL:      "globus://" + sourceCollection + sourcePath,
-			ObjectsRoot:    objectsRoot,
-			RepositoryRoot: repo,
+			AccessURL: "globus://" + sourceCollection + sourcePath,
 		},
 	}
 
+	drsCtx.LFSObjectsRoot, drsCtx.RepositoryRoot = objectsRoot, repo
 	if err := DownloadGlobusBatch(t.Context(), drsCtx, downloads); err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,7 @@ func TestDownloadGlobusBatchPreservesExistingFilesOnFailure(t *testing.T) {
 					t.Fatal(err)
 				}
 				obj := &drsapi.DrsObject{Size: int64(len(payload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: sum}}}
-				downloads = append(downloads, GlobusDownload{OID: sum, CachePath: cachePath, Object: obj, AccessURL: "globus://source/file", ObjectsRoot: objectsRoot, RepositoryRoot: repo})
+				downloads = append(downloads, GlobusDownload{OID: sum, CachePath: cachePath, Object: obj, AccessURL: "globus://source/file"})
 			}
 
 			if tc.corrupt {
@@ -333,7 +333,7 @@ func TestDownloadGlobusBatchPreservesExistingFilesOnFailure(t *testing.T) {
 				}
 			}
 
-			if err := DownloadGlobusBatch(t.Context(), nil, downloads); err == nil {
+			if err := DownloadGlobusBatch(t.Context(), Options{LFSObjectsRoot: objectsRoot, RepositoryRoot: repo}, downloads); err == nil {
 				t.Fatal("expected batch failure")
 			}
 			for _, download := range downloads {
@@ -368,17 +368,13 @@ func TestDownloadGlobusBatchRecoversVerifiedPeersAfterWaitFailure(t *testing.T) 
 	}
 	first := GlobusDownload{
 		OID: firstOID, CachePath: firstPath,
-		Object:         &drsapi.DrsObject{Size: int64(len(firstPayload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: firstOID}}},
-		AccessURL:      "globus://source/file-0",
-		ObjectsRoot:    objectsRoot,
-		RepositoryRoot: repo,
+		Object:    &drsapi.DrsObject{Size: int64(len(firstPayload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: firstOID}}},
+		AccessURL: "globus://source/file-0",
 	}
 	second := GlobusDownload{
 		OID: secondOID, CachePath: secondPath,
-		Object:         &drsapi.DrsObject{Size: int64(len(secondPayload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: secondOID}}},
-		AccessURL:      "globus://source/file-1",
-		ObjectsRoot:    objectsRoot,
-		RepositoryRoot: repo,
+		Object:    &drsapi.DrsObject{Size: int64(len(secondPayload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: secondOID}}},
+		AccessURL: "globus://source/file-1",
 	}
 	fake := &fakeGlobusClient{waitErr: context.Canceled}
 	fake.onWait = func(string) error {
@@ -400,7 +396,7 @@ func TestDownloadGlobusBatchRecoversVerifiedPeersAfterWaitFailure(t *testing.T) 
 	newGlobusClient = func(context.Context) (globusClient, error) { return fake, nil }
 	t.Cleanup(func() { newGlobusClient = old })
 
-	if err := DownloadGlobusBatch(t.Context(), nil, []GlobusDownload{first, second}); err == nil {
+	if err := DownloadGlobusBatch(t.Context(), Options{LFSObjectsRoot: objectsRoot, RepositoryRoot: repo}, []GlobusDownload{first, second}); err == nil {
 		t.Fatal("expected task wait failure")
 	}
 	gotFirst, err := os.ReadFile(firstPath)
@@ -421,7 +417,7 @@ func TestDownloadGlobusBatchRecoversVerifiedPeersAfterWaitFailure(t *testing.T) 
 		}
 		return nil
 	}
-	if err := DownloadGlobusBatch(t.Context(), nil, []GlobusDownload{first, second}); err != nil {
+	if err := DownloadGlobusBatch(t.Context(), Options{LFSObjectsRoot: objectsRoot, RepositoryRoot: repo}, []GlobusDownload{first, second}); err != nil {
 		t.Fatalf("retry after recovering completed peer: %v", err)
 	}
 	if len(fake.batches) != 2 || len(fake.batches[0]) != 2 || len(fake.batches[1]) != 1 || fake.batches[1][0].SourcePath != "/file-1" {
@@ -430,6 +426,44 @@ func TestDownloadGlobusBatchRecoversVerifiedPeersAfterWaitFailure(t *testing.T) 
 	gotSecond, err = os.ReadFile(secondPath)
 	if err != nil || string(gotSecond) != string(secondPayload) {
 		t.Fatalf("retry did not finish second peer: %q, %v", gotSecond, err)
+	}
+}
+
+func TestDownloadGlobusBatchSkipsRecoveryAfterCallerCancels(t *testing.T) {
+	repo, objectsRoot := newGlobusTestRoots(t)
+	t.Setenv(globusDestCollectionEnv, "destination")
+	payload := []byte("complete payload")
+	oid := fmt.Sprintf("%x", sha256.Sum256(payload))
+	cachePath := filepath.Join(objectsRoot, oid[:2], oid[2:4], oid)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	fake := &fakeGlobusClient{waitErr: context.Canceled}
+	var stagePath string
+	fake.onWait = func(string) error {
+		stagePath = filepath.Join(repo, fake.batches[0][0].DestinationPath)
+		if err := os.WriteFile(stagePath, payload, 0o644); err != nil {
+			return err
+		}
+		cancel()
+		return nil
+	}
+	old := newGlobusClient
+	newGlobusClient = func(context.Context) (globusClient, error) { return fake, nil }
+	t.Cleanup(func() { newGlobusClient = old })
+
+	err := DownloadGlobusBatch(ctx, Options{LFSObjectsRoot: objectsRoot, RepositoryRoot: repo}, []GlobusDownload{{
+		OID: oid, CachePath: cachePath, AccessURL: "globus://source/file",
+		Object: &drsapi.DrsObject{Size: int64(len(payload))},
+	}})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("download error = %v, want cancellation", err)
+	}
+	if _, err := os.Stat(cachePath); !os.IsNotExist(err) {
+		t.Fatalf("canceled download changed the cache: %v", err)
+	}
+	if data, err := os.ReadFile(stagePath); err != nil || string(data) != string(payload) {
+		t.Fatalf("stage no longer available to remote task: %q, %v", data, err)
 	}
 }
 
@@ -457,14 +491,12 @@ func TestDownloadGlobusBatchDoesNotRecoverUnknownChecksumOnWaitFailure(t *testin
 	t.Cleanup(func() { newGlobusClient = old })
 
 	download := GlobusDownload{
-		OID:            "unknown",
-		CachePath:      cachePath,
-		Object:         &drsapi.DrsObject{Size: int64(len("complete"))},
-		AccessURL:      "globus://source/file",
-		ObjectsRoot:    objectsRoot,
-		RepositoryRoot: repo,
+		OID:       "unknown",
+		CachePath: cachePath,
+		Object:    &drsapi.DrsObject{Size: int64(len("complete"))},
+		AccessURL: "globus://source/file",
 	}
-	if err := DownloadGlobusBatch(t.Context(), nil, []GlobusDownload{download}); err == nil {
+	if err := DownloadGlobusBatch(t.Context(), Options{LFSObjectsRoot: objectsRoot, RepositoryRoot: repo}, []GlobusDownload{download}); err == nil {
 		t.Fatal("expected task wait failure")
 	}
 	got, err := os.ReadFile(cachePath)

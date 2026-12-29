@@ -5,6 +5,7 @@
 SHELL := /bin/bash
 
 TESTS=$(shell go list ./... | grep -v /vendor/)
+FORMAT_PATHS := cmd/ pkg/ tests/ git-drs.go
 
 git_commit := $(shell git rev-parse --short HEAD)
 git_branch := $(shell git symbolic-ref -q --short HEAD)
@@ -47,29 +48,29 @@ lint:
 	@echo "Running go vet..."
 	@go vet ./...
 	@echo "Running gofmt..."
-	@files="$$(gofmt -s -l cmd/ internal/ tests/ git-drs.go)"; \
+	@files="$$(gofmt -s -l $(FORMAT_PATHS))" || exit $$?; \
 	if [ -n "$$files" ]; then \
 		printf "%s\n" "$$files"; \
-		echo "Please run: gofmt -s -w cmd/ internal/ tests/ git-drs.go"; \
+		echo "Please run: gofmt -s -w $(FORMAT_PATHS)"; \
 		exit 1; \
 	fi
 	@echo "Running goimports..."
-	@files="$$(goimports -l cmd/ internal/ tests/ git-drs.go)"; \
+	@files="$$(goimports -l $(FORMAT_PATHS))" || exit $$?; \
 	if [ -n "$$files" ]; then \
 		printf "%s\n" "$$files"; \
-		echo "Please run: goimports -w cmd/ internal/ tests/ git-drs.go"; \
+		echo "Please run: goimports -w $(FORMAT_PATHS)"; \
 		exit 1; \
 	fi
 	@echo "Running misspell..."
-	@misspell -error cmd/ internal/ tests/ docs/ *.go *.md Makefile
+	@misspell -error cmd/ pkg/ tests/ docs/ *.go *.md Makefile
 	@echo "✅ All lint checks passed!"
 
 # Auto-fix formatting issues
 fmt:
 	@echo "Formatting with gofmt..."
-	@gofmt -s -w cmd/ internal/ tests/ git-drs.go
+	@gofmt -s -w $(FORMAT_PATHS)
 	@echo "Formatting with goimports..."
-	@goimports -w cmd/ internal/ tests/ git-drs.go
+	@goimports -w $(FORMAT_PATHS)
 	@echo "✅ Formatting complete!"
 
 # Run all tests
@@ -124,6 +125,6 @@ full: proto install tidy lint test website webdash
 
 # Remove build/development files.
 clean:
-	@rm -rf ./bin ./pkg ./test_tmp ./build ./buildtools
+	@rm -rf ./bin ./test_tmp ./build ./buildtools
 
-.PHONY: proto proto-lint website docker webdash build debug coverage coverage-transfers coverage-html-full test install
+.PHONY: proto proto-lint website docker webdash build debug clean fmt lint coverage coverage-transfers coverage-html-full test install

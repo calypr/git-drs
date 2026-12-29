@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/calypr/git-drs/pkg/gitrepo/pointer"
+
 	"github.com/calypr/git-drs/pkg/gitrepo"
 	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
 	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
@@ -346,7 +348,7 @@ func checkoutFileMatchesPointer(path string, file pointerFile) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > lfs.MaxPointerFileBytes {
+	if !info.Mode().IsRegular() || info.Size() > pointer.MaxFileBytes {
 		return false, nil
 	}
 	content, err := os.ReadFile(path)
@@ -357,8 +359,8 @@ func checkoutFileMatchesPointer(path string, file pointerFile) (bool, error) {
 }
 
 func checkoutPointerBytesMatch(content []byte, file pointerFile) bool {
-	oid, size, ok := lfs.ParseLFSPointer(content)
-	if !ok || size != file.Size || lfs.IsPlaceholderPointer(content) != file.Placeholder {
+	oid, size, ok := pointer.Identity(content)
+	if !ok || size != file.Size || pointer.IsPlaceholder(content) != file.Placeholder {
 		return false
 	}
 	wantOID := strings.TrimSpace(file.Oid)
@@ -444,7 +446,7 @@ func alreadyHydratedInGit(ctx context.Context, files []pointerFile, worktreeRoot
 			if err != nil {
 				return false
 			}
-			if _, _, pointer := lfs.ParseLFSPointer(content); pointer {
+			if _, _, pointer := pointer.Identity(content); pointer {
 				return false
 			}
 		}

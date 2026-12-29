@@ -18,16 +18,16 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/calypr/git-drs/pkg/drs/config"
 	"github.com/calypr/git-drs/pkg/drs/lookup"
 	localdrsobject "github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/drslog"
 	"github.com/calypr/git-drs/pkg/gitrepo"
 	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
 	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
-	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/pkg/logger"
 
-	"github.com/calypr/git-drs/pkg/drs/resolver"
-	remoteruntime "github.com/calypr/git-drs/pkg/remote"
+	"github.com/calypr/git-drs/pkg/drs/connection"
+	"github.com/calypr/git-drs/pkg/drs/terra"
 	"github.com/calypr/git-drs/pkg/transfer/download"
 	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
 	drsapi "github.com/calypr/syfon/apigen/drs"
@@ -49,15 +49,10 @@ const (
 var (
 	loadCfg         = config.LoadConfig
 	resolveRemote   = func(cfg *config.Config, name string) (config.Remote, error) { return cfg.GetRemoteOrDefault(name) }
-	newRemoteClient = func(cfg *config.Config, remote config.Remote, logger *slog.Logger) (*remoteruntime.GitContext, error) {
-		return remoteruntime.New(cfg, remote, logger)
+	newRemoteClient = func(cfg *config.Config, remote config.Remote, logger *slog.Logger) (*connection.Connection, error) {
+		return connection.New(cfg, remote, logger)
 	}
-	newAnVILResolver = func(ctx context.Context, endpoint string) (resolver.Resolver, error) {
-		return resolver.NewAnVIL(ctx, endpoint)
-	}
-	newHubResolver = func(ctx context.Context, endpoint, drsEndpoint string) (resolver.Resolver, error) {
-		return resolver.NewTerraHub(ctx, endpoint, drsEndpoint)
-	}
+	newTerraResolver     = terra.New
 	runPullDownloadBatch = func(ctx context.Context, session *pullDownloadSession, batch []pendingPullDownload, single bool) error {
 		return session.downloadBatch(ctx, batch, single)
 	}
@@ -77,7 +72,7 @@ var Cmd = &cobra.Command{
 		return nil
 	},
 	RunE: func(cmd *cobra.Command, args []string) (retErr error) {
-		logg := drslog.GetLogger()
+		logg := logger.GetLogger()
 		ctx := cmd.Context()
 		if ctx == nil {
 			ctx = context.Background()
@@ -202,8 +197,9 @@ var Cmd = &cobra.Command{
 			}
 		}()
 
-		var drsCtx *remoteruntime.GitContext
-		var anvil resolver.Resolver
+		var drsCtx *connection.Connection
+		var anvil terra.Resolver
+		var downloadOptions download.Options
 		// Cached payloads still need the remote's checkout mode (for example,
 		// AnVIL files must remain read-only). Only an all-worktree reuse can
 		// safely finish without constructing the configured remote.
@@ -228,29 +224,24 @@ var Cmd = &cobra.Command{
 				logg.Error(fmt.Sprintf("error creating DRS client: %s", err))
 				return err
 			}
-			drsCtx.CommandAccessMethod = accessMethod
+			downloadOptions = download.NewOptions(cfg.Remotes[remote], objectsRoot, worktreeRoot)
+			downloadOptions.CommandAccessMethod = accessMethod
 			if !drsCtx.CanDownload() || !drsCtx.CanResolve() {
 				return fmt.Errorf("remote %q does not support resolving and downloading DRS objects", remote)
 			}
 			if drsCtx.IsReadOnly() {
-				if drsCtx.HubEndpoint != "" {
-					anvil, err = newHubResolver(ctx, drsCtx.HubEndpoint, drsCtx.Endpoint)
-				} else {
-					anvil, err = newAnVILResolver(ctx, drsCtx.Endpoint)
-				}
+				anvil, err = newTerraResolver(ctx, drsCtx.Endpoint, drsCtx.HubEndpoint)
 				if err != nil {
 					return err
 				}
-				if method, ok := strictAccessMethod(accessMethod, drsCtx.AccessMethodPolicy); ok {
+				if method, ok := strictAccessMethod(accessMethod, downloadOptions.AccessMethodPolicy); ok {
 					return fmt.Errorf("access-method requirement %q cannot be enforced for read-only AnVIL remotes", method)
 				}
 			}
-			drsCtx.LFSObjectsRoot = objectsRoot
-			drsCtx.RepositoryRoot = worktreeRoot
 		}
 
 		session := pullDownloadSession{
-			drs: drsCtx, anvil: anvil, progress: progress,
+			drs: drsCtx, options: downloadOptions, anvil: anvil, progress: progress,
 			results: make(map[string]pullDownloadResult),
 		}
 		readOnly := drsCtx != nil && drsCtx.IsReadOnly()
@@ -419,14 +410,14 @@ func filesForPendingPulls(byOID map[string][]pointerFile, pending []pendingPullD
 	return selected
 }
 
-func hydrateCachedPullFiles(ctx context.Context, drsCtx *remoteruntime.GitContext, files []pointerFile, session *pullDownloadSession, objectsRoot, drsObjectsRoot string, readOnly bool) ([]internalfilter.IndexRefreshReceipt, error) {
+func hydrateCachedPullFiles(ctx context.Context, drsCtx *connection.Connection, files []pointerFile, session *pullDownloadSession, objectsRoot, drsObjectsRoot string, readOnly bool) ([]internalfilter.IndexRefreshReceipt, error) {
 	if err := savePlaceholderChecksums(ctx, drsCtx, files, session.results, objectsRoot, drsObjectsRoot); err != nil {
 		return nil, err
 	}
 	return checkoutDownloadedFiles(ctx, files, session.progress, readOnly, objectsRoot, session.results)
 }
 
-func finishCachedPullFiles(ctx context.Context, drsCtx *remoteruntime.GitContext, files []pointerFile, session *pullDownloadSession, objectsRoot, drsObjectsRoot, worktreeRoot string, readOnly bool) error {
+func finishCachedPullFiles(ctx context.Context, drsCtx *connection.Connection, files []pointerFile, session *pullDownloadSession, objectsRoot, drsObjectsRoot, worktreeRoot string, readOnly bool) error {
 	receipts, err := hydrateCachedPullFiles(ctx, drsCtx, files, session, objectsRoot, drsObjectsRoot, readOnly)
 	if err != nil {
 		return err
@@ -587,10 +578,6 @@ func inspectCachedPointer(path string, file pointerFile) (cachedObjectState, err
 	return state, nil
 }
 
-func verifyPointerAtPath(path string, file pointerFile) error {
-	return verifyPointerAtPathWithProgress(path, file, nil)
-}
-
 func verifyPointerAtPathWithProgress(path string, file pointerFile, onProgress func(int64)) error {
 	expectedOID := file.Oid
 	if file.Placeholder {
@@ -705,20 +692,6 @@ func inspectCachedObject(path, expectedOID string, expectedSize int64) (cachedOb
 	return state, nil
 }
 
-func verifyObjectAtPath(path, expectedOID string, expectedSize int64) error {
-	state, err := inspectCachedObject(path, expectedOID, expectedSize)
-	if err != nil {
-		return err
-	}
-	if !state.exists {
-		return fmt.Errorf("object missing at %s", path)
-	}
-	if !state.complete {
-		return fmt.Errorf("object at %s does not match expected oid/size", path)
-	}
-	return nil
-}
-
 func calculateFileSHA256(path string) (string, error) {
 	return calculateFileSHA256WithProgress(path, nil)
 }
@@ -779,7 +752,7 @@ func objectSHA256(obj *drsapi.DrsObject) string {
 	return ""
 }
 
-func savePlaceholderChecksums(ctx context.Context, drsCtx *remoteruntime.GitContext, files []pointerFile, downloads map[string]pullDownloadResult, objectsRoot, drsObjectsRoot string) error {
+func savePlaceholderChecksums(ctx context.Context, drsCtx *connection.Connection, files []pointerFile, downloads map[string]pullDownloadResult, objectsRoot, drsObjectsRoot string) error {
 	saved := make(map[string]string)
 	for i := range files {
 		file := &files[i]
@@ -816,7 +789,7 @@ func savePlaceholderChecksums(ctx context.Context, drsCtx *remoteruntime.GitCont
 			prefetched = *record
 		}
 		if !remoteFound && objectSHA256(&obj) == "" && drsCtx != nil && drsCtx.Client != nil {
-			records, err := lookup.ObjectsByHashForScope(ctx, drsCtx, file.Oid)
+			records, err := lookup.ObjectsByHashForScope(ctx, drsCtx.Client, drsCtx.Organization, drsCtx.ProjectId, file.Oid)
 			if err != nil {
 				return fmt.Errorf("resolve placeholder oid %s before saving sha256: %w", file.Oid, err)
 			}

@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/calypr/git-drs/pkg/drslog"
-	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/pkg/drs/config"
+	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
 )
 
@@ -23,7 +23,7 @@ var RemoveCmd = &cobra.Command{
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
 		remoteName := config.Remote(args[0])
-		logger := drslog.GetLogger()
+		logger := logger.GetLogger()
 
 		cfg, err := config.LoadConfig()
 		if err != nil {

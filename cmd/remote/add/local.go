@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/drslog"
+	"github.com/calypr/git-drs/pkg/drs/config"
 	"github.com/calypr/git-drs/pkg/gitrepo"
 	"github.com/calypr/git-drs/pkg/gitrepo/setup"
-	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
 )
 
@@ -22,7 +22,7 @@ var LocalCmd = &cobra.Command{
 		url := args[1]
 		scopeArg := args[2]
 
-		if err := setup.EnsureInitialized(drslog.GetLogger()); err != nil {
+		if err := setup.EnsureInitialized(logger.GetLogger()); err != nil {
 			return fmt.Errorf("failed to initialize repository: %w", err)
 		}
 		if url == "" {
@@ -32,7 +32,7 @@ var LocalCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		scope, err := gitrepo.ResolveBucketScope(organization, project, "", "")
+		scope, err := config.ResolveBucketScope(organization, project, "", "")
 		if err != nil {
 			scope, err = resolveBucketScopeFromLocalServer(context.Background(), url, strings.TrimSpace(localUsername), strings.TrimSpace(localPassword), organization, project, selectedBucket)
 			if err != nil {

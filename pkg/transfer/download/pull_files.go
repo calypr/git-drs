@@ -11,9 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/calypr/git-drs/pkg/drs/connection"
 	"github.com/calypr/git-drs/pkg/drs/lookup"
-	"github.com/calypr/git-drs/pkg/drslog"
-	"github.com/calypr/git-drs/pkg/remote"
+	applog "github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	syclient "github.com/calypr/syfon/client"
 	sydownload "github.com/calypr/syfon/client/transfer/download"
@@ -56,9 +56,9 @@ func PullFiles(ctx context.Context, client *syclient.Client, opts PullOptions) e
 
 	logger := opts.Logger
 	if logger == nil {
-		logger = drslog.NewNoOpLogger()
+		logger = applog.NewNoOpLogger()
 	}
-	scope := &remote.GitContext{
+	scope := &connection.Connection{
 		Client:       client,
 		Organization: opts.Organization,
 		ProjectId:    opts.Project,
@@ -148,14 +148,14 @@ func PullFiles(ctx context.Context, client *syclient.Client, opts PullOptions) e
 	return nil
 }
 
-func downloadPullFile(ctx context.Context, scope *remote.GitContext, oid, dst string) error {
-	objects, err := lookup.ObjectsByHashForScope(ctx, scope, oid)
+func downloadPullFile(ctx context.Context, scope *connection.Connection, oid, dst string) error {
+	objects, err := lookup.ObjectsByHashForScope(ctx, scope.Client, scope.Organization, scope.ProjectId, oid)
 	if err == nil && len(objects) > 0 {
 		object := objects[0]
-		accessURLs, bulkErr := BulkResolvedAccessURLsForObjects(ctx, scope, []drsapi.DrsObject{object})
+		accessURLs, bulkErr := BulkResolvedAccessURLsForObjects(ctx, scope, Options{}, []drsapi.DrsObject{object})
 		if bulkErr == nil {
 			if access, ok := accessURLs[object.Id]; ok {
-				return ResolvedToPath(ctx, scope, oid, dst, &object, access, sydownload.DownloadOptions{
+				return ResolvedToPath(ctx, scope, Options{}, oid, dst, &object, access, sydownload.DownloadOptions{
 					MultipartThreshold: 5 * 1024 * 1024,
 					Concurrency:        2,
 					ChunkSize:          64 * 1024 * 1024,
@@ -164,7 +164,7 @@ func downloadPullFile(ctx context.Context, scope *remote.GitContext, oid, dst st
 		}
 	}
 
-	return ToPath(ctx, scope, oid, dst)
+	return ToPath(ctx, scope, Options{}, oid, dst)
 }
 
 func safeRelativePath(path string) (string, error) {

@@ -13,13 +13,35 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/calypr/git-drs/pkg/drs/config"
 	"github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/pkg/gitrepo"
 	"github.com/calypr/git-drs/tests/testutils"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestPushUploadOptionsUseRepositorySettings(t *testing.T) {
+	testutils.SetupTestGitRepo(t)
+	require.NoError(t, gitrepo.SetGitConfigOptions(map[string]string{
+		"lfs.concurrenttransfers": "7",
+		"drs.multipart-threshold": "10",
+	}))
+	options, err := pushUploadOptions(t.Context(), config.Gen3ServerType, true)
+	require.NoError(t, err)
+	require.Equal(t, 7, options.Tuning.UploadConcurrency)
+	require.Equal(t, int64(10*1024*1024), options.Tuning.MultiPartThreshold)
+	require.True(t, options.Tuning.ForceUpload)
+	require.True(t, filepath.IsAbs(options.WorktreeRoot))
+	require.True(t, filepath.IsAbs(options.ObjectsRoot))
+	require.True(t, filepath.IsAbs(options.DRSObjectsRoot))
+
+	local, err := pushUploadOptions(t.Context(), config.LocalServerType, false)
+	require.NoError(t, err)
+	require.Equal(t, 1, local.Tuning.UploadConcurrency)
+	require.False(t, local.Tuning.ForceUpload)
+}
 
 func TestPushCmdArgs(t *testing.T) {
 	// Test with no arguments (valid)

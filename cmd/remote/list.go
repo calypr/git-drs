@@ -3,9 +3,9 @@ package remote
 import (
 	"fmt"
 
-	"github.com/calypr/git-drs/pkg/drslog"
-	remoteruntime "github.com/calypr/git-drs/pkg/remote"
-	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/pkg/drs/config"
+	"github.com/calypr/git-drs/pkg/drs/connection"
+	"github.com/calypr/git-drs/pkg/logger"
 	syconf "github.com/calypr/syfon/client/config"
 	"github.com/spf13/cobra"
 )
@@ -13,9 +13,9 @@ import (
 var (
 	loadConfig            = config.LoadConfig
 	loadProfileCredential = func(profile string) (*syconf.Credential, error) {
-		return syconf.NewConfigure(drslog.GetLogger()).Load(profile)
+		return syconf.NewConfigure(logger.GetLogger()).Load(profile)
 	}
-	ensureValidCredential = remoteruntime.EnsureValidCredential
+	ensureValidCredential = connection.EnsureValidCredential
 )
 
 var ListCmd = &cobra.Command{
@@ -29,7 +29,7 @@ var ListCmd = &cobra.Command{
 		return nil
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
-		logg := drslog.GetLogger()
+		logg := logger.GetLogger()
 		cfg, err := loadConfig()
 		if err != nil {
 			logg.Debug(fmt.Sprintf("Error loading config: %s", err))
@@ -76,7 +76,7 @@ var ListCmd = &cobra.Command{
 					continue
 				}
 				if err := ensureValidCredential(cmd.Context(), cred, logg); err != nil {
-					logg.Warn(remoteruntime.WrapCredentialValidationError(string(name), err).Error())
+					logg.Warn(connection.WrapCredentialValidationError(string(name), err).Error())
 				}
 			}
 		}

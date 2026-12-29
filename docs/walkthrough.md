@@ -31,8 +31,8 @@ Terra provides a separate read-only workflow for existing AnVIL references.
 | User and goal | Workflow | What gets published |
 | --- | --- | --- |
 | Researcher sharing newly generated results | Track local files, commit, then `git drs push` | Git pointers, scoped DRS records, and missing payloads |
-| Steward cataloging existing bucket objects | `git drs add-url`, commit, then managed push | References and metadata without re-uploading existing bytes |
-| Team referencing a Globus collection | Import a directory or quoted wildcard with `add-url` | Explicit pointers for the selected members |
+| Steward cataloging existing bucket objects | `git drs add-url --commit`, then `git push` | References and metadata without re-uploading existing bytes |
+| Team referencing a Globus collection | Add registered DRS URIs with `add-ref` | Explicit pointers for the selected members |
 | Analyst using controlled AnVIL data | `git drs add-ref` through Terra, then ordinary `git push` | Git pointers preserving canonical DRS URIs |
 | Collaborator reproducing an analysis | Clone, configure access, selectively `git drs pull` | Local hydrated files; Git history keeps pointers |
 
@@ -234,7 +234,7 @@ with repository helpers; provider clients handle remote APIs.
 | Source | Responsibility |
 | --- | --- |
 | [`../cmd/remote/add`](../cmd/remote/add/) | Provider selection, credentials, and repository bootstrap |
-| [`../pkg/remote/config`](../pkg/remote/config/) / [`../pkg/remote`](../pkg/remote/) | Persisted settings and live provider clients |
+| [`../pkg/drs/config`](../pkg/drs/config/) / [`../pkg/drs/connection`](../pkg/drs/connection/) | Persisted settings and live provider clients |
 | [`../pkg/gitrepo/filter`](../pkg/gitrepo/filter/) | Clean, smudge, and filter-process protocol |
 | [`../pkg/gitrepo/lfs`](../pkg/gitrepo/lfs/) | Pointer parsing, cache paths, and Git-history inventory |
 | [`../pkg/drs/record`](../pkg/drs/record/) | Local DRS metadata persistence |
@@ -242,8 +242,8 @@ with repository helpers; provider clients handle remote APIs.
 | [`../cmd/pull`](../cmd/pull/) / [`../pkg/transfer/download`](../pkg/transfer/download/) | Hydration orchestration and downloads |
 | [`../pkg/transfer/progress`](../pkg/transfer/progress/) | Pull and push progress events and terminal output |
 | [`../cmd/addref`](../cmd/addref/) / [`../cmd/addurl`](../cmd/addurl/) | Reference creation and provider import |
-| [`../pkg/drs/resolver`](../pkg/drs/resolver/) / [`../pkg/drs/lookup`](../pkg/drs/lookup/) | Source resolution and scoped object lookup |
-| [`../pkg/remote/globusauth`](../pkg/remote/globusauth/) | Globus authorization and token refresh |
+| [`../pkg/drs/terra`](../pkg/drs/terra/) / [`../pkg/drs/lookup`](../pkg/drs/lookup/) | Source resolution and scoped object lookup |
+| [`../pkg/transfer/globus`](../pkg/transfer/globus/) | Globus authorization and token refresh |
 
 Start a code walkthrough with `../pkg/gitrepo/filter/clean.go`, then
 `cmd/push/main.go` and `cmd/push/sync_refs.go`, followed by `cmd/pull/main.go`.
@@ -379,20 +379,16 @@ export GIT_DRS_GLOBUS_DESTINATION_COLLECTION='<destination-collection-id>'
 git config --local --add drs.remote.origin.globus-destination-path \
   '<destination-collection-id>=/collection/path/to/git-drs-walkthrough'
 
-git drs add-url 'globus://<source-collection-id>/release/**/*.bam' \
-  external/reads --dry-run
-git drs add-url 'globus://<source-collection-id>/release/**/*.bam' \
-  external/reads
+git drs add-ref --manifest globus-references.tsv --remote origin
 git add .gitattributes external/reads
 git commit -m 'Reference existing Globus reads'
-git drs push origin
-git drs pull -I 'external/reads/**'
-git drs push origin
+git push
+git drs pull --access-method globus -I 'external/reads/**'
 ```
 
-The first push registers references without uploading the Globus source bytes.
-Pull transfers selected members into the local cache and hydrates the worktree.
-The final push publishes checksums learned from placeholder hydration.
+The TSV contains `drs_uri` and `path` columns for already registered Globus
+objects. Pull transfers the referenced objects into the cache and hydrates the
+worktree.
 
 The destination mapping is the repository's path **as seen by the collection**,
 which may differ from its local filesystem path. If consent is required, repeat

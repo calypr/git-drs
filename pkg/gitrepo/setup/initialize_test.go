@@ -10,15 +10,16 @@ import (
 	"testing"
 
 	"github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/drslog"
 	"github.com/calypr/git-drs/pkg/gitrepo"
 	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
 	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	"github.com/calypr/git-drs/pkg/gitrepo/pointer"
+	applog "github.com/calypr/git-drs/pkg/logger"
 	"github.com/calypr/git-drs/tests/testutils"
 )
 
 func TestInstallPreCommitHook(t *testing.T) {
-	logger := drslog.NewNoOpLogger()
+	logger := applog.NewNoOpLogger()
 	hooksDir := t.TempDir()
 	hookPath := filepath.Join(hooksDir, "pre-commit")
 	original := []byte("#!/bin/sh\n# ORIGINAL-HOOK-MARKER\nexit 0\n")
@@ -54,7 +55,7 @@ func TestInstallPreCommitHook(t *testing.T) {
 }
 
 func TestInstallPreCommitHookWindowsVariants(t *testing.T) {
-	logger := drslog.NewNoOpLogger()
+	logger := applog.NewNoOpLogger()
 	for _, name := range []string{"pre-commit.exe", "pre-commit.bat", "pre-commit.cmd"} {
 		t.Run(name, func(t *testing.T) {
 			hooksDir := t.TempDir()
@@ -82,7 +83,7 @@ func TestInstallPreCommitHookWindowsVariants(t *testing.T) {
 }
 
 func TestInstallPreCommitHookDoesNotTouchWindowsNamesOnPOSIX(t *testing.T) {
-	logger := drslog.NewNoOpLogger()
+	logger := applog.NewNoOpLogger()
 	hooksDir := t.TempDir()
 	path := filepath.Join(hooksDir, "pre-commit.bat")
 	original := []byte("unrelated POSIX file")
@@ -137,7 +138,7 @@ func TestInitConfigValues(t *testing.T) {
 
 func TestEnsureInitialized(t *testing.T) {
 	testutils.SetupTestGitRepo(t)
-	logger := drslog.NewNoOpLogger()
+	logger := applog.NewNoOpLogger()
 
 	if err := EnsureInitialized(logger); err != nil {
 		t.Fatalf("EnsureInitialized error: %v", err)
@@ -167,7 +168,7 @@ func TestEnsureInitialized(t *testing.T) {
 
 func TestEnsureInitializedRemovesLegacyPrePushHook(t *testing.T) {
 	testutils.SetupTestGitRepo(t)
-	logger := drslog.NewNoOpLogger()
+	logger := applog.NewNoOpLogger()
 
 	hookPath := filepath.Join(".git", "hooks", "pre-push")
 	legacyHook := "#!/bin/sh\nexec git drs pre-push-prepare\n"
@@ -219,12 +220,12 @@ func TestInitializeRepoInLinkedWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	logger, err := drslog.NewLogger("", false)
+	logger, err := applog.NewLogger("", false)
 	if err != nil {
 		t.Fatalf("open linked-worktree logger: %v", err)
 	}
 	t.Cleanup(func() {
-		if err := drslog.Close(); err != nil {
+		if err := applog.Close(); err != nil {
 			t.Errorf("close logger: %v", err)
 		}
 	})
@@ -250,14 +251,14 @@ func TestInitializeRepoInLinkedWorktree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve linked-worktree LFS root: %v", err)
 	}
-	var pointer bytes.Buffer
+	var pointerOutput bytes.Buffer
 	payload := []byte("linked worktree payload")
-	if err := internalfilter.CleanContent(context.Background(), lfsRoot, "payload.bin", bytes.NewReader(payload), &pointer, logger); err != nil {
+	if err := internalfilter.CleanContent(context.Background(), lfsRoot, "payload.bin", bytes.NewReader(payload), &pointerOutput, logger); err != nil {
 		t.Fatalf("clean linked-worktree payload: %v", err)
 	}
-	oid, _, ok := lfs.ParseLFSPointer(pointer.Bytes())
+	oid, _, ok := pointer.Identity(pointerOutput.Bytes())
 	if !ok {
-		t.Fatalf("clean produced invalid pointer: %q", pointer.String())
+		t.Fatalf("clean produced invalid pointer: %q", pointerOutput.String())
 	}
 	objectsRoot := filepath.Join(commonDir, "drs", "lfs", "objects")
 	if _, err := record.ReadObject(objectsRoot, oid); err != nil {

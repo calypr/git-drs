@@ -90,10 +90,10 @@ func TestUploadFileForObjectPassesScopeToSingleResolver(t *testing.T) {
 			Organization: " org ",
 			Project:      " project ",
 		},
-		Tuning: pushTuning{MultiPartThreshold: 1024},
+		Tuning: Tuning{MultiPartThreshold: 1024},
 	}
 
-	if err := uploadFileForCandidate(rt, context.Background(), uploadCandidate{obj: uploadTestObject(7), src: path}); err != nil {
+	if err := uploadFileForCandidate(rt, context.Background(), uploadCandidate{obj: uploadTestObject(7), sources: []string{path}}); err != nil {
 		t.Fatalf("uploadFileForObject: %v", err)
 	}
 
@@ -117,10 +117,10 @@ func TestUploadFileForObjectPassesScopeToMultipartInitializer(t *testing.T) {
 			Organization: "org",
 			Project:      "project",
 		},
-		Tuning: pushTuning{MultiPartThreshold: 1},
+		Tuning: Tuning{MultiPartThreshold: 1},
 	}
 
-	if err := uploadFileForCandidate(rt, context.Background(), uploadCandidate{obj: uploadTestObject(7), src: path}); err != nil {
+	if err := uploadFileForCandidate(rt, context.Background(), uploadCandidate{obj: uploadTestObject(7), sources: []string{path}}); err != nil {
 		t.Fatalf("uploadFileForObject: %v", err)
 	}
 
@@ -164,7 +164,7 @@ func TestUploadFileForObjectRequiresBackend(t *testing.T) {
 	path := writeUploadTestFile(t, "payload")
 	rt := &pushRuntime{Logger: slog.Default()}
 
-	err := uploadFileForCandidate(rt, context.Background(), uploadCandidate{obj: uploadTestObject(7), src: path})
+	err := uploadFileForCandidate(rt, context.Background(), uploadCandidate{obj: uploadTestObject(7), sources: []string{path}})
 	if err == nil || !strings.Contains(err.Error(), "upload backend is required") {
 		t.Fatalf("uploadFileForObject error = %v, want missing backend error", err)
 	}
@@ -176,7 +176,7 @@ func TestStageVerifiedUploadSourceCleansPartialSnapshotOnChecksumMismatch(t *tes
 	snapshot := filepath.Join(snapshotDir, "payload")
 	wantChecksum := sha256.Sum256([]byte("expected payload"))
 
-	_, err := stageVerifiedUploadSource(t.Context(), source, snapshot, hex.EncodeToString(wantChecksum[:]), int64(len("changed payload")))
+	err := stageVerifiedUploadSource(t.Context(), []string{source}, snapshot, hex.EncodeToString(wantChecksum[:]), int64(len("changed payload")))
 	if err == nil || !strings.Contains(err.Error(), "changed or does not match SHA-256") {
 		t.Fatalf("stageVerifiedUploadSource error = %v, want checksum mismatch", err)
 	}

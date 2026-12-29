@@ -11,9 +11,12 @@ import (
 	"os/exec"
 	"testing"
 
-	"github.com/calypr/git-drs/pkg/drs/resolver"
+	"github.com/calypr/git-drs/pkg/transfer/download"
+
+	"github.com/calypr/git-drs/pkg/drs/connection"
+	"github.com/calypr/git-drs/pkg/drs/terra"
 	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
-	"github.com/calypr/git-drs/pkg/remote"
+	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
 )
 
 type recordingResolver struct {
@@ -21,16 +24,16 @@ type recordingResolver struct {
 	drsURI    string
 }
 
-func (r *recordingResolver) GetObject(_ context.Context, drsURI string) (*resolver.ResolvedObject, error) {
+func (r *recordingResolver) GetObject(_ context.Context, drsURI string) (*terra.ResolvedObject, error) {
 	r.drsURI = drsURI
-	return &resolver.ResolvedObject{
+	return &terra.ResolvedObject{
 		Size:          13,
-		AccessMethods: []resolver.AccessMethod{{AccessID: "access-1"}},
+		AccessMethods: []terra.AccessMethod{{AccessID: "access-1"}},
 	}, nil
 }
 
-func (r *recordingResolver) GetAccess(context.Context, string, string) (*resolver.ResolvedAccess, error) {
-	return &resolver.ResolvedAccess{URL: r.accessURL}, nil
+func (r *recordingResolver) GetAccess(context.Context, string, string) (*terra.ResolvedAccess, error) {
+	return &terra.ResolvedAccess{URL: r.accessURL}, nil
 }
 
 func TestSmudgeHandlerUsesTerraResolver(t *testing.T) {
@@ -57,8 +60,12 @@ func TestSmudgeHandlerUsesTerraResolver(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chdir(oldWD) })
 
 	r := &recordingResolver{accessURL: server.URL}
-	ctx := &remote.GitContext{}
-	handler := makeSmudgeHandler(ctx, r, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	ctx := &connection.Connection{}
+	objectsRoot, err := lfs.ResolveObjectsRoot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := makeSmudgeHandlerWithRoot(ctx, r, objectsRoot, slog.New(slog.NewTextHandler(io.Discard, nil)), download.Options{})
 	pointer := "version https://calypr.github.io/spec/v1\noid drs://example.org/object-1\nsize 13\n"
 	var output bytes.Buffer
 	if err := handler(context.Background(), internalfilter.FilterRequest{Pathname: "data.bin"}, bytes.NewBufferString(pointer), &output); err != nil {

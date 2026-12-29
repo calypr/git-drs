@@ -7,8 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"time"
 )
 
 // IndexPathsClean checks selected, ordinary tracked paths from the worktree root.
@@ -108,15 +110,20 @@ func RefreshIndex(ctx context.Context, worktreeRoot string, paths []string, rece
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := refreshGitIndexBatch(worktreeRoot, batch, receiptsByPath); err != nil {
+		if err := refreshGitIndexBatch(ctx, worktreeRoot, batch, receiptsByPath); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func refreshGitIndexBatch(worktreeRoot string, paths []string, receiptsByPath map[string][]IndexRefreshReceipt) error {
-	cmd := exec.Command("git", "add", "--pathspec-from-file=-", "--pathspec-file-nul")
+func refreshGitIndexBatch(ctx context.Context, worktreeRoot string, paths []string, receiptsByPath map[string][]IndexRefreshReceipt) error {
+	cmd := exec.CommandContext(ctx, "git", "add", "--pathspec-from-file=-", "--pathspec-file-nul")
+	// Give Git a chance to release its index lock before forcing it to exit.
+	if runtime.GOOS != "windows" {
+		cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	}
+	cmd.WaitDelay = 500 * time.Millisecond
 	cmd.Dir = worktreeRoot
 	var pathspecs bytes.Buffer
 	trustedReceipts := make([]IndexRefreshReceipt, 0, len(paths))
@@ -138,6 +145,9 @@ func refreshGitIndexBatch(worktreeRoot string, paths []string, receiptsByPath ma
 		IndexRefreshReceiptsEnv: manifestPath,
 	})
 	out, err := cmd.CombinedOutput()
+	if ctxErr := ctx.Err(); ctxErr != nil && err != nil {
+		return ctxErr
+	}
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg == "" {

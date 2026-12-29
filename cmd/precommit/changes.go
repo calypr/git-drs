@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	"github.com/calypr/git-drs/pkg/gitrepo/pointer"
 )
 
 // stagedChanges parses NUL-delimited Git paths without changing filename bytes.
@@ -49,7 +49,7 @@ func stagedLFSOID(ctx context.Context, path string) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
-	if size > lfs.MaxPointerFileBytes {
+	if size > pointer.MaxFileBytes {
 		return "", false, nil
 	}
 	out, err := git(ctx, "show", stagedObjectSpec(path))

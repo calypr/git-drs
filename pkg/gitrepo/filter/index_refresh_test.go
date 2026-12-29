@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/calypr/git-drs/pkg/gitrepo"
 )
@@ -115,6 +118,49 @@ func TestRefreshIndexUpdatesOnlyLiteralSelectedPath(t *testing.T) {
 	}
 	if err := RefreshIndex(canceled, repo, nil, nil); err != nil {
 		t.Fatalf("empty refresh should be a no-op: %v", err)
+	}
+}
+
+func TestRefreshIndexCancelsRunningGit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX Git test executable")
+	}
+	dir := t.TempDir()
+	started := filepath.Join(dir, "started")
+	t.Setenv("GIT_DRS_TEST_GIT_STARTED", started)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	script := "#!/bin/sh\n: > \"$GIT_DRS_TEST_GIT_STARTED\"\nexec sleep 5\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- RefreshIndex(ctx, dir, []string{"payload.bin"}, nil) }()
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		select {
+		case err := <-result:
+			t.Fatalf("refresh returned before Git started: %v", err)
+		case <-timer.C:
+			t.Fatal("Git did not start")
+		case <-ticker.C:
+		}
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("refresh returned %v after canceling Git", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Git refresh did not stop after cancellation")
 	}
 }
 

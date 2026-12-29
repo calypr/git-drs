@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"strings"
 
-	remoteruntime "github.com/calypr/git-drs/pkg/remote"
+	"github.com/calypr/git-drs/pkg/drs/connection"
 )
 
 type syncRefState struct {
@@ -18,7 +18,7 @@ type syncRefState struct {
 	AckOID    string
 }
 
-func resolveSyncRefState(ctx context.Context, remote string, storage *remoteruntime.GitContext) (syncRefState, error) {
+func resolveSyncRefState(ctx context.Context, remote string, storage *connection.Connection) (syncRefState, error) {
 	localRef, err := gitOutput(ctx, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil || strings.TrimSpace(localRef) == "" {
 		return syncRefState{}, fmt.Errorf("git drs push requires an attached branch")
@@ -59,7 +59,7 @@ func resolveSyncRefState(ctx context.Context, remote string, storage *remoterunt
 	}, nil
 }
 
-func storageAcknowledgmentRef(storage *remoteruntime.GitContext, remoteRef string) string {
+func storageAcknowledgmentRef(storage *connection.Connection, remoteRef string) string {
 	endpoint := strings.TrimRight(strings.TrimSpace(storage.Endpoint), "/")
 	if parsed, err := url.Parse(endpoint); err == nil {
 		parsed.User = nil

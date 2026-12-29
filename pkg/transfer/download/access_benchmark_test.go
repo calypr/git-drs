@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/calypr/git-drs/pkg/remote"
+	"github.com/calypr/git-drs/pkg/drs/connection"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	syclient "github.com/calypr/syfon/client"
 )
@@ -39,11 +39,11 @@ func BenchmarkBulkResolvedAccessURLs(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			ctx := &remote.GitContext{Client: client}
+			ctx := &connection.Connection{Client: client}
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {
-				access, err := BulkResolvedAccessURLsForObjects(b.Context(), ctx, objects)
+				access, err := BulkResolvedAccessURLsForObjects(b.Context(), ctx, Options{}, objects)
 				if err != nil || len(access) != count {
 					b.Fatalf("resolved %d/%d objects: %v", len(access), count, err)
 				}

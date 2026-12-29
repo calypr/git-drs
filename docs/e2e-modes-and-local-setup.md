@@ -1,7 +1,5 @@
 # E2E Modes And Local Setup
 
-> The single-object and Globus `add-url` examples on this page describe the previous command. See [the current manifest command](commands.md#git-drs-add-url-manifesttsv).
-
 This guide documents how `git-drs` test suites run in:
 
 - `remote` mode (Gen3 token auth)
@@ -157,8 +155,7 @@ bash tests/e2e-local-addurl.sh
 
 What it covers:
 
-- known-sha add-url path (`--sha256 <real hash>`)
-- unknown-sha add-url path (placeholder pointer OID)
+- TSV manifest import for pre-existing S3 objects with SHA-256 values
 - push/register + pull hydration checks
 
 ## Monorepo E2E (remote and local)

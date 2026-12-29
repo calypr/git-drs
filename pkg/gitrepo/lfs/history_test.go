@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/calypr/git-drs/pkg/gitrepo/pointer"
 )
 
 func TestPointerInventoryForObjectsFindsHistoricalDeletedPointer(t *testing.T) {
@@ -109,6 +111,16 @@ func TestPointerInventoryForObjectsRetainsAliasPaths(t *testing.T) {
 	}
 	gitTestCommand(t, repo, "commit", "-qm", "add pointer aliases")
 
+	replacementOID := strings.Repeat("b", 64)
+	replacement := strings.Replace(pointer, oid, replacementOID, 1)
+	for _, path := range []string{"a.bin", "nested/b.bin"} {
+		if err := os.WriteFile(filepath.Join(repo, path), []byte(replacement), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitTestCommand(t, repo, "add", "--", path)
+	}
+	gitTestCommand(t, repo, "commit", "-qm", "replace both aliases")
+
 	old, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -122,9 +134,15 @@ func TestPointerInventoryForObjectsRetainsAliasPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"a.bin", "nested/b.bin"} {
-		if info, ok := files[path]; !ok || info.Oid != oid || info.Name != path {
-			t.Fatalf("alias path %q missing or incorrect: %+v", path, files)
+	for _, checksum := range []string{oid, replacementOID} {
+		aliases := make(map[string]bool)
+		for _, info := range files {
+			if info.Oid == checksum {
+				aliases[info.Name] = true
+			}
+		}
+		if len(aliases) != 2 || !aliases["a.bin"] || !aliases["nested/b.bin"] {
+			t.Fatalf("historical alias paths for %s = %v", checksum, aliases)
 		}
 	}
 }
@@ -138,4 +156,36 @@ func gitTestCommand(t *testing.T, dir string, args ...string) string {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+func TestPointerInventoryAndIndexShareSizeLimit(t *testing.T) {
+	repo := t.TempDir()
+	t.Chdir(repo)
+	gitTestCommand(t, repo, "init", "-q")
+	gitTestCommand(t, repo, "config", "user.email", "test@example.com")
+	gitTestCommand(t, repo, "config", "user.name", "test")
+	payload := pointer.FormatLFS(strings.Repeat("a", 64), 12)
+	for path, size := range map[string]int{"limit.bin": int(pointer.MaxFileBytes), "oversize.bin": int(pointer.MaxFileBytes) + 1} {
+		contents := payload + strings.Repeat("\n", size-len(payload))
+		if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitTestCommand(t, repo, "add", path)
+	}
+	gitTestCommand(t, repo, "commit", "-qm", "add pointers")
+
+	index, err := ReadIndexPointers(t.Context(), repo, []string{"limit.bin", "oversize.bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := PointerInventoryForObjects(t.Context(), []string{"HEAD"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := index["limit.bin"]; !ok || len(index) != 1 {
+		t.Fatalf("unexpected index pointers: %v", index)
+	}
+	if _, ok := history["limit.bin"]; !ok || len(history) != 1 {
+		t.Fatalf("unexpected history pointers: %v", history)
+	}
 }

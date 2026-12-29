@@ -13,14 +13,14 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/calypr/git-drs/pkg/drs/config"
+	"github.com/calypr/git-drs/pkg/drs/connection"
 	"github.com/calypr/git-drs/pkg/drs/lookup"
 	"github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/drs/resolver"
-	"github.com/calypr/git-drs/pkg/drslog"
+	"github.com/calypr/git-drs/pkg/drs/terra"
 	"github.com/calypr/git-drs/pkg/gitrepo"
 	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
-	remoteruntime "github.com/calypr/git-drs/pkg/remote"
-	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	syclient "github.com/calypr/syfon/client"
 	"github.com/calypr/syfon/client/hash"
@@ -55,7 +55,7 @@ var Cmd = &cobra.Command{
 		drsUri := args[0]
 		dstPath := args[1]
 
-		logger := drslog.GetLogger()
+		logger := logger.GetLogger()
 
 		logger.Debug(fmt.Sprintf("Adding reference to DRS object %s to %s", drsUri, dstPath))
 
@@ -78,7 +78,7 @@ var Cmd = &cobra.Command{
 			return err
 		}
 
-		client, err := remoteruntime.New(cfg, remoteName, logger)
+		client, err := connection.New(cfg, remoteName, logger)
 		if err != nil {
 			return err
 		}
@@ -216,7 +216,7 @@ func runManifest(cmd *cobra.Command, filename string) error {
 	var problems []string
 	for i, row := range rows[1:] {
 		e := manifestEntry{uri: value(row, "drs_uri"), path: value(row, "path"), sha256: strings.ToLower(strings.TrimPrefix(value(row, "sha256"), "sha256:"))}
-		if _, _, err := resolver.NormalizeDRSURI(e.uri); err != nil {
+		if _, _, err := terra.NormalizeDRSURI(e.uri); err != nil {
 			problems = append(problems, fmt.Sprintf("row %d: %v", i+2, err))
 		}
 		clean := filepath.Clean(e.path)
@@ -253,7 +253,7 @@ func runManifest(cmd *cobra.Command, filename string) error {
 	if err != nil {
 		return err
 	}
-	runtime, err := remoteruntime.New(cfg, remoteName, drslog.GetLogger())
+	runtime, err := connection.New(cfg, remoteName, logger.GetLogger())
 	if err != nil {
 		return err
 	}
@@ -332,15 +332,11 @@ type drsObjectGetter interface {
 	GetObject(context.Context, string) (drsapi.DrsObject, error)
 }
 
-func resolveAddRefObject(ctx context.Context, cfg *config.Config, primaryRemote config.Remote, primary *remoteruntime.GitContext, drsURI string) (drsapi.DrsObject, error) {
+func resolveAddRefObject(ctx context.Context, cfg *config.Config, primaryRemote config.Remote, primary *connection.Connection, drsURI string) (drsapi.DrsObject, error) {
 	if primary != nil && primary.RemoteType == config.TerraServerType {
-		var anvil resolver.Resolver
+		var anvil terra.Resolver
 		var err error
-		if primary.HubEndpoint != "" {
-			anvil, err = newHubResolver(ctx, primary.HubEndpoint, primary.Endpoint)
-		} else {
-			anvil, err = newAnVILResolver(ctx, primary.Endpoint)
-		}
+		anvil, err = terra.New(ctx, primary.Endpoint, primary.HubEndpoint)
 		if err != nil {
 			return drsapi.DrsObject{}, err
 		}
@@ -366,7 +362,7 @@ func resolveAddRefObject(ctx context.Context, cfg *config.Config, primaryRemote 
 		if sourceRemote == primaryRemote {
 			return lookup.GetObject(ctx, primary.Client, objectID)
 		}
-		client, err := remoteruntime.New(cfg, sourceRemote, primary.Logger)
+		client, err := connection.New(cfg, sourceRemote, primary.Logger)
 		if err != nil {
 			return drsapi.DrsObject{}, err
 		}
@@ -377,14 +373,6 @@ func resolveAddRefObject(ctx context.Context, cfg *config.Config, primaryRemote 
 		return drsapi.DrsObject{}, err
 	}
 	return getter.GetObject(ctx, objectID)
-}
-
-var newAnVILResolver = func(ctx context.Context, endpoint string) (resolver.Resolver, error) {
-	return resolver.NewAnVIL(ctx, endpoint)
-}
-
-var newHubResolver = func(ctx context.Context, endpoint, drsEndpoint string) (resolver.Resolver, error) {
-	return resolver.NewTerraHub(ctx, endpoint, drsEndpoint)
 }
 
 func parseDRSURIForSource(drsURI string) (objectID string, endpoint string, ok bool) {
@@ -427,7 +415,7 @@ func newAnonymousSourceDRSGetter(endpoint string) (drsObjectGetter, error) {
 	if err != nil {
 		return nil, err
 	}
-	drslog.DebugHTTPClient(raw.HTTPClient())
+	logger.DebugHTTPClient(raw.HTTPClient())
 	return &sourceDRSGetter{client: raw}, nil
 }
 

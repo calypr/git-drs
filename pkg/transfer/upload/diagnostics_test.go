@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/calypr/git-drs/pkg/drslog"
 	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	applog "github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
 
@@ -25,9 +25,9 @@ func TestResolvePointerSourceReturnsWorktreeValidationError(t *testing.T) {
 	}
 	worktreePath := filepath.Join(blockedParent, "payload.bin")
 
-	path, available, err := resolveUploadSourcePathsAt(context.Background(), filepath.Join(root, "lfs", "objects"), oid, []string{worktreePath}, true)
-	if available || path != "" {
-		t.Fatalf("source = %q, available=%v; want unavailable", path, available)
+	paths, err := uploadSourcePaths(t.Context(), filepath.Join(root, "lfs", "objects"), root, oid, 0, []string{worktreePath})
+	if len(paths) != 0 {
+		t.Fatalf("sources = %q; want none", paths)
 	}
 	if err == nil || !strings.Contains(err.Error(), worktreePath) || !strings.Contains(err.Error(), "not a directory") {
 		t.Fatalf("source error = %v; want actual worktree path I/O error", err)
@@ -37,7 +37,7 @@ func TestResolvePointerSourceReturnsWorktreeValidationError(t *testing.T) {
 	}
 }
 
-func TestResolvePointerSourceFindsVerifiedHydratedAlias(t *testing.T) {
+func TestResolvePointerSourceFiltersOutPointerFile(t *testing.T) {
 	const payload = "verified payload available through an alias"
 	sum := sha256.Sum256([]byte(payload))
 	oid := hex.EncodeToString(sum[:])
@@ -54,9 +54,9 @@ func TestResolvePointerSourceFindsVerifiedHydratedAlias(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	path, available, err := resolveUploadSourcePathsAt(context.Background(), filepath.Join(root, "lfs", "objects"), oid, []string{pointerPath, aliasPath}, true)
-	if err != nil || !available || path != aliasPath {
-		t.Fatalf("source = %q, available=%v, err=%v; want verified alias %q", path, available, err, aliasPath)
+	paths, err := uploadSourcePaths(t.Context(), filepath.Join(root, "lfs", "objects"), root, oid, int64(len(payload)), []string{pointerPath, aliasPath})
+	if err != nil || len(paths) != 1 || paths[0] != aliasPath {
+		t.Fatalf("sources = %q, err=%v; want hydrated alias %q", paths, err, aliasPath)
 	}
 }
 
@@ -76,9 +76,9 @@ func TestResolveNonPointerSourceStillPrefersCachedPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, available, err := resolveUploadSourcePathsAt(context.Background(), objectsRoot, oid, []string{filepath.Join(t.TempDir(), "missing-worktree-file")}, false)
-	if err != nil || !available || got != cachePath {
-		t.Fatalf("source=%q available=%v err=%v; want cached source %q", got, available, err, cachePath)
+	got, err := uploadSourcePaths(t.Context(), objectsRoot, "", oid, int64(len(payload)), []string{filepath.Join(t.TempDir(), "missing-worktree-file")})
+	if err != nil || len(got) != 1 || got[0] != cachePath {
+		t.Fatalf("sources=%q err=%v; want cached source %q", got, err, cachePath)
 	}
 }
 
@@ -92,11 +92,11 @@ func TestUnavailablePointerIsLoggedAndRemainsRetryable(t *testing.T) {
 	}
 	worktreePath := filepath.Join(blockedParent, "payload.bin")
 	logPath := filepath.Join(root, "git-drs.log")
-	logger, err := drslog.NewLogger(logPath, false)
+	logger, err := applog.NewLogger(logPath, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = drslog.Close() })
+	t.Cleanup(func() { _ = applog.Close() })
 
 	session := &batchSyncSession{
 		ctx: context.Background(),

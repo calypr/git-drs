@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/calypr/git-drs/pkg/drs/resolver"
-	"github.com/calypr/git-drs/pkg/drslog"
+	"github.com/calypr/git-drs/pkg/drs/config"
+	"github.com/calypr/git-drs/pkg/drs/connection"
+	"github.com/calypr/git-drs/pkg/drs/terra"
 	"github.com/calypr/git-drs/pkg/gitrepo"
 	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
 	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
-	remoteruntime "github.com/calypr/git-drs/pkg/remote"
-	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/calypr/git-drs/pkg/transfer/download"
 	"github.com/spf13/cobra"
 )
@@ -43,7 +43,7 @@ func runSmudge(cmd *cobra.Command, args []string) error {
 	}
 
 	pathname := args[0]
-	logger := drslog.GetLogger()
+	logger := logger.GetLogger()
 	logger.Debug("smudge: starting", "pathname", pathname)
 	objectsRoot, err := lfs.ResolveObjectsRoot(ctx)
 	if err != nil {
@@ -64,7 +64,7 @@ func runSmudge(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("smudge: get default remote: %w", err)
 	}
 
-	drsCtx, err := remoteruntime.New(cfg, remote, logger)
+	drsCtx, err := connection.New(cfg, remote, logger)
 	if err != nil {
 		return fmt.Errorf("smudge: create DRS client: %w", err)
 	}
@@ -72,18 +72,13 @@ func runSmudge(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("smudge: resolve worktree root: %w", err)
 	}
-	drsCtx.LFSObjectsRoot = objectsRoot
-	drsCtx.RepositoryRoot = worktreeRoot
+	options := download.NewOptions(cfg.Remotes[remote], objectsRoot, worktreeRoot)
 
 	var downloadFn internalfilter.SmudgeDownloadFunc
 	if !internalfilter.ShouldSkipSmudge() {
-		var terraResolver resolver.Resolver
+		var terraResolver terra.Resolver
 		if drsCtx.RemoteType == config.TerraServerType {
-			if drsCtx.HubEndpoint != "" {
-				terraResolver, err = resolver.NewTerraHub(ctx, drsCtx.HubEndpoint, drsCtx.Endpoint)
-			} else {
-				terraResolver, err = resolver.NewAnVIL(ctx, drsCtx.Endpoint)
-			}
+			terraResolver, err = terra.New(ctx, drsCtx.Endpoint, drsCtx.HubEndpoint)
 			if err != nil {
 				return fmt.Errorf("smudge: create Terra resolver: %w", err)
 			}
@@ -93,9 +88,9 @@ func runSmudge(cmd *cobra.Command, args []string) error {
 				if len(oid) >= 2 && oid[:2] == "//" {
 					oid = "drs:" + oid
 				}
-				return resolver.DownloadToCache(callCtx, terraResolver, oid, cachePath)
+				return download.TerraToCache(callCtx, terraResolver, oid, cachePath)
 			}
-			return download.ToCache(download.WithResumableDownload(callCtx), drsCtx, oid, cachePath)
+			return download.ToCache(download.WithResumableDownload(callCtx), drsCtx, options, oid, cachePath)
 		}
 	}
 

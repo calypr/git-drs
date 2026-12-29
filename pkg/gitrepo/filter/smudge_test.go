@@ -19,6 +19,7 @@ import (
 
 	"github.com/calypr/git-drs/pkg/gitrepo"
 	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	gitpointer "github.com/calypr/git-drs/pkg/gitrepo/pointer"
 )
 
 func TestSmudgeContentPassthroughNonPointer(t *testing.T) {
@@ -292,7 +293,7 @@ func TestSmudgeContentHydratesPointerLargerThanTwoKiB(t *testing.T) {
 	if len(pointer) <= 2*1024 {
 		t.Fatalf("test pointer size = %d, want more than 2 KiB", len(pointer))
 	}
-	if _, _, ok := lfs.ParseLFSPointer([]byte(pointer)); !ok {
+	if _, _, ok := gitpointer.Identity([]byte(pointer)); !ok {
 		t.Fatal("test pointer is not accepted by the LFS pointer parser")
 	}
 

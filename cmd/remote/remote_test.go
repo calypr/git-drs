@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/pkg/drs/config"
 	"github.com/calypr/git-drs/tests/testutils"
 	syconf "github.com/calypr/syfon/client/config"
 	"github.com/stretchr/testify/assert"

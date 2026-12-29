@@ -9,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/calypr/git-drs/pkg/drslog"
+	gitpointer "github.com/calypr/git-drs/pkg/gitrepo/pointer"
+
+	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
 
@@ -27,7 +29,7 @@ func TestReachablePointersPreserveRepositoryRootWhitespace(t *testing.T) {
 	gitTestCommand(t, repo, "add", "data.bin")
 	gitTestCommand(t, repo, "commit", "-qm", "add pointer")
 
-	files, err := GetReachablePointerFilesForRefInRepository(context.Background(), repo, "HEAD", drslog.NewNoOpLogger())
+	files, err := GetReachablePointerFilesForRefInRepository(context.Background(), repo, "HEAD", logger.NewNoOpLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +58,7 @@ func TestGetLfsFilesForRefsPreservesNewlinePath(t *testing.T) {
 	gitTestCommand(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
 	t.Chdir(repo)
 
-	files, err := GetLfsFilesForRefs([]string{"refs/remotes/origin/main"}, drslog.NewNoOpLogger())
+	files, err := GetLfsFilesForRefs([]string{"refs/remotes/origin/main"}, logger.NewNoOpLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +93,7 @@ func TestCreateDRSPointerPreservesExistingFile(t *testing.T) {
 
 func TestParsePlaceholderPointer(t *testing.T) {
 	oid := strings.Repeat("a", 64)
-	pointer, ok := parseLFSPointer("version https://git-lfs.github.com/spec/v1\next-0-gitdrsplaceholder sha256:" + oid + "\noid sha256:" + oid + "\nsize 7\n")
+	pointer, ok := gitpointer.Parse("version https://git-lfs.github.com/spec/v1\next-0-gitdrsplaceholder sha256:" + oid + "\noid sha256:" + oid + "\nsize 7\n")
 	if !ok || !pointer.Placeholder || pointer.Oid != oid {
 		t.Fatalf("pointer = %+v, ok = %v", pointer, ok)
 	}
@@ -105,10 +107,10 @@ func TestAddReachablePlaceholdersKeepsUnchangedPlaceholderPaths(t *testing.T) {
 	oid := strings.Repeat("a", 64)
 	pointer := "version https://git-lfs.github.com/spec/v1\r\noid sha256:" + oid + "\r\nsize 7\r\n"
 	for path, content := range map[string]string{
-		"placeholder with spaces.bin": pointer + "  " + placeholderPointerMarker + oid + "\r\n",
+		"placeholder with spaces.bin": pointer + "  " + gitpointer.PlaceholderMarker + oid + "\r\n",
 		"ordinary.bin":                pointer,
-		"mismatched.bin":              pointer + placeholderPointerMarker + strings.Repeat("b", 64) + "\r\n",
-		"readme.txt":                  "example: " + placeholderPointerMarker + oid,
+		"mismatched.bin":              pointer + gitpointer.PlaceholderMarker + strings.Repeat("b", 64) + "\r\n",
+		"readme.txt":                  "example: " + gitpointer.PlaceholderMarker + oid,
 	} {
 		if err := os.WriteFile(filepath.Join(repo, path), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
@@ -130,7 +132,7 @@ func TestAddReachablePlaceholdersKeepsUnchangedPlaceholderPaths(t *testing.T) {
 
 func TestParseLFSPointerRejectsUnknownSHA256Version(t *testing.T) {
 	oid := strings.Repeat("a", 64)
-	if _, ok := parseLFSPointer("version https://example.invalid/spec/v1\noid sha256:" + oid + "\nsize 7\n"); ok {
+	if _, ok := gitpointer.Parse("version https://example.invalid/spec/v1\noid sha256:" + oid + "\nsize 7\n"); ok {
 		t.Fatal("parseLFSPointer accepted a SHA-256 pointer with an unknown version")
 	}
 }
@@ -166,7 +168,7 @@ func TestGetReachablePointerFilesForRefHandlesSpacesAndIgnoresNonPointers(t *tes
 		t.Fatalf("chdir repo: %v", err)
 	}
 
-	files, err := GetReachablePointerFilesForRef("HEAD", drslog.NewNoOpLogger())
+	files, err := GetReachablePointerFilesForRef("HEAD", logger.NewNoOpLogger())
 	if err != nil {
 		t.Fatalf("GetReachablePointerFilesForRef error: %v", err)
 	}
@@ -222,7 +224,7 @@ func TestGetTrackedLfsFiles_IncludesHydratedTrackedFileUsingIndexPointer(t *test
 		_ = os.Chdir(oldWD)
 	})
 
-	logger := drslog.NewNoOpLogger()
+	logger := logger.NewNoOpLogger()
 	files, err := GetTrackedLfsFiles(logger)
 	if err != nil {
 		t.Fatalf("GetTrackedLfsFiles error: %v", err)
@@ -375,7 +377,7 @@ func TestGetTrackedLfsFilesPreservesLeadingSpaceInPath(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chdir(oldWD) })
 
-	files, err := GetTrackedLfsFiles(drslog.NewNoOpLogger())
+	files, err := GetTrackedLfsFiles(logger.NewNoOpLogger())
 	if err != nil {
 		t.Fatalf("GetTrackedLfsFiles: %v", err)
 	}

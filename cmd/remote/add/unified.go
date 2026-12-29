@@ -6,10 +6,10 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/drslog"
+	"github.com/calypr/git-drs/pkg/drs/config"
 	"github.com/calypr/git-drs/pkg/gitrepo"
 	"github.com/calypr/git-drs/pkg/gitrepo/setup"
-	"github.com/calypr/git-drs/pkg/remote/config"
+	"github.com/calypr/git-drs/pkg/logger"
 
 	"github.com/spf13/cobra"
 )
@@ -94,7 +94,7 @@ func runUnified(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--checkout must be pointers or hydrate")
 	}
 
-	if err := setup.EnsureInitialized(drslog.GetLogger()); err != nil {
+	if err := setup.EnsureInitialized(logger.GetLogger()); err != nil {
 		return fmt.Errorf("failed to initialize repository: %w", err)
 	}
 	if cfg, loadErr := config.LoadConfig(); loadErr == nil {
@@ -113,7 +113,7 @@ func runUnified(cmd *cobra.Command, args []string) error {
 	if _, err := config.UpdateRemote(config.Remote(name), config.RemoteSelect{Generic: r}); err != nil {
 		return fmt.Errorf("save remote: %w", err)
 	}
-	if err := gitrepo.ConfigureDRSRemote(name, r.Endpoint); err != nil {
+	if err := config.ConfigureDRSRemote(name, r.Endpoint); err != nil {
 		return err
 	}
 	if checkoutFlag != "" {

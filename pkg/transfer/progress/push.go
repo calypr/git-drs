@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"sync"
+
+	"github.com/calypr/git-drs/pkg/transfer/upload"
 )
 
 type uploadFileProgress struct {
@@ -27,7 +29,7 @@ type UploadProgressRenderer struct {
 	err        error
 	planned    bool
 	hadUploads bool
-	plan       UploadPlanSummary
+	plan       upload.UploadPlanSummary
 	metadata   metadataProgress
 	files      map[string]*uploadFileProgress
 	fileOrder  []string
@@ -58,7 +60,7 @@ func (r *UploadProgressRenderer) renderLocked(force bool) {
 	r.err = r.base.Render(force, lines)
 }
 
-func (r *UploadProgressRenderer) OnMetadataPlan(plan MetadataPlanSummary) {
+func (r *UploadProgressRenderer) OnMetadataPlan(plan upload.MetadataPlanSummary) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -72,7 +74,7 @@ func (r *UploadProgressRenderer) OnMetadataPlan(plan MetadataPlanSummary) {
 	}
 }
 
-func (r *UploadProgressRenderer) OnMetadataProgress(ev MetadataProgressEvent) {
+func (r *UploadProgressRenderer) OnMetadataProgress(ev upload.MetadataProgressEvent) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -82,10 +84,10 @@ func (r *UploadProgressRenderer) OnMetadataProgress(ev MetadataProgressEvent) {
 	if ev.Completed > r.metadata.completed {
 		r.metadata.completed = ev.Completed
 	}
-	if ev.Phase == MetadataProgressRegistering {
+	if ev.Phase == upload.MetadataProgressRegistering {
 		r.metadata.active = true
 	}
-	if ev.Phase == MetadataProgressCompleted {
+	if ev.Phase == upload.MetadataProgressCompleted {
 		r.metadata.active = false
 		r.metadata.done = true
 		if r.metadata.total > 0 {
@@ -97,7 +99,7 @@ func (r *UploadProgressRenderer) OnMetadataProgress(ev MetadataProgressEvent) {
 	}
 }
 
-func (r *UploadProgressRenderer) OnUploadPlan(plan UploadPlanSummary) {
+func (r *UploadProgressRenderer) OnUploadPlan(plan upload.UploadPlanSummary) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -118,7 +120,7 @@ func (r *UploadProgressRenderer) OnUploadPlan(plan UploadPlanSummary) {
 	}
 }
 
-func (r *UploadProgressRenderer) OnUploadProgress(ev UploadProgressEvent) {
+func (r *UploadProgressRenderer) OnUploadProgress(ev upload.UploadProgressEvent) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -138,10 +140,10 @@ func (r *UploadProgressRenderer) OnUploadProgress(ev UploadProgressEvent) {
 	if ev.BytesSoFar > file.current {
 		file.current = ev.BytesSoFar
 	}
-	if ev.Phase == UploadProgressUploading {
+	if ev.Phase == upload.UploadProgressUploading {
 		file.started = true
 	}
-	if ev.Phase == UploadProgressCompleted && !file.completed {
+	if ev.Phase == upload.UploadProgressCompleted && !file.completed {
 		file.started = true
 		file.completed = true
 		if file.total > 0 {

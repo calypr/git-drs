@@ -687,39 +687,29 @@ main() {
   upload_fixture_to_bucket "$local_oid" "$TEST_BUCKET_NAME" "$object_key" "data/seed-upload.bin"
   rm -f data/seed-upload.bin
 
-  printf 'add-url remote unknown-sha payload %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > data/seed-upload-unknown.bin
-  unknown_real_oid="$(sha256_file data/seed-upload-unknown.bin)"
-  unknown_size="$(file_size data/seed-upload-unknown.bin)"
-  unknown_key="${ORGANIZATION}/${PROJECT_ID}/addurl/${unknown_real_oid}"
+  printf 'add-url second remote object payload %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > data/seed-upload-second.bin
+  second_oid="$(sha256_file data/seed-upload-second.bin)"
+  second_size="$(file_size data/seed-upload-second.bin)"
+  second_key="${ORGANIZATION}/${PROJECT_ID}/addurl/${second_oid}"
 
-  log "Uploading second seed object directly to bucket (unknown-sha add-url case)"
-  upload_fixture_to_bucket "$unknown_real_oid" "$TEST_BUCKET_NAME" "$unknown_key" "data/seed-upload-unknown.bin"
-  rm -f data/seed-upload-unknown.bin
+  log "Uploading second seed object directly to bucket for the second manifest row"
+  upload_fixture_to_bucket "$second_oid" "$TEST_BUCKET_NAME" "$second_key" "data/seed-upload-second.bin"
+  rm -f data/seed-upload-second.bin
 
   phase "addurl-register"
-  log "Creating pointer+DRS mapping via add-url for pre-existing bucket object (known sha256)"
-  git drs add-url "s3://${TEST_BUCKET_NAME}/${object_key}" "data/from-bucket.bin" --sha256 "$local_oid"
-  known_pointer_oid="$(awk '/^oid sha256:/{print $2}' data/from-bucket.bin | sed 's/^sha256://')"
-  if [[ "$known_pointer_oid" != "$local_oid" ]]; then
-    echo "error: expected known-sha pointer oid to equal real sha256: expected $local_oid got $known_pointer_oid" >&2
+  ALL_OIDS+=("$second_oid")
+  local manifest=".git/add-url-fixtures.tsv"
+  {
+    printf 's3_path\trepo_path\tsha256\tsize_bytes\n'
+    printf 's3://%s/%s\t%s\t%s\t%s\n' "$TEST_BUCKET_NAME" "$object_key" "data/from-bucket.bin" "$local_oid" "$local_size"
+    printf 's3://%s/%s\t%s\t%s\t%s\n' "$TEST_BUCKET_NAME" "$second_key" "data/from-bucket-second.bin" "$second_oid" "$second_size"
+  } >"$manifest"
+  git drs add-url "$manifest" --remote "$REMOTE_NAME" --commit --branch main
+  if [[ "$(git show HEAD:data/from-bucket.bin | awk '/^oid sha256:/{sub(/^oid sha256:/, ""); print}')" != "$local_oid" ]] ||
+     [[ "$(git show HEAD:data/from-bucket-second.bin | awk '/^oid sha256:/{sub(/^oid sha256:/, ""); print}')" != "$second_oid" ]]; then
+    echo "error: committed pointers do not match the manifest checksums" >&2
     exit 1
   fi
-
-  log "Creating pointer+DRS mapping via add-url for pre-existing bucket object (unknown sha256)"
-  git drs add-url "s3://${TEST_BUCKET_NAME}/${unknown_key}" "data/from-bucket-unknown.bin"
-  unknown_pointer_oid="$(awk '/^oid sha256:/{print $2}' data/from-bucket-unknown.bin | sed 's/^sha256://')"
-  if [[ -z "$unknown_pointer_oid" ]]; then
-    echo "error: unknown-sha add-url produced empty pointer oid" >&2
-    exit 1
-  fi
-  if [[ "$unknown_pointer_oid" == "$unknown_real_oid" ]]; then
-    echo "error: unknown-sha add-url unexpectedly used real sha256 (expected placeholder oid)" >&2
-    exit 1
-  fi
-  ALL_OIDS+=("$unknown_pointer_oid")
-
-  git add .gitattributes data/from-bucket.bin data/from-bucket-unknown.bin
-  git commit -m "e2e(add-url): register pre-existing bucket objects (known+unknown sha)" >/dev/null
 
   # Mirror the primary remote e2e behavior so first push doesn't require
   # an upstream tracking branch.
@@ -736,7 +726,7 @@ main() {
       exit 1
     fi
   fi
-  log "Pushing add-url commit + metadata registration via git-drs push"
+  log "Publishing the add-url commit"
   git drs push "$REMOTE_NAME"
 
   phase "download-and-verify"
@@ -777,7 +767,7 @@ main() {
 
   log "Pulling object via git-drs pull"
   if ! git drs pull "$REMOTE_NAME"; then
-    debug_pull_failure_context "$unknown_pointer_oid"
+    debug_pull_failure_context "$second_oid"
     debug_pull_failure_context "$local_oid"
     exit 1
   fi
@@ -793,40 +783,39 @@ main() {
     exit 1
   fi
 
-  pulled_unknown_oid="$(sha256_file data/from-bucket-unknown.bin)"
-  pulled_unknown_size="$(file_size data/from-bucket-unknown.bin)"
-  if [[ "$pulled_unknown_oid" != "$unknown_real_oid" ]]; then
-    echo "error: pulled unknown-sha content hash mismatch: expected $unknown_real_oid got $pulled_unknown_oid" >&2
+  pulled_second_oid="$(sha256_file data/from-bucket-second.bin)"
+  pulled_second_size="$(file_size data/from-bucket-second.bin)"
+  if [[ "$pulled_second_oid" != "$second_oid" ]]; then
+    echo "error: pulled second object content hash mismatch: expected $second_oid got $pulled_second_oid" >&2
     exit 1
   fi
-  if [[ "$pulled_unknown_size" != "$unknown_size" ]]; then
-    echo "error: pulled unknown-sha size mismatch: expected $unknown_size got $pulled_unknown_size" >&2
+  if [[ "$pulled_second_size" != "$second_size" ]]; then
+    echo "error: pulled second object size mismatch: expected $second_size got $pulled_second_size" >&2
     exit 1
   fi
 
   if [[ "$SERVER_MODE" == "remote" ]]; then
-    log "Validating DRS API object lookup by checksum (known-sha case)"
+    log "Validating DRS API object lookup by checksum (first manifest row)"
     resp="$(api_json GET "${API_BASE}/objects/checksum/${local_oid}" "" "200")"
     if [[ "$(jq -r '.id // empty' <<<"$resp")" == "" ]]; then
       echo "error: DRS checksum lookup returned empty id for $local_oid" >&2
       exit 1
     fi
-    log "Validating DRS API object lookup by checksum (unknown-sha synthetic oid case)"
-    resp_unknown="$(api_json GET "${API_BASE}/objects/checksum/${unknown_pointer_oid}" "" "200")"
-    if [[ "$(jq -r '.id // empty' <<<"$resp_unknown")" == "" ]]; then
-      echo "error: DRS checksum lookup returned empty id for synthetic oid $unknown_pointer_oid" >&2
+    log "Validating DRS API object lookup by checksum (second manifest row)"
+    resp_second="$(api_json GET "${API_BASE}/objects/checksum/${second_oid}" "" "200")"
+    if [[ "$(jq -r '.id // empty' <<<"$resp_second")" == "" ]]; then
+      echo "error: DRS checksum lookup returned empty id for $second_oid" >&2
       exit 1
     fi
   fi
 
-  log "SUCCESS: add-url e2e flow passed (known+unknown sha256)"
+  log "SUCCESS: add-url e2e flow passed (two manifest rows)"
   log "- DRS URL:      ${DRS_URL%/}"
   log "- Organization: $ORGANIZATION"
   log "- Project ID:   $PROJECT_ID"
   log "- Bucket:       $TEST_BUCKET_NAME"
   log "- Known OID:    $local_oid"
-  log "- Unknown real: $unknown_real_oid"
-  log "- Unknown ptr:  $unknown_pointer_oid"
+  log "- Second SHA256: $second_oid"
   TEST_OUTCOME="PASS"
 }
 

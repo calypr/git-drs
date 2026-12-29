@@ -149,6 +149,7 @@ func checkoutWithIndexedPointers(ctx context.Context, files []pointerFile, progr
 								receipts = append(receipts, receipt)
 							}
 						}
+						progress.OnCheckoutFinished(toPullFile(f))
 						continue
 					}
 				} else {
@@ -157,6 +158,7 @@ func checkoutWithIndexedPointers(ctx context.Context, files []pointerFile, progr
 						return nil, fmt.Errorf("failed to verify existing checkout file %s: %w", f.Name, compareErr)
 					}
 					if same {
+						progress.OnCheckoutFinished(toPullFile(f))
 						continue
 					}
 				}
@@ -208,6 +210,7 @@ func checkoutWithIndexedPointers(ctx context.Context, files []pointerFile, progr
 		if hasReceipt {
 			receipts = append(receipts, receipt)
 		}
+		progress.OnCheckoutFinished(toPullFile(f))
 	}
 	return receipts, nil
 }

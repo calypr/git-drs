@@ -126,7 +126,7 @@ var Cmd = &cobra.Command{
 		} else {
 			fmt.Fprintf(os.Stdout, "DRS: checking %d new reachable pointer(s) (%d unique object(s)) since synchronization %s\n", len(lfsFiles), uniqueOIDs, state.AckOID[:12])
 		}
-		progress := transferprogress.NewUpload(os.Stderr)
+		progress := transferprogress.NewUpload(cmd.ErrOrStderr())
 		stage = "synchronize DRS objects"
 		log.InfoContext(ctx, "synchronizing DRS objects", "pointers", len(lfsFiles), "objects", uniqueOIDs)
 		ctx = logger.WithHTTPLogger(ctx, log)

@@ -14,6 +14,7 @@ func TestUploadProgressRendererTTY(t *testing.T) {
 	var out bytes.Buffer
 	r := NewUpload(&out)
 	r.base.SetTTY(true)
+	r.base.ttyInterval = 0
 
 	r.OnUploadPlan(upload.UploadPlanSummary{
 		Files: []upload.UploadPlanFile{
@@ -37,10 +38,10 @@ func TestUploadProgressRendererTTY(t *testing.T) {
 	if !strings.Contains(got, "a.bin [============            ]  50.0% 50 B/100 B") {
 		t.Fatalf("expected first file uploading line, got %q", got)
 	}
-	if !strings.Contains(got, "b.bin [                        ]   0.0% 0 B/100 B") {
+	if !strings.Contains(got, "2 files queued for upload") {
 		t.Fatalf("expected second file pending line, got %q", got)
 	}
-	if !strings.Contains(got, "b.bin [========================] 100.0% 100 B/100 B") {
+	if !strings.Contains(got, "Push · 2/2 files uploaded") {
 		t.Fatalf("expected completed second file line, got %q", got)
 	}
 }
@@ -79,6 +80,7 @@ func TestUploadProgressRendererMetadataOnly(t *testing.T) {
 	var out bytes.Buffer
 	r := NewUpload(&out)
 	r.base.SetTTY(true)
+	r.base.ttyInterval = 0
 
 	r.OnMetadataPlan(upload.MetadataPlanSummary{TotalObjects: 3})
 	r.OnMetadataProgress(upload.MetadataProgressEvent{Completed: 0, Total: 3, Phase: upload.MetadataProgressRegistering})
@@ -97,7 +99,8 @@ func TestUploadProgressRendererMetadataOnly(t *testing.T) {
 func TestUploadProgressRendererConcurrentProgress(t *testing.T) {
 	var out bytes.Buffer
 	r := NewUpload(&out)
-	r.base.SetTTY(false)
+	r.base.SetTTY(true)
+	r.base.ttyInterval = 0
 
 	r.OnUploadPlan(upload.UploadPlanSummary{
 		Files: []upload.UploadPlanFile{
@@ -127,8 +130,7 @@ func TestUploadProgressRendererConcurrentProgress(t *testing.T) {
 	wg.Wait()
 	r.Finish()
 
-	got := out.String()
-	if !strings.Contains(got, "a.bin") || !strings.Contains(got, "b.bin") {
-		t.Fatalf("expected both files in concurrent progress output, got %q", got)
+	if got := out.String(); !strings.HasSuffix(got, "Push · 2/2 files uploaded\n") {
+		t.Fatalf("expected both files to complete under concurrent updates, got %q", got)
 	}
 }

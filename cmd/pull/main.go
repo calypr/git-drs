@@ -166,7 +166,8 @@ var Cmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if len(plan.pendingDownloads) == 0 && !hasPlaceholderPointer(plan.cachedFiles) && alreadyHydratedInGit(ctx, pointers, worktreeRoot) {
+		cachedPlaceholders := hasPlaceholderPointer(plan.cachedFiles)
+		if !cachedPlaceholders && len(plan.pendingDownloads) == 0 && alreadyHydratedInGit(ctx, pointers, worktreeRoot) {
 			for _, file := range pointers {
 				progress.OnCompleted(toPullFile(file))
 			}
@@ -197,12 +198,7 @@ var Cmd = &cobra.Command{
 				defer cancel()
 			}
 			if err := flushPendingIndex(flushCtx); err != nil {
-				refreshErr := fmt.Errorf("refresh Git index for completed pull batches: %w", err)
-				if retErr == nil {
-					retErr = refreshErr
-				} else {
-					retErr = errors.Join(retErr, refreshErr)
-				}
+				retErr = errors.Join(retErr, fmt.Errorf("refresh Git index for completed pull batches: %w", err))
 			}
 		}()
 
@@ -258,11 +254,9 @@ var Cmd = &cobra.Command{
 			results: make(map[string]pullDownloadResult),
 		}
 		readOnly := drsCtx != nil && drsCtx.IsReadOnly()
-		if len(plan.pendingDownloads) == 0 && alreadyHydratedInGit(ctx, pointers, worktreeRoot) {
-			if hasPlaceholderPointer(plan.cachedFiles) {
-				if err := savePlaceholderChecksums(ctx, drsCtx, plan.cachedFiles, session.results, objectsRoot, gitPaths.DRSObjectsDir()); err != nil {
-					return err
-				}
+		if cachedPlaceholders && len(plan.pendingDownloads) == 0 && alreadyHydratedInGit(ctx, pointers, worktreeRoot) {
+			if err := savePlaceholderChecksums(ctx, drsCtx, plan.cachedFiles, session.results, objectsRoot, gitPaths.DRSObjectsDir()); err != nil {
+				return err
 			}
 			for _, file := range pointers {
 				progress.OnCompleted(toPullFile(file))
@@ -354,6 +348,9 @@ func planPullSources(ctx context.Context, worktreeRoot, objectsRoot string, poin
 	plan := pullSourcePlan{}
 	uncached := make([]pendingPullDownload, 0, len(pointers))
 	for _, file := range pointers {
+		if err := ctx.Err(); err != nil {
+			return plan, err
+		}
 		cachePath, err := lfs.ObjectPath(objectsRoot, file.Oid)
 		if err != nil {
 			return plan, fmt.Errorf("failed to resolve LFS object path for %s: %w", file.Oid, err)
@@ -412,12 +409,7 @@ func groupPullPointersByOID(files []pointerFile) map[string][]pointerFile {
 
 func filesForPendingPulls(byOID map[string][]pointerFile, pending []pendingPullDownload, verifiedWorktreePaths map[string]struct{}) []pointerFile {
 	selected := make([]pointerFile, 0, len(pending))
-	seen := make(map[string]struct{}, len(pending))
 	for _, item := range pending {
-		if _, ok := seen[item.file.Oid]; ok {
-			continue
-		}
-		seen[item.file.Oid] = struct{}{}
 		for _, file := range byOID[item.file.Oid] {
 			if _, alreadyHydrated := verifiedWorktreePaths[file.Name]; !alreadyHydrated {
 				selected = append(selected, file)
@@ -431,11 +423,7 @@ func hydrateCachedPullFiles(ctx context.Context, drsCtx *remoteruntime.GitContex
 	if err := savePlaceholderChecksums(ctx, drsCtx, files, session.results, objectsRoot, drsObjectsRoot); err != nil {
 		return nil, err
 	}
-	receipts, err := checkoutDownloadedFiles(ctx, files, session.progress, readOnly, objectsRoot, session.results)
-	if err != nil {
-		return nil, err
-	}
-	return receipts, nil
+	return checkoutDownloadedFiles(ctx, files, session.progress, readOnly, objectsRoot, session.results)
 }
 
 func finishCachedPullFiles(ctx context.Context, drsCtx *remoteruntime.GitContext, files []pointerFile, session *pullDownloadSession, objectsRoot, drsObjectsRoot, worktreeRoot string, readOnly bool) error {

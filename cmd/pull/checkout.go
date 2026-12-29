@@ -177,17 +177,19 @@ func verifiedHydratedWorktreeReceipts(ctx context.Context, worktreeRoot string, 
 	if err != nil {
 		return nil, fmt.Errorf("failed to inspect indexed checkout pointers: %w", err)
 	}
-	byPath := make(map[string]pointerFile, len(files))
 	for _, file := range files {
-		byPath[file.Name] = file
-	}
-	for _, name := range paths {
-		file := byPath[name]
-		indexPointer, ok := indexed[name]
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		expected := expectedPointerSHA256(file)
+		if expected == "" || (!file.Placeholder && !lfs.IsDRSURI(file.Oid) && !strings.EqualFold(hash.NormalizeChecksum(file.Oid), expected)) {
+			continue
+		}
+		indexPointer, ok := indexed[file.Name]
 		if !ok || !indexedCheckoutPointerMatches(indexPointer.Info, file) {
 			continue
 		}
-		worktreePath, err := gitrepo.SafeWorktreePath(worktreeRoot, name)
+		worktreePath, err := gitrepo.SafeWorktreePath(worktreeRoot, file.Name)
 		if err != nil {
 			continue
 		}
@@ -195,16 +197,20 @@ func verifiedHydratedWorktreeReceipts(ctx context.Context, worktreeRoot string, 
 		if err != nil || !before.Mode().IsRegular() || before.Size() != file.Size {
 			continue
 		}
-		if err := verifyPointerAtPath(worktreePath, file); err != nil {
+		matches, err := lfs.FileMatchesSHA256Context(ctx, worktreePath, expected)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil || !matches {
 			continue
 		}
 		after, err := os.Lstat(worktreePath)
 		if err != nil || !internalfilter.SameIndexRefreshFile(before, after) {
 			continue
 		}
-		receipt, ok := internalfilter.NewIndexRefreshReceipt(name, file.Oid, expectedPointerSHA256(file), file.Size, after)
+		receipt, ok := internalfilter.NewIndexRefreshReceipt(file.Name, file.Oid, expected, file.Size, after)
 		if ok {
-			receipts[name] = receipt
+			receipts[file.Name] = receipt
 		}
 	}
 	return receipts, nil

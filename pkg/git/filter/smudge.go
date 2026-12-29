@@ -16,6 +16,10 @@ import (
 
 type SmudgeDownloadFunc func(ctx context.Context, oid, cachePath string) error
 
+// ErrSmudgeDownloadUnavailable leaves the pointer in the checkout when no
+// downloader can be initialized for a cache miss.
+var ErrSmudgeDownloadUnavailable = errors.New("smudge downloader unavailable")
+
 func SmudgeContent(ctx context.Context, pathname string, ptr io.Reader, dst io.Writer, logger *slog.Logger, download SmudgeDownloadFunc) error {
 	ptrBytes, tooLarge, err := readSmudgePointer(ptr)
 	if err != nil {
@@ -91,12 +95,15 @@ func smudgeContentBytes(ctx context.Context, objectsRoot, pathname string, ptrBy
 		return fmt.Errorf("smudge: validate cache: %w", validateErr)
 	}
 
-	if download == nil {
+	writePointer := func() error {
 		if logger != nil {
 			logger.Debug("smudge: no downloader configured, writing pointer", "oid", oid)
 		}
 		_, err := dst.Write(ptrBytes)
 		return err
+	}
+	if download == nil {
+		return writePointer()
 	}
 
 	stagePath := cachePath + ".git-drs-smudge"
@@ -112,6 +119,9 @@ func smudgeContentBytes(ctx context.Context, objectsRoot, pathname string, ptrBy
 	}
 
 	if err := download(ctx, oid, stagePath); err != nil {
+		if errors.Is(err, ErrSmudgeDownloadUnavailable) {
+			return writePointer()
+		}
 		return fmt.Errorf("smudge: download oid %s: %w", oid, err)
 	}
 	valid, err = cache.FileMatchesPointer(stagePath, ptrBytes)

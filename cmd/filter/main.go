@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/drs/terra"
@@ -50,31 +51,6 @@ func runFilter(cmd *cobra.Command, _ []string) error {
 
 	logger := logger.GetLogger()
 	logger.Debug("Starting filter")
-	cfg, err := drs.LoadConfig()
-	if err != nil {
-		logger.Debug(fmt.Sprintf("We should probably fix this: %v", err))
-		return fmt.Errorf("filter: load config: %w", err)
-	}
-
-	var drsCtx *drs.Connection
-	var options download.Options
-	var terraResolver terra.Resolver
-
-	remote, err := cfg.GetDefaultRemote()
-	if err != nil {
-		logger.Info("filter: no default remote", "err", err)
-	} else {
-		drsCtx, err = drs.New(cfg, remote, logger)
-		if err != nil {
-			logger.Info("DRS server not configured or unreachable", "err", err)
-		} else if drsCtx.RemoteType == drs.TerraServerType && !filter.ShouldSkipSmudge() {
-			terraResolver, err = terra.New(ctx, drsCtx.Endpoint, drsCtx.HubEndpoint)
-			if err != nil {
-				return fmt.Errorf("filter: create Terra resolver: %w", err)
-			}
-		}
-	}
-
 	gitCommonDir, lfsRoot, err := cache.GetGitRootDirectories(ctx)
 	if err != nil {
 		return fmt.Errorf("filter: resolve LFS root: %w", err)
@@ -82,40 +58,80 @@ func runFilter(cmd *cobra.Command, _ []string) error {
 	logger.Debug("Resolved LFS root directory", "lfsRoot", lfsRoot)
 	objectsRoot := filepath.Join(lfsRoot, "objects")
 	drsObjectsRoot := filepath.Join(gitCommonDir, "drs", "lfs", "objects")
-	if drsCtx != nil {
-		worktreeRoot, err := git.WorktreeRoot(ctx)
-		if err != nil {
-			return fmt.Errorf("filter: resolve worktree root: %w", err)
-		}
-		options = download.NewOptions(cfg.Remotes[remote], objectsRoot, worktreeRoot)
-	}
 	clean, err := filter.NewCleanHandler(ctx, lfsRoot, drsObjectsRoot, logger)
 	if err != nil {
 		return err
 	}
 	f := filter.NewGitFilter(os.Stdin, os.Stdout, logger).
-		OnSmudge(makeSmudgeHandlerWithRoot(drsCtx, terraResolver, objectsRoot, logger, options)).
+		OnSmudge(makeSmudgeHandlerWithRoot(objectsRoot, logger, func(ctx context.Context) (filter.SmudgeDownloadFunc, error) {
+			return loadSmudgeDownload(ctx, objectsRoot, logger)
+		})).
 		OnClean(clean)
 
 	return f.Run(ctx)
 }
 
-// --------------------------------------------------------------------------
-// Smudge handler — checkout: LFS pointer → real file content
-// --------------------------------------------------------------------------
+func loadSmudgeDownload(ctx context.Context, objectsRoot string, log *slog.Logger) (filter.SmudgeDownloadFunc, error) {
+	cfg, err := drs.LoadConfig()
+	if err != nil {
+		return nil, fmt.Errorf("filter: load config: %w", err)
+	}
 
-func makeSmudgeHandlerWithRoot(drsCtx *drs.Connection, terraResolver terra.Resolver, objectsRoot string, logger *slog.Logger, options download.Options) filter.SmudgeFunc {
-	return func(ctx context.Context, req filter.FilterRequest, ptr io.Reader, dst io.Writer) error {
-		logger.Debug("smudge handler invoked", "pathname", req.Pathname)
-		var downloadFn filter.SmudgeDownloadFunc
-		if drsCtx != nil && !filter.ShouldSkipSmudge() {
-			downloadFn = func(callCtx context.Context, oid, cachePath string) error {
-				if terraResolver != nil {
-					return download.TerraToCache(callCtx, terraResolver, pointer.NormalizeDRSURI(oid), cachePath)
-				}
-				return download.ToCache(download.WithResumableDownload(callCtx), drsCtx, options, oid, cachePath)
-			}
+	remote, err := cfg.GetDefaultRemote()
+	if err != nil {
+		log.Info("filter: no default remote", "error", err)
+		return nil, nil
+	}
+	connection, err := drs.New(cfg, remote, log)
+	if err != nil {
+		log.Info("filter: DRS remote unavailable", "error", err)
+		return nil, nil
+	}
+	var resolver terra.Resolver
+	if connection.RemoteType == drs.TerraServerType {
+		resolver, err = terra.New(ctx, connection.Endpoint, connection.HubEndpoint)
+		if err != nil {
+			return nil, fmt.Errorf("filter: create Terra resolver: %w", err)
 		}
-		return filter.SmudgeContentWithObjectsRoot(ctx, objectsRoot, req.Pathname, ptr, dst, logger, downloadFn)
+	}
+	root, err := git.WorktreeRoot(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("filter: resolve worktree root: %w", err)
+	}
+	return smudgeDownload(connection, resolver, download.NewOptions(cfg.Remotes[remote], objectsRoot, root)), nil
+}
+
+func smudgeDownload(connection *drs.Connection, resolver terra.Resolver, options download.Options) filter.SmudgeDownloadFunc {
+	return func(ctx context.Context, oid, cachePath string) error {
+		if resolver != nil {
+			return download.TerraToCache(ctx, resolver, pointer.NormalizeDRSURI(oid), cachePath)
+		}
+		return download.ToCache(download.WithResumableDownload(ctx), connection, options, oid, cachePath)
+	}
+}
+
+func makeSmudgeHandlerWithRoot(objectsRoot string, log *slog.Logger, load func(context.Context) (filter.SmudgeDownloadFunc, error)) filter.SmudgeFunc {
+	var once sync.Once
+	var remoteDownload filter.SmudgeDownloadFunc
+	var remoteErr error
+	downloadOnMiss := func(ctx context.Context, oid, cachePath string) error {
+		once.Do(func() {
+			remoteDownload, remoteErr = load(ctx)
+		})
+		if remoteErr != nil {
+			return remoteErr
+		}
+		if remoteDownload == nil {
+			return filter.ErrSmudgeDownloadUnavailable
+		}
+		return remoteDownload(ctx, oid, cachePath)
+	}
+	return func(ctx context.Context, req filter.FilterRequest, ptr io.Reader, dst io.Writer) error {
+		log.Debug("smudge handler invoked", "pathname", req.Pathname)
+		var downloadFn filter.SmudgeDownloadFunc
+		if !filter.ShouldSkipSmudge() {
+			downloadFn = downloadOnMiss
+		}
+		return filter.SmudgeContentWithObjectsRoot(ctx, objectsRoot, req.Pathname, ptr, dst, log, downloadFn)
 	}
 }

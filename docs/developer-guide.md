@@ -139,6 +139,10 @@ Git clean/smudge/filter-process integration is handled by the current filter sta
 
 These commands use `pkg/git/filter` for Git integration and `pkg/transfer/download` to acquire missing payloads.
 
+The long-running filter resolves its DRS remote on the first cache miss
+that requires a download. Clean requests, cache hits, and smudge skips can
+finish using local state.
+
 ## Pre-commit hook
 
 `git drs init` installs a local hook that runs `git drs precommit`. The hook

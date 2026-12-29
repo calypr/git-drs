@@ -9,11 +9,8 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
-	"path/filepath"
-	"time"
 
 	"github.com/calypr/git-drs/internal/lfs"
-	"github.com/gofrs/flock"
 )
 
 type SmudgeDownloadFunc func(ctx context.Context, oid, cachePath string) error
@@ -101,19 +98,12 @@ func smudgeContentBytes(ctx context.Context, objectsRoot, pathname string, ptrBy
 		return err
 	}
 
-	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
-		return fmt.Errorf("smudge: mkdir for cache path: %w", err)
-	}
-
 	stagePath := cachePath + ".git-drs-smudge"
-	lock := flock.New(stagePath + ".lock")
-	defer lock.Close()
-	if _, err := lock.TryLockContext(ctx, 100*time.Millisecond); err != nil {
+	lock, err := lfs.LockDownload(ctx, cachePath)
+	if err != nil {
 		return fmt.Errorf("smudge: acquire cache lock: %w", err)
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
+	defer lock.Close()
 	if valid, err := lfs.FileMatchesPointer(cachePath, ptrBytes); err == nil && valid {
 		return copyObjectToWriter(cachePath, dst)
 	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {

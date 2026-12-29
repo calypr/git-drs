@@ -8,8 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/drs/lookup"
-	localdrsobject "github.com/calypr/git-drs/pkg/drs/record"
+	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
@@ -37,9 +36,9 @@ func (s *batchSyncSession) lookupScopedPresence() (map[string]bool, error) {
 	for idx, batch := range batches {
 		s.status("DRS: checking remote metadata existence batch %d/%d (%d object(s))", idx+1, len(batches), len(batch))
 		s.debug("metadata existence lookup batch", "batch", idx+1, "batches", len(batches), "size", len(batch))
-		missing, err := lookup.MissingSHA256ForScope(s.ctx, s.rt.API.Client, s.rt.API.Organization, s.rt.API.ProjectId, batch)
+		missing, err := drs.MissingSHA256ForScope(s.ctx, s.rt.API.Client, s.rt.API.Organization, s.rt.API.ProjectId, batch)
 		if err != nil {
-			if errors.Is(err, lookup.ErrBulkMissingSHA256Unsupported) {
+			if errors.Is(err, drs.ErrBulkMissingSHA256Unsupported) {
 				s.status("DRS: remote Syfon does not support bulk SHA-256 existence checks; falling back to legacy metadata lookup")
 				s.debug("bulk missing sha256 endpoint unsupported; using legacy metadata lookup")
 				return nil, nil
@@ -48,10 +47,10 @@ func (s *batchSyncSession) lookupScopedPresence() (map[string]bool, error) {
 		}
 		missingSet := make(map[string]struct{}, len(missing))
 		for _, oid := range missing {
-			missingSet[strings.ToLower(localdrsobject.NormalizeOid(oid))] = struct{}{}
+			missingSet[strings.ToLower(drs.NormalizeOid(oid))] = struct{}{}
 		}
 		for _, oid := range batch {
-			_, isMissing := missingSet[strings.ToLower(localdrsobject.NormalizeOid(oid))]
+			_, isMissing := missingSet[strings.ToLower(drs.NormalizeOid(oid))]
 			present[oid] = !isMissing
 		}
 	}
@@ -78,7 +77,7 @@ func (s *batchSyncSession) lookupMetadata(scopedPresence map[string]bool) error 
 		s.status("DRS: checking reusable metadata for %d missing object(s)", len(missingOIDs))
 		for idx, batch := range chunkStrings(missingOIDs, metadataLookupBatchSize) {
 			s.debug("reusable metadata lookup batch", "batch", idx+1, "batches", (len(missingOIDs)+metadataLookupBatchSize-1)/metadataLookupBatchSize, "size", len(batch))
-			objectsByHash, err := lookup.ObjectsByHashes(s.ctx, s.rt.API.Client, batch)
+			objectsByHash, err := drs.ObjectsByHashes(s.ctx, s.rt.API.Client, batch)
 			if err != nil {
 				return fmt.Errorf("reusable metadata lookup failed: %w", err)
 			}
@@ -101,13 +100,13 @@ func (s *batchSyncSession) lookupMetadata(scopedPresence map[string]bool) error 
 			urlOIDs = append(urlOIDs, oid)
 			continue
 		}
-		localObj, err := localdrsobject.ReadObject(s.rt.DRSObjectsRoot, oid)
+		localObj, err := drs.ReadObject(s.rt.DRSObjectsRoot, oid)
 		if err == nil && localObj != nil && firstAccessURL(localObj) != "" {
 			urlOIDs = append(urlOIDs, oid)
 		}
 	}
 	for _, batch := range chunkStrings(urlOIDs, metadataLookupBatchSize) {
-		objectsByHash, err := lookup.ObjectsByHashesForScope(s.ctx, s.rt.API.Client, s.rt.API.Organization, s.rt.API.ProjectId, batch)
+		objectsByHash, err := drs.ObjectsByHashesForScope(s.ctx, s.rt.API.Client, s.rt.API.Organization, s.rt.API.ProjectId, batch)
 		if err != nil {
 			return fmt.Errorf("targeted metadata lookup failed: %w", err)
 		}
@@ -123,7 +122,7 @@ func (s *batchSyncSession) lookupMetadataLegacy() error {
 	for idx, batch := range batches {
 		s.status("DRS: checking remote metadata batch %d/%d (%d checksum(s), one Syfon request)", idx+1, len(batches), len(batch))
 		s.debug("metadata lookup batch", "batch", idx+1, "batches", len(batches), "size", len(batch))
-		objectsByHash, err := lookup.ObjectsByHashes(s.ctx, s.rt.API.Client, batch)
+		objectsByHash, err := drs.ObjectsByHashes(s.ctx, s.rt.API.Client, batch)
 		if err != nil {
 			return fmt.Errorf("batch hash lookup failed: %w", err)
 		}
@@ -132,7 +131,7 @@ func (s *batchSyncSession) lookupMetadataLegacy() error {
 		}
 	}
 	for _, oid := range s.oids {
-		if match, err := lookup.FindMatchingRecord(s.existingByHash[oid], s.rt.Scope.Organization, s.rt.Scope.Project); err == nil && match != nil {
+		if match, err := drs.FindMatchingRecord(s.existingByHash[oid], s.rt.Scope.Organization, s.rt.Scope.Project); err == nil && match != nil {
 			s.presentInScope[oid] = true
 		}
 	}
@@ -185,7 +184,7 @@ func (s *batchSyncSession) planMetadataRegistration() ([]pushRegistration, error
 		s.drsObjByOID[oid] = obj
 
 		if s.presentInScope[oid] {
-			match, matchErr := lookup.FindMatchingRecord(recs, s.rt.Scope.Organization, s.rt.Scope.Project)
+			match, matchErr := drs.FindMatchingRecord(recs, s.rt.Scope.Organization, s.rt.Scope.Project)
 			if matchErr != nil || match == nil {
 				if s.rt.Tuning.ForceUpload {
 					return nil, fmt.Errorf("force upload requires the existing scoped record for oid %s", oid)
@@ -193,7 +192,7 @@ func (s *batchSyncSession) planMetadataRegistration() ([]pushRegistration, error
 				return nil, fmt.Errorf("cannot resolve the existing scoped record for oid %s", oid)
 			}
 			s.drsObjByOID[oid] = match
-			if localObj, readErr := localdrsobject.ReadObject(s.rt.DRSObjectsRoot, oid); readErr == nil {
+			if localObj, readErr := drs.ReadObject(s.rt.DRSObjectsRoot, oid); readErr == nil {
 				if localURL := firstAccessURL(localObj); localURL != "" && localURL != firstAccessURL(match) {
 					obj.Id = match.Id
 					s.drsObjByOID[oid] = obj
@@ -219,14 +218,14 @@ func (s *batchSyncSession) planMetadataRegistration() ([]pushRegistration, error
 			s.uploadRequired[oid] = true
 			continue
 		}
-		if match, err := lookup.FindMatchingRecord(recs, s.rt.Scope.Organization, s.rt.Scope.Project); err == nil && match != nil {
+		if match, err := drs.FindMatchingRecord(recs, s.rt.Scope.Organization, s.rt.Scope.Project); err == nil && match != nil {
 			s.presentInScope[oid] = true
 			// The record is normally already registered in this scope, so avoid
 			// rewriting it on every push. An explicit local access URL (for
 			// example one created by add-url) is an intentional metadata change,
 			// however, and must be propagated even when the server can already
 			// resolve the object by checksum.
-			localObj, readErr := localdrsobject.ReadObject(s.rt.DRSObjectsRoot, oid)
+			localObj, readErr := drs.ReadObject(s.rt.DRSObjectsRoot, oid)
 			localSHA256 := objectSHA256(obj)
 			if s.filesByOID[oid].info.Placeholder && readErr != nil && (localSHA256 == "" || strings.EqualFold(localSHA256, oid)) {
 				s.drsObjByOID[oid] = match
@@ -237,7 +236,7 @@ func (s *batchSyncSession) planMetadataRegistration() ([]pushRegistration, error
 			if readErr == nil && localObj != nil {
 				localURL = firstAccessURL(localObj)
 			}
-			placeholderRegistered := !s.filesByOID[oid].info.Placeholder || localdrsobject.HasPlaceholderChecksum(match, oid)
+			placeholderRegistered := !s.filesByOID[oid].info.Placeholder || drs.HasPlaceholderChecksum(match, oid)
 			remoteSHA256 := objectSHA256(match)
 			if localSHA256 != "" && remoteSHA256 != "" && !strings.EqualFold(localSHA256, remoteSHA256) {
 				return nil, fmt.Errorf("local sha256 %s conflicts with remote sha256 %s for placeholder oid %s", localSHA256, remoteSHA256, oid)
@@ -396,15 +395,15 @@ func sameOptionalString(requested, registered *string) bool {
 }
 
 func (s *batchSyncSession) metadataRecordForOID(oid string, obj *drsapi.DrsObject) internalapi.InternalRecord {
-	record := localdrsobject.ConvertToInternalRecord(obj, s.rt.Scope.Organization, s.rt.Scope.Project)
+	record := drs.ConvertToInternalRecord(obj, s.rt.Scope.Organization, s.rt.Scope.Project)
 	if s.filesByOID[oid].info.Placeholder {
-		hashes := internalapi.HashInfo{"git-drs-placeholder": localdrsobject.PlaceholderChecksumValue(oid)}
+		hashes := internalapi.HashInfo{"git-drs-placeholder": drs.PlaceholderChecksumValue(oid)}
 		if record.Hashes != nil {
 			for checksumType, checksum := range *record.Hashes {
 				if strings.EqualFold(strings.TrimSpace(checksumType), "git-drs-placeholder") {
 					continue
 				}
-				if strings.EqualFold(checksumType, "sha256") && localdrsobject.NormalizeOid(checksum) == oid {
+				if strings.EqualFold(checksumType, "sha256") && drs.NormalizeOid(checksum) == oid {
 					continue
 				}
 				hashes[checksumType] = checksum
@@ -457,7 +456,7 @@ func (s *batchSyncSession) buildReusableScopedObject(oid string, existing *drsap
 
 func (s *batchSyncSession) getOrCreateDRSObjectCandidate(oid string) (*drsapi.DrsObject, error) {
 	file := s.filesByOID[oid].info
-	if localObj, err := localdrsobject.ReadObject(s.rt.DRSObjectsRoot, oid); err == nil && localObj != nil {
+	if localObj, err := drs.ReadObject(s.rt.DRSObjectsRoot, oid); err == nil && localObj != nil {
 		obj, err := scopedDRSObjectForPush(s.rt, oid, file.Name, file.Size, localObj)
 		if err != nil {
 			return nil, err
@@ -495,12 +494,12 @@ func scopedDRSObjectForPush(rt *pushRuntime, oid string, path string, size int64
 		name = oid
 	}
 
-	did := uuid.NewSHA1(localdrsobject.UUIDNamespace, []byte(fmt.Sprintf("%s:%s", rt.Scope.Project, localdrsobject.NormalizeOid(oid)))).String()
+	did := uuid.NewSHA1(drs.UUIDNamespace, []byte(fmt.Sprintf("%s:%s", rt.Scope.Project, drs.NormalizeOid(oid)))).String()
 	if existing != nil && existing.Id != "" {
 		did = existing.Id
 	}
 
-	obj, err := localdrsobject.BuildWithPrefix(name, oid, size, did, rt.Scope.Bucket, rt.Scope.Organization, rt.Scope.Project, rt.Scope.StoragePref)
+	obj, err := drs.BuildWithPrefix(name, oid, size, did, rt.Scope.Bucket, rt.Scope.Organization, rt.Scope.Project, rt.Scope.StoragePref)
 	if err != nil {
 		return nil, err
 	}

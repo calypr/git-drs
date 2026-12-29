@@ -1,11 +1,9 @@
 package pull
 
 import (
-	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
-	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
-	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
-	"github.com/calypr/git-drs/pkg/gitrepo/pathspec"
-	gitpointer "github.com/calypr/git-drs/pkg/gitrepo/pointer"
+	"github.com/calypr/git-drs/pkg/git"
+	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/pointer"
 
 	"context"
 	"crypto/sha256"
@@ -24,15 +22,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
-	"github.com/calypr/git-drs/pkg/drs/lookup"
-	localdrsobject "github.com/calypr/git-drs/pkg/drs/record"
+	"github.com/calypr/git-drs/pkg/drs"
 
-	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
+	"github.com/calypr/git-drs/pkg/git/filter"
 
 	"github.com/calypr/git-drs/pkg/logger"
 
-	"github.com/calypr/git-drs/pkg/drs/connection"
 	"github.com/calypr/git-drs/pkg/drs/terra"
 	"github.com/calypr/git-drs/pkg/transfer/download"
 	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
@@ -53,17 +48,19 @@ const (
 )
 
 var (
-	loadCfg         = config.LoadConfig
-	resolveRemote   = func(cfg *config.Config, name string) (config.Remote, error) { return cfg.GetRemoteOrDefault(name) }
-	newRemoteClient = func(cfg *config.Config, remote config.Remote, logger *slog.Logger) (*connection.Connection, error) {
-		return connection.New(cfg, remote, logger)
+	loadCfg       = drs.LoadConfig
+	resolveRemote = func(cfg *drs.Config, name string) (drs.Remote, error) {
+		return cfg.GetRemoteOrDefault(name)
+	}
+	newRemoteClient = func(cfg *drs.Config, remote drs.Remote, logger *slog.Logger) (*drs.Connection, error) {
+		return drs.New(cfg, remote, logger)
 	}
 	newTerraResolver     = terra.New
 	runPullDownloadBatch = func(ctx context.Context, session *pullDownloadSession, batch []pendingPullDownload, single bool) error {
 		return session.downloadBatch(ctx, batch, single)
 	}
-	loadWorktreeInventory = gitinventory.GetTrackedLfsFilesAt
-	loadWorktreeFile      = gitinventory.GetTrackedLfsFileAt
+	loadWorktreeInventory = lfs.GetTrackedLfsFilesAt
+	loadWorktreeFile      = lfs.GetTrackedLfsFileAt
 )
 
 var Cmd = &cobra.Command{
@@ -86,7 +83,7 @@ var Cmd = &cobra.Command{
 		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
 
-		inventoryRoot, err := gitpaths.WorktreeRoot(ctx)
+		inventoryRoot, err := git.WorktreeRoot(ctx)
 		if err != nil {
 			return fmt.Errorf("failed to resolve checkout worktree root: %w", err)
 		}
@@ -103,9 +100,9 @@ var Cmd = &cobra.Command{
 			directory = currentDirectory
 			selectionRecursive = true
 		}
-		var inventory map[string]gitinventory.LfsFileInfo
+		var inventory map[string]lfs.LfsFileInfo
 		if directory != "" {
-			inventory, err = gitinventory.GetTrackedLfsFilesInDirectory(ctx, inventoryRoot, directory, selectionRecursive)
+			inventory, err = lfs.GetTrackedLfsFilesInDirectory(ctx, inventoryRoot, directory, selectionRecursive)
 			if err != nil {
 				return fmt.Errorf("failed to discover pointer files in directory %q: %w", directory, err)
 			}
@@ -114,7 +111,7 @@ var Cmd = &cobra.Command{
 			if err != nil {
 				return fmt.Errorf("failed to discover pointer file %q in worktree: %w", path, err)
 			}
-			inventory = make(map[string]gitinventory.LfsFileInfo, 1)
+			inventory = make(map[string]lfs.LfsFileInfo, 1)
 			if found {
 				inventory[info.Name] = info
 			}
@@ -125,7 +122,7 @@ var Cmd = &cobra.Command{
 				return fmt.Errorf("failed to discover pointer files in worktree: %w", err)
 			}
 		}
-		gitPaths, err := gitpaths.ResolveRepositoryPaths(ctx)
+		gitPaths, err := git.ResolveRepositoryPaths(ctx)
 		if err != nil {
 			return fmt.Errorf("failed to resolve Git repository paths: %w", err)
 		}
@@ -149,7 +146,7 @@ var Cmd = &cobra.Command{
 			return nil
 		}
 
-		objectsRoot, err := gitcache.ResolveObjectsRoot(ctx)
+		objectsRoot, err := lfs.ResolveObjectsRoot(ctx)
 		if err != nil {
 			return fmt.Errorf("failed to resolve LFS objects root: %w", err)
 		}
@@ -175,7 +172,7 @@ var Cmd = &cobra.Command{
 			return nil
 		}
 		var pendingIndexFiles []pointerFile
-		var pendingIndexReceipts []internalfilter.IndexRefreshReceipt
+		var pendingIndexReceipts []filter.IndexRefreshReceipt
 		flushPendingIndex := func(flushCtx context.Context) error {
 			if len(pendingIndexFiles) == 0 {
 				return nil
@@ -203,7 +200,7 @@ var Cmd = &cobra.Command{
 			}
 		}()
 
-		var drsCtx *connection.Connection
+		var drsCtx *drs.Connection
 		var anvil terra.Resolver
 		var downloadOptions download.Options
 		// Cached payloads still need the remote's checkout mode (for example,
@@ -215,9 +212,9 @@ var Cmd = &cobra.Command{
 			if err != nil {
 				return fmt.Errorf("error loading config: %v", err)
 			}
-			var remote config.Remote
+			var remote drs.Remote
 			if len(args) > 0 {
-				remote = config.Remote(args[0])
+				remote = drs.Remote(args[0])
 			} else {
 				remote, err = resolveRemote(cfg, "")
 				if err != nil {
@@ -337,7 +334,7 @@ type pointerFile struct {
 type pullSourcePlan struct {
 	cachedFiles      []pointerFile
 	worktreeFiles    []pointerFile
-	worktreeReceipts []internalfilter.IndexRefreshReceipt
+	worktreeReceipts []filter.IndexRefreshReceipt
 	pendingDownloads []pendingPullDownload
 }
 
@@ -348,7 +345,7 @@ func planPullSources(ctx context.Context, worktreeRoot, objectsRoot string, poin
 		if err := ctx.Err(); err != nil {
 			return plan, err
 		}
-		cachePath, err := gitcache.ObjectPath(objectsRoot, file.Oid)
+		cachePath, err := lfs.ObjectPath(objectsRoot, file.Oid)
 		if err != nil {
 			return plan, fmt.Errorf("failed to resolve LFS object path for %s: %w", file.Oid, err)
 		}
@@ -416,14 +413,14 @@ func filesForPendingPulls(byOID map[string][]pointerFile, pending []pendingPullD
 	return selected
 }
 
-func hydrateCachedPullFiles(ctx context.Context, drsCtx *connection.Connection, files []pointerFile, session *pullDownloadSession, objectsRoot, drsObjectsRoot string, readOnly bool) ([]internalfilter.IndexRefreshReceipt, error) {
+func hydrateCachedPullFiles(ctx context.Context, drsCtx *drs.Connection, files []pointerFile, session *pullDownloadSession, objectsRoot, drsObjectsRoot string, readOnly bool) ([]filter.IndexRefreshReceipt, error) {
 	if err := savePlaceholderChecksums(ctx, drsCtx, files, session.results, objectsRoot, drsObjectsRoot); err != nil {
 		return nil, err
 	}
 	return checkoutDownloadedFiles(ctx, files, session.progress, readOnly, objectsRoot, session.results)
 }
 
-func finishCachedPullFiles(ctx context.Context, drsCtx *connection.Connection, files []pointerFile, session *pullDownloadSession, objectsRoot, drsObjectsRoot, worktreeRoot string, readOnly bool) error {
+func finishCachedPullFiles(ctx context.Context, drsCtx *drs.Connection, files []pointerFile, session *pullDownloadSession, objectsRoot, drsObjectsRoot, worktreeRoot string, readOnly bool) error {
 	receipts, err := hydrateCachedPullFiles(ctx, drsCtx, files, session, objectsRoot, drsObjectsRoot, readOnly)
 	if err != nil {
 		return err
@@ -438,17 +435,17 @@ func finishCachedPullFiles(ctx context.Context, drsCtx *connection.Connection, f
 	return nil
 }
 
-func refreshPullFiles(ctx context.Context, worktreeRoot string, files []pointerFile, receipts []internalfilter.IndexRefreshReceipt) error {
+func refreshPullFiles(ctx context.Context, worktreeRoot string, files []pointerFile, receipts []filter.IndexRefreshReceipt) error {
 	if len(files) == 0 {
 		return nil
 	}
 	return refreshGitIndexForHydratedFiles(ctx, worktreeRoot, files, receipts)
 }
 
-func collectPointerFiles(inventory map[string]gitinventory.LfsFileInfo, patterns []string, drsObjectsRoot string) []pointerFile {
+func collectPointerFiles(inventory map[string]lfs.LfsFileInfo, patterns []string, drsObjectsRoot string) []pointerFile {
 	keys := make([]string, 0, len(inventory))
 	for path := range inventory {
-		if !pathspec.MatchesAnyPattern(path, patterns) {
+		if !git.MatchesAnyPattern(path, patterns) {
 			continue
 		}
 		keys = append(keys, path)
@@ -460,7 +457,7 @@ func collectPointerFiles(inventory map[string]gitinventory.LfsFileInfo, patterns
 		info := inventory[path]
 		sha256 := info.SHA256
 		if info.Placeholder && sha256 == "" {
-			if obj, err := localdrsobject.ReadObject(drsObjectsRoot, info.Oid); err == nil {
+			if obj, err := drs.ReadObject(drsObjectsRoot, info.Oid); err == nil {
 				sha256 = objectSHA256(obj)
 			}
 		}
@@ -596,7 +593,7 @@ func verifyPointerAtPathWithProgress(path string, file pointerFile, onProgress f
 	if info.IsDir() || (file.Size >= 0 && info.Size() != file.Size) {
 		return fmt.Errorf("object at %s does not match expected oid/size", path)
 	}
-	checkOID := strings.TrimSpace(expectedOID) != "" && !gitpointer.IsDRSURI(expectedOID)
+	checkOID := strings.TrimSpace(expectedOID) != "" && !pointer.IsDRSURI(expectedOID)
 	if !checkOID && file.SHA256 == "" {
 		return nil
 	}
@@ -758,7 +755,7 @@ func objectSHA256(obj *drsapi.DrsObject) string {
 	return ""
 }
 
-func savePlaceholderChecksums(ctx context.Context, drsCtx *connection.Connection, files []pointerFile, downloads map[string]pullDownloadResult, objectsRoot, drsObjectsRoot string) error {
+func savePlaceholderChecksums(ctx context.Context, drsCtx *drs.Connection, files []pointerFile, downloads map[string]pullDownloadResult, objectsRoot, drsObjectsRoot string) error {
 	saved := make(map[string]string)
 	for i := range files {
 		file := &files[i]
@@ -769,7 +766,7 @@ func savePlaceholderChecksums(ctx context.Context, drsCtx *connection.Connection
 			file.SHA256 = actual
 			continue
 		}
-		cachePath, err := gitcache.ObjectPath(objectsRoot, file.Oid)
+		cachePath, err := lfs.ObjectPath(objectsRoot, file.Oid)
 		if err != nil {
 			return err
 		}
@@ -784,7 +781,7 @@ func savePlaceholderChecksums(ctx context.Context, drsCtx *connection.Connection
 		saved[file.Oid] = actual
 
 		var obj drsapi.DrsObject
-		local, localErr := localdrsobject.ReadObject(drsObjectsRoot, file.Oid)
+		local, localErr := drs.ReadObject(drsObjectsRoot, file.Oid)
 		if localErr == nil {
 			obj = *local
 		}
@@ -795,7 +792,7 @@ func savePlaceholderChecksums(ctx context.Context, drsCtx *connection.Connection
 			prefetched = *record
 		}
 		if !remoteFound && objectSHA256(&obj) == "" && drsCtx != nil && drsCtx.Client != nil {
-			records, err := lookup.ObjectsByHashForScope(ctx, drsCtx.Client, drsCtx.Organization, drsCtx.ProjectId, file.Oid)
+			records, err := drs.ObjectsByHashForScope(ctx, drsCtx.Client, drsCtx.Organization, drsCtx.ProjectId, file.Oid)
 			if err != nil {
 				return fmt.Errorf("resolve placeholder oid %s before saving sha256: %w", file.Oid, err)
 			}
@@ -826,7 +823,7 @@ func savePlaceholderChecksums(ctx context.Context, drsCtx *connection.Connection
 			}
 		}
 		obj.Checksums = append(checksums, drsapi.Checksum{Type: "sha256", Checksum: actual})
-		if err := localdrsobject.WriteObject(drsObjectsRoot, &obj, file.Oid); err != nil {
+		if err := drs.WriteObject(drsObjectsRoot, &obj, file.Oid); err != nil {
 			return fmt.Errorf("save sha256 for placeholder oid %s: %w", file.Oid, err)
 		}
 		rememberVerifiedPath(cachePath, *file)

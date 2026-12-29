@@ -14,11 +14,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/calypr/git-drs/pkg/drs/connection"
-	"github.com/calypr/git-drs/pkg/drs/lookup"
-	"github.com/calypr/git-drs/pkg/drs/record"
-	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
-	gitpointer "github.com/calypr/git-drs/pkg/gitrepo/pointer"
+	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/pointer"
 
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/calypr/syfon/client/apierror"
@@ -36,11 +34,11 @@ var defaultOptions = sydownload.DownloadOptions{
 	ChunkSize:          64 * 1024 * 1024,
 }
 
-func resolveAccessByHash(ctx context.Context, drsCtx *connection.Connection, options Options, checksum string) (ResolvedAccess, *drsapi.DrsObject, error) {
+func resolveAccessByHash(ctx context.Context, drsCtx *drs.Connection, options Options, checksum string) (ResolvedAccess, *drsapi.DrsObject, error) {
 	if drsCtx == nil {
 		return ResolvedAccess{}, nil, fmt.Errorf("DRS client unavailable")
 	}
-	records, err := lookup.ObjectsByHashForScope(ctx, drsCtx.Client, drsCtx.Organization, drsCtx.ProjectId, checksum)
+	records, err := drs.ObjectsByHashForScope(ctx, drsCtx.Client, drsCtx.Organization, drsCtx.ProjectId, checksum)
 	if err != nil {
 		return ResolvedAccess{}, nil, err
 	}
@@ -58,7 +56,7 @@ func resolveAccessByHash(ctx context.Context, drsCtx *connection.Connection, opt
 	return access, &match, nil
 }
 
-func resolveAccessByURI(ctx context.Context, drsCtx *connection.Connection, options Options, drsURI string) (ResolvedAccess, *drsapi.DrsObject, error) {
+func resolveAccessByURI(ctx context.Context, drsCtx *drs.Connection, options Options, drsURI string) (ResolvedAccess, *drsapi.DrsObject, error) {
 	if strings.HasPrefix(drsURI, "//") {
 		drsURI = "drs:" + drsURI
 	}
@@ -77,7 +75,7 @@ func resolveAccessByURI(ctx context.Context, drsCtx *connection.Connection, opti
 }
 
 // getObjectByURI resolves local Syfon DRS URIs by their object ID.
-func getObjectByURI(ctx context.Context, drsCtx *connection.Connection, drsURI string) (drsapi.DrsObject, error) {
+func getObjectByURI(ctx context.Context, drsCtx *drs.Connection, drsURI string) (drsapi.DrsObject, error) {
 	if drsCtx == nil {
 		return drsapi.DrsObject{}, fmt.Errorf("DRS client unavailable")
 	}
@@ -89,10 +87,10 @@ func getObjectByURI(ctx context.Context, drsCtx *connection.Connection, drsURI s
 	if uriErr == nil && endpointErr == nil && strings.EqualFold(uri.Scheme, "drs") && endpoint.Host != "" && strings.EqualFold(uri.Host, endpoint.Host) && strings.Trim(uri.Path, "/") != "" {
 		drsURI = strings.Trim(uri.Path, "/")
 	}
-	return lookup.GetObject(ctx, drsCtx.Client, drsURI)
+	return drs.GetObject(ctx, drsCtx.Client, drsURI)
 }
 
-func ToCache(ctx context.Context, drsCtx *connection.Connection, options Options, oid, cachePath string) error {
+func ToCache(ctx context.Context, drsCtx *drs.Connection, options Options, oid, cachePath string) error {
 	access, obj, err := resolveObjectAccess(ctx, drsCtx, options, oid)
 	if err != nil {
 		return err
@@ -100,8 +98,8 @@ func ToCache(ctx context.Context, drsCtx *connection.Connection, options Options
 	return resolvedToCache(ctx, drsCtx, options, oid, cachePath, obj, access)
 }
 
-func resolveObjectAccess(ctx context.Context, drsCtx *connection.Connection, options Options, oid string) (ResolvedAccess, *drsapi.DrsObject, error) {
-	if gitpointer.IsDRSURI(oid) {
+func resolveObjectAccess(ctx context.Context, drsCtx *drs.Connection, options Options, oid string) (ResolvedAccess, *drsapi.DrsObject, error) {
+	if pointer.IsDRSURI(oid) {
 		return resolveAccessByURI(ctx, drsCtx, options, oid)
 	}
 	return resolveAccessByHash(ctx, drsCtx, options, oid)
@@ -111,7 +109,7 @@ func resolveObjectAccess(ctx context.Context, drsCtx *connection.Connection, opt
 // the requested destination. Unlike ToCache, this does not use
 // the Git-LFS object cache and is intended for callers that are not operating
 // on a Git checkout.
-func ToPath(ctx context.Context, drsCtx *connection.Connection, options Options, oid, dstPath string) error {
+func ToPath(ctx context.Context, drsCtx *drs.Connection, options Options, oid, dstPath string) error {
 	access, match, err := resolveAccessByHash(ctx, drsCtx, options, oid)
 	if err != nil {
 		return err
@@ -119,14 +117,14 @@ func ToPath(ctx context.Context, drsCtx *connection.Connection, options Options,
 	return ResolvedToPath(ctx, drsCtx, options, oid, dstPath, match, access, defaultOptions)
 }
 
-func resolvedToCache(ctx context.Context, drsCtx *connection.Connection, options Options, oid, cachePath string, obj *drsapi.DrsObject, access ResolvedAccess) error {
+func resolvedToCache(ctx context.Context, drsCtx *drs.Connection, options Options, oid, cachePath string, obj *drsapi.DrsObject, access ResolvedAccess) error {
 	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
 		return fmt.Errorf("mkdir for cache path: %w", err)
 	}
 	return ResolvedToPath(ctx, drsCtx, options, oid, cachePath, obj, access, defaultOptions)
 }
 
-func ResolvedToPath(ctx context.Context, drsCtx *connection.Connection, options Options, oid, dstPath string, obj *drsapi.DrsObject, access ResolvedAccess, opts sydownload.DownloadOptions) error {
+func ResolvedToPath(ctx context.Context, drsCtx *drs.Connection, options Options, oid, dstPath string, obj *drsapi.DrsObject, access ResolvedAccess, opts sydownload.DownloadOptions) error {
 	if isResumableDownload(ctx) {
 		opts.MultipartThreshold = int64(1<<63 - 1)
 		opts.Concurrency = 1
@@ -358,7 +356,7 @@ func verifyGlobusDownload(ctx context.Context, dstPath, oid string, obj *drsapi.
 	if decoded, err := hex.DecodeString(want); err != nil || len(decoded) != sha256.Size {
 		return fmt.Errorf("verify Globus download: invalid sha256 checksum %q", want)
 	}
-	matches, err := gitcache.FileMatchesSHA256Context(ctx, dstPath, want)
+	matches, err := lfs.FileMatchesSHA256Context(ctx, dstPath, want)
 	if err != nil {
 		return fmt.Errorf("verify Globus download: %w", err)
 	}
@@ -369,7 +367,7 @@ func verifyGlobusDownload(ctx context.Context, dstPath, oid string, obj *drsapi.
 }
 
 func globusExpectedSHA256(oid string, obj *drsapi.DrsObject, placeholder bool) string {
-	placeholder = placeholder || record.HasPlaceholderChecksum(obj, oid)
+	placeholder = placeholder || drs.HasPlaceholderChecksum(obj, oid)
 	if !placeholder {
 		want := strings.ToLower(hash.NormalizeChecksum(oid))
 		if decoded, err := hex.DecodeString(want); err == nil && len(decoded) == sha256.Size {

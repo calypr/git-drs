@@ -1,8 +1,8 @@
 package addref
 
 import (
-	"github.com/calypr/git-drs/pkg/gitrepo/attributes"
-	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
+	"github.com/calypr/git-drs/pkg/git"
+	"github.com/calypr/git-drs/pkg/git/attributes"
 
 	"context"
 	"crypto/sha256"
@@ -16,10 +16,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
-	"github.com/calypr/git-drs/pkg/drs/connection"
-	"github.com/calypr/git-drs/pkg/drs/lookup"
-	"github.com/calypr/git-drs/pkg/drs/record"
+	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/drs/terra"
 
 	"github.com/calypr/git-drs/pkg/logger"
@@ -61,7 +58,7 @@ var Cmd = &cobra.Command{
 
 		logger.Debug(fmt.Sprintf("Adding reference to DRS object %s to %s", drsUri, dstPath))
 
-		cfg, err := config.LoadConfig()
+		cfg, err := drs.LoadConfig()
 		if err != nil {
 			return err
 		}
@@ -80,7 +77,7 @@ var Cmd = &cobra.Command{
 			return err
 		}
 
-		client, err := connection.New(cfg, remoteName, logger)
+		client, err := drs.New(cfg, remoteName, logger)
 		if err != nil {
 			return err
 		}
@@ -112,7 +109,7 @@ var Cmd = &cobra.Command{
 		if _, err := attributes.TrackReadOnly(ctx, args[1]); err != nil {
 			return fmt.Errorf("track add-ref destination %s: %w", args[1], err)
 		}
-		paths, err := gitpaths.ResolveRepositoryPaths(ctx)
+		paths, err := git.ResolveRepositoryPaths(ctx)
 		if err != nil {
 			return fmt.Errorf("resolve local DRS objects: %w", err)
 		}
@@ -131,7 +128,7 @@ func safeDestination(dst string) (string, error) {
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("destination path escapes the repository: %s", dst)
 	}
-	root, err := gitpaths.WorktreeRoot(context.Background())
+	root, err := git.WorktreeRoot(context.Background())
 	if err != nil {
 		return "", err
 	}
@@ -247,7 +244,7 @@ func runManifest(cmd *cobra.Command, filename string) error {
 	if len(problems) > 0 {
 		return fmt.Errorf("manifest validation failed:\n- %s", strings.Join(problems, "\n- "))
 	}
-	cfg, err := config.LoadConfig()
+	cfg, err := drs.LoadConfig()
 	if err != nil {
 		return err
 	}
@@ -255,7 +252,7 @@ func runManifest(cmd *cobra.Command, filename string) error {
 	if err != nil {
 		return err
 	}
-	runtime, err := connection.New(cfg, remoteName, logger.GetLogger())
+	runtime, err := drs.New(cfg, remoteName, logger.GetLogger())
 	if err != nil {
 		return err
 	}
@@ -280,7 +277,7 @@ func runManifest(cmd *cobra.Command, filename string) error {
 	sort.Slice(entries, func(i, j int) bool { return entries[i].path < entries[j].path })
 	objectsRoot := ""
 	if !dryRun {
-		paths, err := gitpaths.ResolveRepositoryPaths(ctx)
+		paths, err := git.ResolveRepositoryPaths(ctx)
 		if err != nil {
 			return fmt.Errorf("resolve local DRS objects: %w", err)
 		}
@@ -309,14 +306,14 @@ func runManifest(cmd *cobra.Command, filename string) error {
 	return nil
 }
 
-func persistAddRefObject(objectsRoot string, obj *drsapi.DrsObject, sourceURI string, remoteName config.Remote) error {
+func persistAddRefObject(objectsRoot string, obj *drsapi.DrsObject, sourceURI string, remoteName drs.Remote) error {
 	if obj.SelfUri == "" {
 		obj.SelfUri = sourceURI
 	}
-	return record.WriteObject(objectsRoot, obj, addRefLocalOID(sourceURI, remoteName, obj))
+	return drs.WriteObject(objectsRoot, obj, addRefLocalOID(sourceURI, remoteName, obj))
 }
 
-func addRefLocalOID(sourceURI string, remoteName config.Remote, obj *drsapi.DrsObject) string {
+func addRefLocalOID(sourceURI string, remoteName drs.Remote, obj *drsapi.DrsObject) string {
 	if obj != nil {
 		if sha := hash.NormalizeChecksum(hash.ConvertDrsChecksumsToHashInfo(obj.Checksums).SHA256); sha != "" {
 			return sha
@@ -334,8 +331,8 @@ type drsObjectGetter interface {
 	GetObject(context.Context, string) (drsapi.DrsObject, error)
 }
 
-func resolveAddRefObject(ctx context.Context, cfg *config.Config, primaryRemote config.Remote, primary *connection.Connection, drsURI string) (drsapi.DrsObject, error) {
-	if primary != nil && primary.RemoteType == config.TerraServerType {
+func resolveAddRefObject(ctx context.Context, cfg *drs.Config, primaryRemote drs.Remote, primary *drs.Connection, drsURI string) (drsapi.DrsObject, error) {
+	if primary != nil && primary.RemoteType == drs.TerraServerType {
 		var anvil terra.Resolver
 		var err error
 		anvil, err = terra.New(ctx, primary.Endpoint, primary.HubEndpoint)
@@ -358,17 +355,17 @@ func resolveAddRefObject(ctx context.Context, cfg *config.Config, primaryRemote 
 	}
 	objectID, sourceEndpoint, ok := parseDRSURIForSource(drsURI)
 	if !ok {
-		return lookup.GetObject(ctx, primary.Client, drsURI)
+		return drs.GetObject(ctx, primary.Client, drsURI)
 	}
 	if sourceRemote, found := configuredRemoteForDRSURIHost(cfg, drsURI); found {
 		if sourceRemote == primaryRemote {
-			return lookup.GetObject(ctx, primary.Client, objectID)
+			return drs.GetObject(ctx, primary.Client, objectID)
 		}
-		client, err := connection.New(cfg, sourceRemote, primary.Logger)
+		client, err := drs.New(cfg, sourceRemote, primary.Logger)
 		if err != nil {
 			return drsapi.DrsObject{}, err
 		}
-		return lookup.GetObject(ctx, client.Client, objectID)
+		return drs.GetObject(ctx, client.Client, objectID)
 	}
 	getter, err := newSourceDRSGetter(sourceEndpoint)
 	if err != nil {
@@ -389,13 +386,13 @@ func parseDRSURIForSource(drsURI string) (objectID string, endpoint string, ok b
 	return objectID, "https://" + u.Host, true
 }
 
-func configuredRemoteForDRSURIHost(cfg *config.Config, drsURI string) (config.Remote, bool) {
+func configuredRemoteForDRSURIHost(cfg *drs.Config, drsURI string) (drs.Remote, bool) {
 	u, err := url.Parse(strings.TrimSpace(drsURI))
 	if err != nil || !strings.EqualFold(u.Scheme, "drs") || strings.TrimSpace(u.Host) == "" {
 		return "", false
 	}
 	for name, selected := range cfg.Remotes {
-		remote := config.Config{Remotes: map[config.Remote]config.RemoteSelect{name: selected}}.GetRemote(name)
+		remote := drs.Config{Remotes: map[drs.Remote]drs.RemoteSelect{name: selected}}.GetRemote(name)
 		if remote == nil {
 			continue
 		}
@@ -426,5 +423,5 @@ type sourceDRSGetter struct {
 }
 
 func (g *sourceDRSGetter) GetObject(ctx context.Context, objectID string) (drsapi.DrsObject, error) {
-	return lookup.GetObject(ctx, g.client, objectID)
+	return drs.GetObject(ctx, g.client, objectID)
 }

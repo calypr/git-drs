@@ -3,7 +3,7 @@ package initialize
 import (
 	"fmt"
 
-	"github.com/calypr/git-drs/pkg/gitrepo/setup"
+	"github.com/calypr/git-drs/pkg/git/setup"
 	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
 )

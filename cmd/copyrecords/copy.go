@@ -7,10 +7,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
-	"github.com/calypr/git-drs/pkg/drs/connection"
+	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/drs/reconcile"
-	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
+	"github.com/calypr/git-drs/pkg/git"
 )
 
 type options struct {
@@ -19,8 +18,8 @@ type options struct {
 }
 
 var (
-	loadCopyConfig  = config.LoadConfig
-	newCopyRuntime  = connection.New
+	loadCopyConfig  = drs.LoadConfig
+	newCopyRuntime  = drs.New
 	copyFromObjects = reconcile.CopyFromObjects
 	copyFromRemote  = reconcile.CopyFromRemote
 )
@@ -33,7 +32,7 @@ func copyRecords(ctx context.Context, logger *slog.Logger, sourceRemote, targetR
 	if strings.TrimSpace(targetRemote) == "" {
 		return fmt.Errorf("target remote is required")
 	}
-	org, project, err := config.ParseScope(scopeArg)
+	org, project, err := drs.ParseScope(scopeArg)
 	if err != nil {
 		return err
 	}
@@ -42,10 +41,10 @@ func copyRecords(ctx context.Context, logger *slog.Logger, sourceRemote, targetR
 	if sourceLocal && targetLocal {
 		return fmt.Errorf("source and target cannot both be local")
 	}
-	targetName := config.Remote(strings.TrimSpace(targetRemote))
+	targetName := drs.Remote(strings.TrimSpace(targetRemote))
 	var target reconcile.Target
 	if targetLocal {
-		root, err := gitpaths.ResolveDRSObjectsDir(ctx)
+		root, err := git.ResolveDRSObjectsDir(ctx)
 		if err != nil {
 			return fmt.Errorf("resolve local DRS objects: %w", err)
 		}
@@ -111,7 +110,7 @@ func copyRecords(ctx context.Context, logger *slog.Logger, sourceRemote, targetR
 	return nil
 }
 
-func isLocalSentinel(cfg *config.Config, remote string) bool {
+func isLocalSentinel(cfg *drs.Config, remote string) bool {
 	remote = strings.TrimSpace(remote)
 	if strings.EqualFold(remote, "@local") {
 		return true
@@ -122,11 +121,11 @@ func isLocalSentinel(cfg *config.Config, remote string) bool {
 	if cfg == nil {
 		return true
 	}
-	_, configured := cfg.Remotes[config.Remote(remote)]
+	_, configured := cfg.Remotes[drs.Remote(remote)]
 	return !configured
 }
 
-func configuredRemoteList(cfg *config.Config) string {
+func configuredRemoteList(cfg *drs.Config) string {
 	if cfg == nil || len(cfg.Remotes) == 0 {
 		return "<none>"
 	}

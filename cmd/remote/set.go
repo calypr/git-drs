@@ -3,7 +3,7 @@ package remote
 import (
 	"fmt"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
+	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
 )
@@ -23,13 +23,13 @@ var SetCmd = &cobra.Command{
 		remoteName := args[0]
 		logger := logger.GetLogger()
 
-		cfg, err := config.LoadConfig()
+		cfg, err := drs.LoadConfig()
 		if err != nil {
 			return fmt.Errorf("failed to load config: %w", err)
 		}
 
 		// validate remote exists
-		remote := config.Remote(remoteName)
+		remote := drs.Remote(remoteName)
 		if _, ok := cfg.Remotes[remote]; !ok {
 			availableRemotes := make([]string, 0, len(cfg.Remotes))
 			for name := range cfg.Remotes {
@@ -45,7 +45,7 @@ var SetCmd = &cobra.Command{
 		// save new default
 		cfg.DefaultRemote = remote
 
-		if err := config.SaveConfig(cfg); err != nil {
+		if err := drs.SaveConfig(cfg); err != nil {
 			return fmt.Errorf("failed to save config: %w", err)
 		}
 

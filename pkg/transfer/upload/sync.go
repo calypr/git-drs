@@ -8,11 +8,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/drs/connection"
-	"github.com/calypr/git-drs/pkg/drs/lookup"
-	localdrsobject "github.com/calypr/git-drs/pkg/drs/record"
-	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
-	gitpointer "github.com/calypr/git-drs/pkg/gitrepo/pointer"
+	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/pointer"
 
 	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
@@ -39,7 +37,7 @@ func (s *batchSyncSession) debug(message string, args ...any) {
 }
 
 type pushFile struct {
-	info         gitinventory.LfsFileInfo
+	info         lfs.LfsFileInfo
 	paths        []string
 	sizeConflict bool
 }
@@ -52,7 +50,7 @@ type Options struct {
 	WorktreeRoot   string
 }
 
-func Sync(ctx context.Context, cl *connection.Connection, files map[string]gitinventory.LfsFileInfo, options Options, reporter UploadProgressReporter) error {
+func Sync(ctx context.Context, cl *drs.Connection, files map[string]lfs.LfsFileInfo, options Options, reporter UploadProgressReporter) error {
 	session := &batchSyncSession{
 		ctx:            ctx,
 		rt:             newPushRuntime(cl, options),
@@ -115,7 +113,7 @@ func (s *batchSyncSession) syncObjects(oids []string) error {
 			continue
 		}
 		if s.presentInScope[oid] {
-			existing, err := lookup.FindMatchingRecord(s.existingByHash[oid], s.rt.Scope.Organization, s.rt.Scope.Project)
+			existing, err := drs.FindMatchingRecord(s.existingByHash[oid], s.rt.Scope.Organization, s.rt.Scope.Project)
 			if err != nil {
 				return fmt.Errorf("resolve current upload target for oid %s: %w", oid, err)
 			}
@@ -167,7 +165,7 @@ func (s *batchSyncSession) syncObjects(oids []string) error {
 	return nil
 }
 
-func (s *batchSyncSession) normalizeFiles(files map[string]gitinventory.LfsFileInfo) {
+func (s *batchSyncSession) normalizeFiles(files map[string]lfs.LfsFileInfo) {
 	s.filesByOID = make(map[string]pushFile, len(files))
 	paths := make([]string, 0, len(files))
 	for path := range files {
@@ -176,7 +174,7 @@ func (s *batchSyncSession) normalizeFiles(files map[string]gitinventory.LfsFileI
 	sort.Strings(paths)
 	for _, path := range paths {
 		f := files[path]
-		oid := localdrsobject.NormalizeOid(f.Oid)
+		oid := drs.NormalizeOid(f.Oid)
 		if oid == "" {
 			continue
 		}
@@ -184,7 +182,7 @@ func (s *batchSyncSession) normalizeFiles(files map[string]gitinventory.LfsFileI
 		// SHA-256 checksums. Leave them to the URI-aware fetch path rather than
 		// sending the authority/object value through checksum lookup,
 		// registration, or upload synchronization.
-		if gitpointer.IsDRSURI(oid) {
+		if pointer.IsDRSURI(oid) {
 			s.debug("skipping DRS URI pointer during checksum push synchronization", "oid", oid)
 			continue
 		}

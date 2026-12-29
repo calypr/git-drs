@@ -3,7 +3,7 @@ package upload
 import (
 	"log/slog"
 
-	"github.com/calypr/git-drs/pkg/drs/connection"
+	"github.com/calypr/git-drs/pkg/drs"
 	sytransfer "github.com/calypr/syfon/client/transfer"
 )
 
@@ -22,7 +22,7 @@ type Tuning struct {
 }
 
 type pushRuntime struct {
-	API            *connection.Connection
+	API            *drs.Connection
 	Backend        sytransfer.MultipartBackend
 	Logger         *slog.Logger
 	Scope          pushScope
@@ -31,7 +31,7 @@ type pushRuntime struct {
 	DRSObjectsRoot string
 }
 
-func newPushRuntime(cl *connection.Connection, options Options) *pushRuntime {
+func newPushRuntime(cl *drs.Connection, options Options) *pushRuntime {
 	if cl == nil {
 		return &pushRuntime{}
 	}

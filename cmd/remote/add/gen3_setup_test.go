@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
+	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/tests/testutils"
 	bucketapi "github.com/calypr/syfon/apigen/bucketapi"
 	syconf "github.com/calypr/syfon/client/config"
@@ -76,7 +76,7 @@ func TestGen3InitRefreshesWithoutExistingProfileStore(t *testing.T) {
 
 func TestParseScopeArg(t *testing.T) {
 	t.Run("splits org and project on slash", func(t *testing.T) {
-		org, project, err := config.ParseScope("HTAN_INT/BForePC")
+		org, project, err := drs.ParseScope("HTAN_INT/BForePC")
 		if err != nil {
 			t.Fatalf("parseScopeArg returned error: %v", err)
 		}
@@ -86,7 +86,7 @@ func TestParseScopeArg(t *testing.T) {
 	})
 
 	t.Run("rejects legacy single token input", func(t *testing.T) {
-		_, _, err := config.ParseScope("BForePC")
+		_, _, err := drs.ParseScope("BForePC")
 		if err == nil {
 			t.Fatal("expected invalid scope error")
 		}
@@ -94,7 +94,7 @@ func TestParseScopeArg(t *testing.T) {
 
 	t.Run("rejects empty org or project", func(t *testing.T) {
 		for _, raw := range []string{"/BForePC", "HTAN_INT/", "HTAN_INT//BForePC"} {
-			_, _, err := config.ParseScope(raw)
+			_, _, err := drs.ParseScope(raw)
 			if err == nil {
 				t.Fatalf("expected invalid scope error for %q", raw)
 			}

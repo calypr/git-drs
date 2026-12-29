@@ -11,13 +11,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/calypr/git-drs/pkg/drs/connection"
+	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/drs/reconcile"
-	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
+	"github.com/calypr/git-drs/pkg/lfs"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
 	syclient "github.com/calypr/syfon/client"
-
-	"github.com/calypr/git-drs/pkg/drs/config"
 
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
@@ -30,8 +28,8 @@ func TestLoadLocalSourceRecords_DedupesTrackedOIDs(t *testing.T) {
 		readLocalDRSObject = oldRead
 	})
 
-	loadTrackedLfsFiles = func(_ *slog.Logger) (map[string]gitinventory.LfsFileInfo, error) {
-		return map[string]gitinventory.LfsFileInfo{
+	loadTrackedLfsFiles = func(_ *slog.Logger) (map[string]lfs.LfsFileInfo, error) {
+		return map[string]lfs.LfsFileInfo{
 			"data/a.bin": {Name: "data/a.bin", Oid: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Size: 10},
 			"data/b.bin": {Name: "data/b.bin", Oid: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Size: 10},
 		}, nil
@@ -77,8 +75,8 @@ func TestLoadLocalSourceRecords_MissingLocalObjectFailsClearly(t *testing.T) {
 		readLocalDRSObject = oldRead
 	})
 
-	loadTrackedLfsFiles = func(_ *slog.Logger) (map[string]gitinventory.LfsFileInfo, error) {
-		return map[string]gitinventory.LfsFileInfo{
+	loadTrackedLfsFiles = func(_ *slog.Logger) (map[string]lfs.LfsFileInfo, error) {
+		return map[string]lfs.LfsFileInfo{
 			"data/a.bin": {Name: "data/a.bin", Oid: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Size: 10},
 		}, nil
 	}
@@ -109,8 +107,8 @@ func TestLoadLocalSourceRecords_ReconstructsMissingMetadataFromPayload(t *testin
 	if err := os.WriteFile(path, payload, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	loadTrackedLfsFiles = func(_ *slog.Logger) (map[string]gitinventory.LfsFileInfo, error) {
-		return map[string]gitinventory.LfsFileInfo{path: {Name: path, Oid: "sha256:" + oid, Size: int64(len(payload))}}, nil
+	loadTrackedLfsFiles = func(_ *slog.Logger) (map[string]lfs.LfsFileInfo, error) {
+		return map[string]lfs.LfsFileInfo{path: {Name: path, Oid: "sha256:" + oid, Size: int64(len(payload))}}, nil
 	}
 	readLocalDRSObject = func(string) (*drsapi.DrsObject, error) { return nil, os.ErrNotExist }
 
@@ -131,8 +129,8 @@ func TestLoadLocalSourceRecordsSurfacesMalformedMetadata(t *testing.T) {
 		readLocalDRSObject = oldRead
 	})
 
-	loadTrackedLfsFiles = func(_ *slog.Logger) (map[string]gitinventory.LfsFileInfo, error) {
-		return map[string]gitinventory.LfsFileInfo{
+	loadTrackedLfsFiles = func(_ *slog.Logger) (map[string]lfs.LfsFileInfo, error) {
+		return map[string]lfs.LfsFileInfo{
 			"data.bin": {Name: "data.bin", Oid: "sha256:" + strings.Repeat("a", 64), Size: 4},
 		}, nil
 	}
@@ -151,8 +149,8 @@ func TestCopy_RejectsLocalSourceAndTarget(t *testing.T) {
 	t.Cleanup(func() {
 		loadCopyConfig = oldLoadCfg
 	})
-	loadCopyConfig = func() (*config.Config, error) {
-		return &config.Config{}, nil
+	loadCopyConfig = func() (*drs.Config, error) {
+		return &drs.Config{}, nil
 	}
 
 	err := copyRecords(t.Context(), slog.Default(), "local", "local", "Org/Proj", options{})
@@ -165,8 +163,8 @@ func TestCopy_RejectsLocalSourceAndTarget(t *testing.T) {
 }
 
 func TestLocalSentinel_DoesNotShadowRemoteNamedLocal(t *testing.T) {
-	cfg := &config.Config{Remotes: map[config.Remote]config.RemoteSelect{
-		"local": {Local: &config.LocalRemote{BaseURL: "http://example.test"}},
+	cfg := &drs.Config{Remotes: map[drs.Remote]drs.RemoteSelect{
+		"local": {Local: &drs.LocalRemote{BaseURL: "http://example.test"}},
 	}}
 
 	if isLocalSentinel(cfg, "local") {
@@ -182,12 +180,12 @@ func TestCopy_MissingSourceRemoteListsConfiguredRemotes(t *testing.T) {
 	t.Cleanup(func() {
 		loadCopyConfig = oldLoadCfg
 	})
-	loadCopyConfig = func() (*config.Config, error) {
-		return &config.Config{
+	loadCopyConfig = func() (*drs.Config, error) {
+		return &drs.Config{
 			DefaultRemote: "origin",
-			Remotes: map[config.Remote]config.RemoteSelect{
-				"origin": {Local: &config.LocalRemote{BaseURL: "http://origin.example.test"}},
-				"prod":   {Local: &config.LocalRemote{BaseURL: "http://prod.example.test"}},
+			Remotes: map[drs.Remote]drs.RemoteSelect{
+				"origin": {Local: &drs.LocalRemote{BaseURL: "http://origin.example.test"}},
+				"prod":   {Local: &drs.LocalRemote{BaseURL: "http://prod.example.test"}},
 			},
 		}, nil
 	}
@@ -221,22 +219,22 @@ func TestCopyOpensOnlyTheRemoteSide(t *testing.T) {
 				loadTrackedLfsFiles, readLocalDRSObject = oldTrack, oldRead
 				copyFromObjects, copyFromRemote = oldCopyObjects, oldCopyRemote
 			})
-			loadCopyConfig = func() (*config.Config, error) {
-				return &config.Config{Remotes: map[config.Remote]config.RemoteSelect{
-					"dev": {Local: &config.LocalRemote{BaseURL: "http://example.test"}},
+			loadCopyConfig = func() (*drs.Config, error) {
+				return &drs.Config{Remotes: map[drs.Remote]drs.RemoteSelect{
+					"dev": {Local: &drs.LocalRemote{BaseURL: "http://example.test"}},
 				}}, nil
 			}
 			sdk, err := syclient.New("http://example.test")
 			if err != nil {
 				t.Fatal(err)
 			}
-			var opened []config.Remote
-			newCopyRuntime = func(_ *config.Config, name config.Remote, _ *slog.Logger) (*connection.Connection, error) {
+			var opened []drs.Remote
+			newCopyRuntime = func(_ *drs.Config, name drs.Remote, _ *slog.Logger) (*drs.Connection, error) {
 				opened = append(opened, name)
-				return &connection.Connection{Client: sdk}, nil
+				return &drs.Connection{Client: sdk}, nil
 			}
-			loadTrackedLfsFiles = func(*slog.Logger) (map[string]gitinventory.LfsFileInfo, error) {
-				return map[string]gitinventory.LfsFileInfo{"file": {Oid: strings.Repeat("a", 64)}}, nil
+			loadTrackedLfsFiles = func(*slog.Logger) (map[string]lfs.LfsFileInfo, error) {
+				return map[string]lfs.LfsFileInfo{"file": {Oid: strings.Repeat("a", 64)}}, nil
 			}
 			readLocalDRSObject = func(string) (*drsapi.DrsObject, error) { return &drsapi.DrsObject{Id: "did-1"}, nil }
 			var copied bool

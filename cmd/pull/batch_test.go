@@ -20,12 +20,11 @@ import (
 	"testing"
 	"time"
 
-	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
-	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
-	"github.com/calypr/git-drs/pkg/gitrepo/pointer"
+	"github.com/calypr/git-drs/pkg/git"
+	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/pointer"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
-	"github.com/calypr/git-drs/pkg/drs/connection"
+	"github.com/calypr/git-drs/pkg/drs"
 
 	"github.com/calypr/git-drs/tests/testutils"
 	drsapi "github.com/calypr/syfon/apigen/drs"
@@ -123,9 +122,9 @@ func TestPullSignsEachBatchBeforeDownloadingIt(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	testutils.CreateTestConfig(t, repo, &config.Config{
-		Remotes: map[config.Remote]config.RemoteSelect{
-			"origin": {Local: &config.LocalRemote{
+	testutils.CreateTestConfig(t, repo, &drs.Config{
+		Remotes: map[drs.Remote]drs.RemoteSelect{
+			"origin": {Local: &drs.LocalRemote{
 				BaseURL: server.URL, Organization: "org", ProjectID: "proj", Bucket: "bucket",
 			}},
 		},
@@ -194,10 +193,10 @@ func TestPullHydratesCompletedBatchBeforeLaterFailure(t *testing.T) {
 		loadCfg, resolveRemote = oldLoadCfg, oldResolveRemote
 		newRemoteClient, runPullDownloadBatch = oldNewRemoteClient, oldRunBatch
 	})
-	loadCfg = func() (*config.Config, error) { return &config.Config{}, nil }
-	resolveRemote = func(*config.Config, string) (config.Remote, error) { return "mock", nil }
-	newRemoteClient = func(*config.Config, config.Remote, *slog.Logger) (*connection.Connection, error) {
-		return &connection.Connection{Capabilities: connection.Capabilities{Resolve: true, Download: true}}, nil
+	loadCfg = func() (*drs.Config, error) { return &drs.Config{}, nil }
+	resolveRemote = func(*drs.Config, string) (drs.Remote, error) { return "mock", nil }
+	newRemoteClient = func(*drs.Config, drs.Remote, *slog.Logger) (*drs.Connection, error) {
+		return &drs.Connection{Capabilities: drs.Capabilities{Resolve: true, Download: true}}, nil
 	}
 	batchCalls := 0
 	runPullDownloadBatch = func(_ context.Context, _ *pullDownloadSession, batch []pendingPullDownload, _ bool) error {
@@ -269,7 +268,7 @@ func TestPullReusesVerifiedWorktreeAfterCachePrunedWithoutRemote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cachePath, err := gitcache.ObjectPath(gitpaths.LFSObjectsPath, oid)
+	cachePath, err := lfs.ObjectPath(git.LFSObjectsPath, oid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,11 +282,11 @@ func TestPullReusesVerifiedWorktreeAfterCachePrunedWithoutRemote(t *testing.T) {
 		newRemoteClient = oldNewRemoteClient
 	})
 	loadCalls, clientCalls := 0, 0
-	loadCfg = func() (*config.Config, error) {
+	loadCfg = func() (*drs.Config, error) {
 		loadCalls++
 		return nil, errors.New("offline config path must not be reached")
 	}
-	newRemoteClient = func(*config.Config, config.Remote, *slog.Logger) (*connection.Connection, error) {
+	newRemoteClient = func(*drs.Config, drs.Remote, *slog.Logger) (*drs.Connection, error) {
 		clientCalls++
 		return nil, errors.New("offline remote path must not be reached")
 	}
@@ -325,7 +324,7 @@ func TestPullWaitsForCacheWriterAndReusesItsDownload(t *testing.T) {
 	payload := []byte("download from another process")
 	oid := fmt.Sprintf("%x", sha256.Sum256(payload))
 	batch := []pendingPullDownload{{file: pointerFile{Oid: oid, Size: int64(len(payload))}, cachePath: path}}
-	lock, err := gitcache.LockDownload(t.Context(), path)
+	lock, err := lfs.LockDownload(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}

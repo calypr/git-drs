@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/calypr/git-drs/pkg/drs/connection"
+	"github.com/calypr/git-drs/pkg/drs"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	syclient "github.com/calypr/syfon/client"
 )
@@ -39,7 +39,7 @@ func BenchmarkBulkResolvedAccessURLs(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			ctx := &connection.Connection{Client: client}
+			ctx := &drs.Connection{Client: client}
 			b.ReportAllocs()
 			b.ResetTimer()
 			for b.Loop() {

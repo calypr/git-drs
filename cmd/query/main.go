@@ -6,9 +6,7 @@ import (
 	"strings"
 
 	"github.com/bytedance/sonic"
-	"github.com/calypr/git-drs/pkg/drs/config"
-	"github.com/calypr/git-drs/pkg/drs/connection"
-	"github.com/calypr/git-drs/pkg/drs/lookup"
+	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/calypr/syfon/client/hash"
@@ -19,12 +17,12 @@ var remote string
 var checksum = false
 var pretty = false
 
-func queryByChecksum(ctx context.Context, gc *connection.Connection, checksum string) ([]drsapi.DrsObject, error) {
+func queryByChecksum(ctx context.Context, gc *drs.Connection, checksum string) ([]drsapi.DrsObject, error) {
 	hashType := checksumTypeForString(checksum)
 	if hashType != hash.ChecksumTypeSHA256.String() {
 		return nil, fmt.Errorf("checksum lookup currently only supports sha256 (got %q); non-sha256 support is tracked in syfon DRSService.GetObjectsByChecksum", hashType)
 	}
-	return lookup.ObjectsByHashForScope(ctx, gc.Client, gc.Organization, gc.ProjectId, checksum)
+	return drs.ObjectsByHashForScope(ctx, gc.Client, gc.Organization, gc.ProjectId, checksum)
 }
 
 func checksumTypeForString(sum string) string {
@@ -74,7 +72,7 @@ var Cmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		logger := logger.GetLogger()
 
-		cfg, err := config.LoadConfig()
+		cfg, err := drs.LoadConfig()
 		if err != nil {
 			return err
 		}
@@ -85,7 +83,7 @@ var Cmd = &cobra.Command{
 			return err
 		}
 
-		gc, err := connection.New(cfg, remoteName, logger)
+		gc, err := drs.New(cfg, remoteName, logger)
 		if err != nil {
 			return err
 		}
@@ -103,7 +101,7 @@ var Cmd = &cobra.Command{
 			return nil
 		}
 
-		obj, err := lookup.GetObject(context.Background(), gc.Client, args[0])
+		obj, err := drs.GetObject(context.Background(), gc.Client, args[0])
 		if err != nil {
 			return err
 		}

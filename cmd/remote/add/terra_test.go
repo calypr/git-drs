@@ -3,7 +3,7 @@ package add
 import (
 	"testing"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
+	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/tests/testutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -47,12 +47,12 @@ func TestTerraRemoteAddPersistsConfig(t *testing.T) {
 	})
 
 	require.NoError(t, TerraCmd.RunE(TerraCmd, []string{"anvil"}))
-	cfg, err := config.LoadConfig()
+	cfg, err := drs.LoadConfig()
 	require.NoError(t, err)
-	remote := cfg.Remotes[config.Remote("anvil")].Terra
+	remote := cfg.Remotes[drs.Remote("anvil")].Terra
 	require.NotNil(t, remote)
 	assert.Equal(t, "https://data.terra.bio", remote.Endpoint)
 	assert.Equal(t, "google-adc", remote.Auth)
 	assert.Equal(t, "read-only", remote.Mode)
-	assert.Equal(t, config.Remote("anvil"), cfg.DefaultRemote)
+	assert.Equal(t, drs.Remote("anvil"), cfg.DefaultRemote)
 }

@@ -12,8 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
-	"github.com/calypr/git-drs/pkg/drs/connection"
+	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/calypr/git-drs/pkg/transfer/globus"
 	drsapi "github.com/calypr/syfon/apigen/drs"
@@ -60,7 +59,7 @@ func TestAccessRequestsBillingProject(t *testing.T) {
 					accessID := "https-access"
 					methods := []drsapi.AccessMethod{{Type: drsapi.AccessMethodTypeHttps, AccessId: &accessID}}
 					obj := drsapi.DrsObject{Id: "object-1", AccessMethods: &methods}
-					drsCtx := &connection.Connection{Client: client}
+					drsCtx := &drs.Connection{Client: client}
 					got := ""
 					switch mode {
 					case "bulk":
@@ -148,7 +147,7 @@ func TestNativeCloudURLsWithoutIDsAreSkippedInSingleAndBulkPlans(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				drsCtx := &connection.Connection{Client: client, Logger: logger}
+				drsCtx := &drs.Connection{Client: client, Logger: logger}
 				options := Options{AccessMethodPolicy: "prefer:" + scheme}
 				obj := drsapi.DrsObject{Id: "object-1", AccessMethods: &methods}
 				var got ResolvedAccess
@@ -225,7 +224,7 @@ func TestCloudAccessIDsResolveToHTTPInSingleAndBulkPlans(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					drsCtx := &connection.Connection{Client: client}
+					drsCtx := &drs.Connection{Client: client}
 					options := Options{AccessMethodPolicy: "require:" + scheme}
 					var got ResolvedAccess
 					if mode == "bulk" {
@@ -258,7 +257,7 @@ func TestAccessPlansPreferInlineHTTPWithoutResolution(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			drsCtx := &connection.Connection{Client: client}
+			drsCtx := &drs.Connection{Client: client}
 			obj := drsapi.DrsObject{Id: "object-1", AccessMethods: &methods}
 			var got ResolvedAccess
 			if mode == "bulk" {
@@ -302,7 +301,7 @@ func TestResolvedNativeCloudURLsAreSkippedAndLogged(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			drsCtx := &connection.Connection{Client: client, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+			drsCtx := &drs.Connection{Client: client, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
 			obj := drsapi.DrsObject{Id: "object-1", AccessMethods: &methods}
 			var got ResolvedAccess
 			if mode == "bulk" {
@@ -360,7 +359,7 @@ func TestPlanAccessURLFallsBackAfterGlobusAccessResolution(t *testing.T) {
 	}
 	t.Setenv(globus.TransferTokenEnv, "token")
 	t.Setenv(globusDestCollectionEnv, "")
-	drsCtx := &connection.Connection{Client: raw}
+	drsCtx := &drs.Connection{Client: raw}
 	options := Options{AccessMethodPolicy: "prefer:globus"}
 
 	got, err := planResolvedAccess(t.Context(), drsCtx, options, drsapi.DrsObject{Id: "object-1", AccessMethods: &methods})
@@ -391,7 +390,7 @@ func TestPlanAccessURLRejectsHostlessHTTP(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := planResolvedAccess(t.Context(), &connection.Connection{Client: raw}, Options{}, drsapi.DrsObject{Id: "object-1", AccessMethods: &methods})
+		got, err := planResolvedAccess(t.Context(), &drs.Connection{Client: raw}, Options{}, drsapi.DrsObject{Id: "object-1", AccessMethods: &methods})
 		if err != nil || got.AccessURL.Url != "https://signed.example/object" || requestPath != "/ga4gh/drs/v1/objects/object-1/access/signed" {
 			t.Fatalf("planned URL = %+v, path = %q, error = %v", got, requestPath, err)
 		}
@@ -402,7 +401,7 @@ func TestPlanAccessURLRejectsHostlessHTTP(t *testing.T) {
 			{Type: drsapi.AccessMethodTypeHttps, AccessUrl: &drsapi.AccessURL{Url: "https:///object"}},
 			{Type: drsapi.AccessMethodTypeHttps, AccessUrl: &drsapi.AccessURL{Url: "https://public.example/object"}},
 		}
-		got, err := planResolvedAccess(t.Context(), &connection.Connection{}, Options{}, drsapi.DrsObject{Id: "object-1", AccessMethods: &methods})
+		got, err := planResolvedAccess(t.Context(), &drs.Connection{}, Options{}, drsapi.DrsObject{Id: "object-1", AccessMethods: &methods})
 		if err != nil || got.AccessURL.Url != "https://public.example/object" {
 			t.Fatalf("planned URL = %+v, error = %v", got, err)
 		}
@@ -411,11 +410,11 @@ func TestPlanAccessURLRejectsHostlessHTTP(t *testing.T) {
 
 func TestResolvedAccessReadinessAllowsFilesystemOnlyForLocalRemote(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "object")
-	local := &connection.Connection{RemoteType: config.LocalServerType}
+	local := &drs.Connection{RemoteType: drs.LocalServerType}
 	if state, _ := resolvedAccessReadiness(local, Options{}, path); state != globus.Ready {
 		t.Fatalf("local filesystem readiness = %s, want ready", state)
 	}
-	remote := &connection.Connection{RemoteType: config.Gen3ServerType}
+	remote := &drs.Connection{RemoteType: drs.Gen3ServerType}
 	if state, _ := resolvedAccessReadiness(remote, Options{}, path); state != globus.Disabled {
 		t.Fatalf("remote filesystem readiness = %s, want disabled", state)
 	}
@@ -447,7 +446,7 @@ func TestBulkAccessRequestAggregatesSelectionDiagnostics(t *testing.T) {
 	}
 	t.Setenv(globus.TransferTokenEnv, "token")
 	t.Setenv(globusDestCollectionEnv, "")
-	drsCtx := &connection.Connection{Client: &syclient.Client{}}
+	drsCtx := &drs.Connection{Client: &syclient.Client{}}
 	options := Options{AccessMethodPolicy: "require:globus"}
 	_, err := BulkResolvedAccessURLsForObjects(t.Context(), drsCtx, options, objects)
 	if err == nil || !strings.Contains(err.Error(), "object one") || !strings.Contains(err.Error(), "object two") {
@@ -484,7 +483,7 @@ func TestBulkResolvedAccessSelectsPolicyOrderNotResponseOrder(t *testing.T) {
 	}
 	t.Setenv(globus.TransferTokenEnv, "token")
 	t.Setenv(globusDestCollectionEnv, "destination-collection")
-	drsCtx := &connection.Connection{Client: raw}
+	drsCtx := &drs.Connection{Client: raw}
 	options := Options{AccessMethodPolicy: "prefer:globus"}
 	got, err := BulkResolvedAccessURLsForObjects(t.Context(), drsCtx, options, []drsapi.DrsObject{{Id: "obj-1", AccessMethods: &methods}})
 	if err != nil {
@@ -537,7 +536,7 @@ func TestBulkResolvedAccessSignsGroupInOneRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	access, err := BulkResolvedAccessURLsForObjects(t.Context(), &connection.Connection{Client: client}, Options{}, objects)
+	access, err := BulkResolvedAccessURLsForObjects(t.Context(), &drs.Connection{Client: client}, Options{}, objects)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -570,7 +569,7 @@ func TestBulkResolvedAccessFallsBackOnDuplicateMethodResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := BulkResolvedAccessURLsForObjects(t.Context(), &connection.Connection{Client: client}, Options{}, []drsapi.DrsObject{{Id: "obj-1", AccessMethods: &methods}})
+	got, err := BulkResolvedAccessURLsForObjects(t.Context(), &drs.Connection{Client: client}, Options{}, []drsapi.DrsObject{{Id: "obj-1", AccessMethods: &methods}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -604,7 +603,7 @@ func TestBulkResolvedAccessSkipsDuplicateMethodResultsAndPreservesPolicyOrder(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := BulkResolvedAccessURLsForObjects(t.Context(), &connection.Connection{Client: client}, Options{}, []drsapi.DrsObject{{Id: "obj-1", AccessMethods: &methods}})
+	got, err := BulkResolvedAccessURLsForObjects(t.Context(), &drs.Connection{Client: client}, Options{}, []drsapi.DrsObject{{Id: "obj-1", AccessMethods: &methods}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -631,7 +630,7 @@ func TestBulkResolvedAccessRetriesTransientReadErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := BulkResolvedAccessURLsForObjects(t.Context(), &connection.Connection{Client: client}, Options{}, []drsapi.DrsObject{{Id: "obj-1", AccessMethods: &methods}})
+	got, err := BulkResolvedAccessURLsForObjects(t.Context(), &drs.Connection{Client: client}, Options{}, []drsapi.DrsObject{{Id: "obj-1", AccessMethods: &methods}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -657,7 +656,7 @@ func TestBulkResolvedAccessSurfacesAuthorizationAndPermanentErrors(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = BulkResolvedAccessURLsForObjects(t.Context(), &connection.Connection{Client: client}, Options{}, []drsapi.DrsObject{{Id: "obj-1", AccessMethods: &methods}})
+			_, err = BulkResolvedAccessURLsForObjects(t.Context(), &drs.Connection{Client: client}, Options{}, []drsapi.DrsObject{{Id: "obj-1", AccessMethods: &methods}})
 			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("status %d", status)) || requests != 1 {
 				t.Fatalf("bulk status %d produced error %v after %d requests", status, err, requests)
 			}
@@ -683,7 +682,7 @@ func TestBulkResolvedAccessFallsBackWhenEndpointIsUnsupported(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := BulkResolvedAccessURLsForObjects(t.Context(), &connection.Connection{Client: client}, Options{}, []drsapi.DrsObject{{Id: "obj-1", AccessMethods: &methods}})
+	got, err := BulkResolvedAccessURLsForObjects(t.Context(), &drs.Connection{Client: client}, Options{}, []drsapi.DrsObject{{Id: "obj-1", AccessMethods: &methods}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -738,7 +737,7 @@ func TestBulkResolvedAccessSplits413ByAccessID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := BulkResolvedAccessURLsForObjects(t.Context(), &connection.Connection{Client: client}, Options{}, []drsapi.DrsObject{{Id: "obj-1", AccessMethods: &methods}})
+	got, err := BulkResolvedAccessURLsForObjects(t.Context(), &drs.Connection{Client: client}, Options{}, []drsapi.DrsObject{{Id: "obj-1", AccessMethods: &methods}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -778,7 +777,7 @@ func TestBulkResolvedAccessFallsBackOnPartialResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := BulkResolvedAccessURLsForObjects(t.Context(), &connection.Connection{Client: client}, Options{}, objects)
+	got, err := BulkResolvedAccessURLsForObjects(t.Context(), &drs.Connection{Client: client}, Options{}, objects)
 	if err != nil {
 		t.Fatal(err)
 	}

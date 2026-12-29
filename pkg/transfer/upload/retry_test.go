@@ -16,9 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/calypr/git-drs/pkg/drs/connection"
-	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
-	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
+	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/lfs"
 
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	syclient "github.com/calypr/syfon/client"
@@ -79,7 +78,7 @@ func TestConcurrentSuccessfulUploadsBothPublishReceipt(t *testing.T) {
 	root := t.TempDir()
 	source := writeUploadTestFile(t, payload)
 	oid := fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
-	file := gitinventory.LfsFileInfo{Oid: oid, Name: source, Size: int64(len(payload))}
+	file := lfs.LfsFileInfo{Oid: oid, Name: source, Size: int64(len(payload))}
 	backend := &receiptBarrierBackend{started: make(chan struct{}, 2), release: make(chan struct{})}
 	rt := &pushRuntime{
 		Backend:        backend,
@@ -137,7 +136,7 @@ func TestMetadataRegistrationResumesAfterSuccessfulUpload(t *testing.T) {
 	oid := hex.EncodeToString(sum[:])
 	root := t.TempDir()
 	objectsRoot := filepath.Join(root, "lfs", "objects")
-	cachePath, err := gitcache.ObjectPath(objectsRoot, oid)
+	cachePath, err := lfs.ObjectPath(objectsRoot, oid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +194,7 @@ func TestMetadataRegistrationResumesAfterSuccessfulUpload(t *testing.T) {
 		return &batchSyncSession{
 			ctx: context.Background(),
 			rt: &pushRuntime{
-				API:            &connection.Connection{Client: apiClient, Endpoint: "http://example.test", Organization: "org", ProjectId: "project"},
+				API:            &drs.Connection{Client: apiClient, Endpoint: "http://example.test", Organization: "org", ProjectId: "project"},
 				Backend:        backend,
 				Logger:         slog.New(slog.NewTextHandler(&log, nil)),
 				Scope:          pushScope{Organization: "org", Project: "project"},
@@ -204,7 +203,7 @@ func TestMetadataRegistrationResumesAfterSuccessfulUpload(t *testing.T) {
 				DRSObjectsRoot: filepath.Join(root, "drs", "objects"),
 			},
 			oids:           []string{oid},
-			filesByOID:     map[string]pushFile{oid: {info: gitinventory.LfsFileInfo{Oid: oid, Name: "data/payload.bin", Size: int64(len(payload)), IsPointer: true}, paths: []string{"data/payload.bin"}}},
+			filesByOID:     map[string]pushFile{oid: {info: lfs.LfsFileInfo{Oid: oid, Name: "data/payload.bin", Size: int64(len(payload)), IsPointer: true}, paths: []string{"data/payload.bin"}}},
 			drsObjByOID:    make(map[string]*drsapi.DrsObject),
 			existingByHash: make(map[string][]drsapi.DrsObject),
 			presentInScope: make(map[string]bool),
@@ -280,7 +279,7 @@ func TestUploadPlanStopsQueuedFilesAfterFirstFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 		obj := &drsapi.DrsObject{Id: oid, Size: int64(len(payload)), Checksums: []drsapi.Checksum{{Type: "sha-256", Checksum: oid}}}
-		candidates = append(candidates, uploadCandidate{oid: oid, obj: obj, sources: []string{src}, size: obj.Size, file: gitinventory.LfsFileInfo{Name: payload, Oid: oid}})
+		candidates = append(candidates, uploadCandidate{oid: oid, obj: obj, sources: []string{src}, size: obj.Size, file: lfs.LfsFileInfo{Name: payload, Oid: oid}})
 	}
 	err := session.executeUploadPlan(candidates)
 	if err == nil || !strings.Contains(err.Error(), "upload first") || !strings.Contains(err.Error(), "simulated upload URL resolution failure") {
@@ -354,7 +353,7 @@ func TestUploadFileForObjectRejectsCorruptCachedPayload(t *testing.T) {
 	oid := hex.EncodeToString(sum[:])
 	root := t.TempDir()
 	objectsRoot := filepath.Join(root, "lfs", "objects")
-	cachePath, err := gitcache.ObjectPath(objectsRoot, oid)
+	cachePath, err := lfs.ObjectPath(objectsRoot, oid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +379,7 @@ func TestUploadFileForObjectRejectsCorruptCachedPayload(t *testing.T) {
 		Logger:         slog.Default(),
 		DRSObjectsRoot: filepath.Join(root, "drs", "objects"),
 		Tuning:         Tuning{MultiPartThreshold: 1 << 20},
-	}, context.Background(), uploadCandidate{oid: oid, file: gitinventory.LfsFileInfo{Oid: oid}, obj: obj, sources: sources})
+	}, context.Background(), uploadCandidate{oid: oid, file: lfs.LfsFileInfo{Oid: oid}, obj: obj, sources: sources})
 	if err != nil {
 		t.Fatalf("uploadFileForCandidate: %v", err)
 	}
@@ -403,7 +402,7 @@ func TestUploadUsesVerifiedSnapshotWhenSourceChangesBeforeSDKRead(t *testing.T) 
 		DRSObjectsRoot: filepath.Join(root, "drs", "objects"),
 		Tuning:         Tuning{MultiPartThreshold: 1 << 20},
 	}
-	if err := uploadFileForCandidate(rt, context.Background(), uploadCandidate{oid: oid, file: gitinventory.LfsFileInfo{Oid: oid}, obj: obj, sources: []string{source}}); err != nil {
+	if err := uploadFileForCandidate(rt, context.Background(), uploadCandidate{oid: oid, file: lfs.LfsFileInfo{Oid: oid}, obj: obj, sources: []string{source}}); err != nil {
 		t.Fatalf("uploadFileForCandidate: %v", err)
 	}
 	if string(backend.uploaded) != payload {
@@ -431,7 +430,7 @@ func TestUploadRejectsDeclaredSizeMismatchBeforeBackend(t *testing.T) {
 		Logger:         slog.Default(),
 		DRSObjectsRoot: filepath.Join(root, "drs", "objects"),
 		Tuning:         Tuning{MultiPartThreshold: 1 << 20},
-	}, context.Background(), uploadCandidate{oid: oid, file: gitinventory.LfsFileInfo{Oid: oid}, obj: obj, sources: []string{source}})
+	}, context.Background(), uploadCandidate{oid: oid, file: lfs.LfsFileInfo{Oid: oid}, obj: obj, sources: []string{source}})
 	if err == nil || !strings.Contains(err.Error(), "declares") {
 		t.Fatalf("uploadFileForCandidate error = %v, want declared-size mismatch", err)
 	}
@@ -444,7 +443,7 @@ func TestUploadCandidateDoesNotHashPlaceholderOIDAsPayload(t *testing.T) {
 	const payload = "placeholder-payload"
 	placeholderOID := strings.Repeat("a", 64)
 	objectsRoot := filepath.Join(t.TempDir(), "lfs", "objects")
-	cachePath, err := gitcache.ObjectPath(objectsRoot, placeholderOID)
+	cachePath, err := lfs.ObjectPath(objectsRoot, placeholderOID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -463,7 +462,7 @@ func TestUploadCandidateDoesNotHashPlaceholderOIDAsPayload(t *testing.T) {
 			Size:      int64(len(payload)),
 			Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: placeholderOID}},
 		},
-		file:    gitinventory.LfsFileInfo{Oid: placeholderOID, IsPointer: true, Placeholder: true},
+		file:    lfs.LfsFileInfo{Oid: placeholderOID, IsPointer: true, Placeholder: true},
 		sources: []string{cachePath},
 	}
 	if err := uploadFileForCandidate(&pushRuntime{
@@ -501,7 +500,7 @@ func TestUploadPlanDoesNotStartWhenPendingMarkerCannotBeWritten(t *testing.T) {
 	candidate := uploadCandidate{
 		oid:     oid,
 		obj:     &drsapi.DrsObject{Id: "did:example:payload", Size: int64(len(payload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: oid}}},
-		file:    gitinventory.LfsFileInfo{Oid: oid, Name: "data/payload.bin", IsPointer: true},
+		file:    lfs.LfsFileInfo{Oid: oid, Name: "data/payload.bin", IsPointer: true},
 		sources: []string{source},
 	}
 
@@ -522,7 +521,7 @@ func TestUploadPlanReturnsErrorWhenPendingMarkerCannotBeCleared(t *testing.T) {
 	objectsRoot := filepath.Join(root, "lfs", "objects")
 	source := writeUploadTestFile(t, payload)
 	rt := &pushRuntime{
-		API:            &connection.Connection{Endpoint: "http://example.test"},
+		API:            &drs.Connection{Endpoint: "http://example.test"},
 		Logger:         slog.Default(),
 		Tuning:         Tuning{MultiPartThreshold: 1 << 20, UploadConcurrency: 1},
 		ObjectsRoot:    objectsRoot,
@@ -537,7 +536,7 @@ func TestUploadPlanReturnsErrorWhenPendingMarkerCannotBeCleared(t *testing.T) {
 	candidate := uploadCandidate{
 		oid:     oid,
 		obj:     &drsapi.DrsObject{Id: "did:example:payload", Size: int64(len(payload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: oid}}},
-		file:    gitinventory.LfsFileInfo{Oid: oid, Name: "data/payload.bin", IsPointer: true},
+		file:    lfs.LfsFileInfo{Oid: oid, Name: "data/payload.bin", IsPointer: true},
 		sources: []string{source},
 	}
 

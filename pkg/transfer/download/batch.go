@@ -4,10 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/calypr/git-drs/pkg/drs/connection"
-	"github.com/calypr/git-drs/pkg/drs/lookup"
+	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/drs/terra"
-	gitpointer "github.com/calypr/git-drs/pkg/gitrepo/pointer"
+	"github.com/calypr/git-drs/pkg/lfs/pointer"
 
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
@@ -31,7 +30,7 @@ type resolvedDownload struct {
 
 // Batch resolves access and downloads one bounded batch. Results follow
 // request order, regardless of which transport serves an object.
-func Batch(ctx context.Context, remote *connection.Connection, options Options, anvil terra.Resolver, requests []Request, preferSingleLookup bool, onStage func(string), onStart func(int, bool) (context.Context, error)) ([]Result, error) {
+func Batch(ctx context.Context, remote *drs.Connection, options Options, anvil terra.Resolver, requests []Request, preferSingleLookup bool, onStage func(string), onStart func(int, bool) (context.Context, error)) ([]Result, error) {
 	plans, err := resolveDownloadBatch(ctx, remote, options, anvil, requests, preferSingleLookup, onStage)
 	if err != nil {
 		return nil, err
@@ -67,7 +66,7 @@ func Batch(ctx context.Context, remote *connection.Connection, options Options, 
 			return nil, err
 		}
 		if plan.object == nil {
-			if err := TerraToCache(downloadCtx, anvil, gitpointer.NormalizeDRSURI(request.OID), request.CachePath); err != nil {
+			if err := TerraToCache(downloadCtx, anvil, pointer.NormalizeDRSURI(request.OID), request.CachePath); err != nil {
 				return nil, fmt.Errorf("download DRS URI %s to %s: %w", request.OID, request.CachePath, err)
 			}
 		} else if err := resolvedToCache(downloadCtx, remote, options, request.OID, request.CachePath, plan.object, plan.access); err != nil {
@@ -77,7 +76,7 @@ func Batch(ctx context.Context, remote *connection.Connection, options Options, 
 	return results, nil
 }
 
-func resolveDownloadBatch(ctx context.Context, remote *connection.Connection, options Options, anvil terra.Resolver, requests []Request, preferSingleLookup bool, onStage func(string)) ([]resolvedDownload, error) {
+func resolveDownloadBatch(ctx context.Context, remote *drs.Connection, options Options, anvil terra.Resolver, requests []Request, preferSingleLookup bool, onStage func(string)) ([]resolvedDownload, error) {
 	if len(requests) == 1 && preferSingleLookup && anvil == nil {
 		request := requests[0]
 		onStage("Resolving DRS record and download access")
@@ -96,7 +95,7 @@ func resolveDownloadBatch(ctx context.Context, remote *connection.Connection, op
 	checksums := make([]string, 0, len(requests))
 	for i, request := range requests {
 		plans[i].request = request
-		if !gitpointer.IsDRSURI(request.OID) {
+		if !pointer.IsDRSURI(request.OID) {
 			if anvil != nil {
 				return nil, fmt.Errorf("read-only DRS remote can only hydrate DRS URI pointers; %s is a SHA-256 pointer", request.OID)
 			}
@@ -104,7 +103,7 @@ func resolveDownloadBatch(ctx context.Context, remote *connection.Connection, op
 			continue
 		}
 		if anvil == nil {
-			obj, err := getObjectByURI(ctx, remote, gitpointer.NormalizeDRSURI(request.OID))
+			obj, err := getObjectByURI(ctx, remote, pointer.NormalizeDRSURI(request.OID))
 			if err != nil {
 				return nil, fmt.Errorf("look up DRS record %s: %w", request.OID, err)
 			}
@@ -116,7 +115,7 @@ func resolveDownloadBatch(ctx context.Context, remote *connection.Connection, op
 	}
 	if len(checksums) > 0 {
 		onStage("Looking up DRS records")
-		records, err := lookup.ObjectsByHashesForScope(ctx, remote.Client, remote.Organization, remote.ProjectId, checksums)
+		records, err := drs.ObjectsByHashesForScope(ctx, remote.Client, remote.Organization, remote.ProjectId, checksums)
 		if err != nil {
 			return nil, fmt.Errorf("look up DRS records by checksum: %w", err)
 		}

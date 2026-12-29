@@ -13,9 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
-	localdrsobject "github.com/calypr/git-drs/pkg/drs/record"
-	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
+	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/lfs"
 
 	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
@@ -33,7 +32,7 @@ import (
 type uploadCandidate struct {
 	oid          string
 	obj          *drsapi.DrsObject
-	file         gitinventory.LfsFileInfo
+	file         lfs.LfsFileInfo
 	size         int64
 	sources      []string
 	unregistered bool
@@ -111,14 +110,14 @@ func hasResolvableAccessMethod(obj *drsapi.DrsObject) bool {
 }
 
 func localObjectHasResolvableAccessMethod(objectsRoot, oid string) bool {
-	obj, err := localdrsobject.ReadObject(objectsRoot, oid)
+	obj, err := drs.ReadObject(objectsRoot, oid)
 	return err == nil && hasResolvableAccessMethod(obj)
 }
 
 func (s *batchSyncSession) executeUploadPlan(candidates []uploadCandidate) (retErr error) {
 	threshold := s.rt.Tuning.MultiPartThreshold
 	if threshold <= 0 {
-		threshold = config.DefaultMultipartThresholdMiB * 1024 * 1024
+		threshold = drs.DefaultMultipartThresholdMiB * 1024 * 1024
 	}
 	concurrency := s.rt.Tuning.UploadConcurrency
 	if concurrency <= 0 {
@@ -387,16 +386,16 @@ func (b signingPushBackend) Upload(ctx context.Context, key string, body io.Read
 	return b.DataService.Upload(ctx, target, body, size)
 }
 
-func uploadChecksumForCandidate(file gitinventory.LfsFileInfo, drsObject *drsapi.DrsObject) string {
+func uploadChecksumForCandidate(file lfs.LfsFileInfo, drsObject *drsapi.DrsObject) string {
 	want := objectSHA256(drsObject)
 	if !file.Placeholder {
-		pointerOID := localdrsobject.NormalizeOid(file.Oid)
+		pointerOID := drs.NormalizeOid(file.Oid)
 		if len(pointerOID) == sha256.Size*2 {
 			return pointerOID
 		}
 		return want
 	}
-	placeholderOID := localdrsobject.NormalizeOid(file.Oid)
+	placeholderOID := drs.NormalizeOid(file.Oid)
 	if pointerSHA256 := hash.NormalizeChecksum(file.SHA256); pointerSHA256 != "" && pointerSHA256 != placeholderOID {
 		return pointerSHA256
 	}
@@ -418,7 +417,7 @@ func uploadFileForObjectWithSHA256(rt *pushRuntime, ctx context.Context, candida
 		return fmt.Errorf("upload backend is required")
 	}
 	if !candidate.file.Placeholder {
-		pointerOID := localdrsobject.NormalizeOid(candidate.file.Oid)
+		pointerOID := drs.NormalizeOid(candidate.file.Oid)
 		declaredSHA256 := objectSHA256(drsObject)
 		if len(pointerOID) == sha256.Size*2 && declaredSHA256 != "" && declaredSHA256 != pointerOID {
 			return fmt.Errorf("DRS metadata SHA-256 %s conflicts with tracked payload SHA-256 %s for oid %s", declaredSHA256, pointerOID, candidate.oid)
@@ -458,7 +457,7 @@ func uploadFileForObjectWithSHA256(rt *pushRuntime, ctx context.Context, candida
 	}
 	log := logger.RepositoryLogger(rt.Logger).With("oid", candidate.oid, "did", drsObject.Id, "path", candidate.file.Name)
 	log.DebugContext(ctx, "using verified upload snapshot", "sources", candidate.sources, "snapshot", snapshotPath, "expected_sha256", hash.NormalizeChecksum(expectedSHA256))
-	multiPartThreshold := int64(config.DefaultMultipartThresholdMiB * 1024 * 1024)
+	multiPartThreshold := int64(drs.DefaultMultipartThresholdMiB * 1024 * 1024)
 	if rt.Tuning.MultiPartThreshold > 0 {
 		multiPartThreshold = rt.Tuning.MultiPartThreshold
 	}
@@ -487,7 +486,7 @@ func uploadFileForObjectWithSHA256(rt *pushRuntime, ctx context.Context, candida
 	expectedLocation := ""
 	useScopedKey := candidate.unregistered
 	if candidate.retarget && (forceMultipart || fileSize >= sycommon.FileSizeLimit) {
-		location, method, err := localdrsobject.BuildAccessURL(rt.Scope.Bucket, "", objectKey, "", "")
+		location, method, err := drs.BuildAccessURL(rt.Scope.Bucket, "", objectKey, "", "")
 		if err != nil {
 			return fmt.Errorf("resolve new multipart upload target: %w", err)
 		}

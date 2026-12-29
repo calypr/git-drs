@@ -10,8 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
-	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
+	"github.com/calypr/git-drs/pkg/lfs"
 	applog "github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
@@ -66,7 +65,7 @@ func TestResolveNonPointerSourceStillPrefersCachedPayload(t *testing.T) {
 	sum := sha256.Sum256([]byte(payload))
 	oid := hex.EncodeToString(sum[:])
 	objectsRoot := filepath.Join(t.TempDir(), "lfs", "objects")
-	cachePath, err := gitcache.ObjectPath(objectsRoot, oid)
+	cachePath, err := lfs.ObjectPath(objectsRoot, oid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +107,7 @@ func TestUnavailablePointerIsLoggedAndRemainsRetryable(t *testing.T) {
 		},
 		oids: []string{oid},
 		filesByOID: map[string]pushFile{
-			oid: {info: gitinventory.LfsFileInfo{Name: worktreePath, Oid: oid, Size: 12, IsPointer: true}, paths: []string{worktreePath}},
+			oid: {info: lfs.LfsFileInfo{Name: worktreePath, Oid: oid, Size: 12, IsPointer: true}, paths: []string{worktreePath}},
 		},
 		drsObjByOID:    map[string]*drsapi.DrsObject{oid: {Id: "did:example:payload"}},
 		existingByHash: map[string][]drsapi.DrsObject{},

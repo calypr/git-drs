@@ -12,9 +12,8 @@ import (
 	"runtime"
 	"strings"
 
-	localdrsobject "github.com/calypr/git-drs/pkg/drs/record"
-	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
-	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
+	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/lfs"
 
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/calypr/syfon/client/hash"
@@ -24,7 +23,7 @@ func pendingPushUploadPath(rt *pushRuntime, oid string) (string, error) {
 	if rt == nil || strings.TrimSpace(rt.DRSObjectsRoot) == "" {
 		return "", fmt.Errorf("DRS objects root is required for pending upload state")
 	}
-	oid = localdrsobject.NormalizeOid(oid)
+	oid = drs.NormalizeOid(oid)
 	if oid == "" {
 		return "", fmt.Errorf("empty oid for pending upload state")
 	}
@@ -44,7 +43,7 @@ func pendingPushUploadPath(rt *pushRuntime, oid string) (string, error) {
 	return filepath.Join(filepath.Dir(rt.DRSObjectsRoot), "push-pending", hex.EncodeToString(sum[:])), nil
 }
 
-func uploadedPushReceiptPath(rt *pushRuntime, oid string, file gitinventory.LfsFileInfo, obj *drsapi.DrsObject) (string, error) {
+func uploadedPushReceiptPath(rt *pushRuntime, oid string, file lfs.LfsFileInfo, obj *drsapi.DrsObject) (string, error) {
 	checksum := uploadChecksumForCandidate(file, obj)
 	if checksum == "" {
 		return "", nil
@@ -137,8 +136,8 @@ func syncPushMarkerDirectory(path string) error {
 }
 
 func uploadSourcePaths(ctx context.Context, objectsRoot, worktreeRoot, oid string, size int64, worktreePaths []string) ([]string, error) {
-	oid = localdrsobject.NormalizeOid(oid)
-	cachePath, cacheErr := gitcache.ObjectPath(objectsRoot, oid)
+	oid = drs.NormalizeOid(oid)
+	cachePath, cacheErr := lfs.ObjectPath(objectsRoot, oid)
 	paths := make([]string, 0, len(worktreePaths)+1)
 	var failures []error
 	if cacheErr != nil {
@@ -213,7 +212,7 @@ func verifiedUploadSnapshotPath(rt *pushRuntime, candidate uploadCandidate, expe
 		strings.TrimSpace(rt.Scope.Project),
 		strings.TrimSpace(rt.Scope.Bucket),
 		strings.TrimSpace(rt.Scope.StoragePref),
-		localdrsobject.NormalizeOid(candidate.oid),
+		drs.NormalizeOid(candidate.oid),
 		strings.TrimSpace(candidate.obj.Id),
 		uploadKeyFromObject(candidate.obj, rt.Scope.Bucket, rt.Scope.StoragePref),
 		checksum,
@@ -240,7 +239,7 @@ func verifyUploadSnapshot(ctx context.Context, path, checksum string, size int64
 	if checksum == "" {
 		return true, nil
 	}
-	matches, err := gitcache.FileMatchesSHA256Context(ctx, path, checksum)
+	matches, err := lfs.FileMatchesSHA256Context(ctx, path, checksum)
 	if err != nil {
 		return false, err
 	}

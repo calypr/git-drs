@@ -1,6 +1,6 @@
 package download
 
-import "github.com/calypr/git-drs/pkg/drs/config"
+import "github.com/calypr/git-drs/pkg/drs"
 
 // Options describes access policy and local cache paths for one download operation.
 type Options struct {
@@ -15,7 +15,7 @@ type Options struct {
 }
 
 // NewOptions combines saved download policy and the current checkout paths.
-func NewOptions(remote config.RemoteSelect, objectsRoot, repositoryRoot string) Options {
+func NewOptions(remote drs.RemoteSelect, objectsRoot, repositoryRoot string) Options {
 	return Options{
 		AccessMethodPolicy:       remote.AccessMethod,
 		GlobusDefaultDestination: remote.GlobusDefaultDestination,

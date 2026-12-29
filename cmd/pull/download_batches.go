@@ -7,10 +7,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/drs/connection"
+	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/drs/terra"
-	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
-	gitpointer "github.com/calypr/git-drs/pkg/gitrepo/pointer"
+	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/pointer"
 
 	"github.com/calypr/git-drs/pkg/transfer/download"
 	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
@@ -24,7 +24,7 @@ type pendingPullDownload struct {
 }
 
 type pullDownloadSession struct {
-	drs      *connection.Connection
+	drs      *drs.Connection
 	options  download.Options
 	anvil    terra.Resolver
 	progress *transferprogress.PullProgressRenderer
@@ -45,7 +45,7 @@ func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pending
 		if pending.cachePath == previousPath {
 			continue
 		}
-		lock, err := gitcache.LockDownload(ctx, pending.cachePath)
+		lock, err := lfs.LockDownload(ctx, pending.cachePath)
 		if err != nil {
 			return fmt.Errorf("lock cached object for %s: %w", pending.file.Oid, err)
 		}
@@ -102,7 +102,7 @@ func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pending
 		if result.Globus {
 			continue
 		}
-		if result.Object != nil && !f.Placeholder && !gitpointer.IsDRSURI(f.Oid) && expectedPointerSHA256(f) != "" {
+		if result.Object != nil && !f.Placeholder && !pointer.IsDRSURI(f.Oid) && expectedPointerSHA256(f) != "" {
 			s.results[f.Oid] = pullDownloadResult{verifyOnCheckout: true}
 			continue
 		}

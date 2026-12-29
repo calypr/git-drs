@@ -3,19 +3,18 @@ package remote
 import (
 	"fmt"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
-	"github.com/calypr/git-drs/pkg/drs/connection"
+	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/logger"
 	syconf "github.com/calypr/syfon/client/config"
 	"github.com/spf13/cobra"
 )
 
 var (
-	loadConfig            = config.LoadConfig
+	loadConfig            = drs.LoadConfig
 	loadProfileCredential = func(profile string) (*syconf.Credential, error) {
 		return syconf.NewConfigure(logger.GetLogger()).Load(profile)
 	}
-	ensureValidCredential = connection.EnsureValidCredential
+	ensureValidCredential = drs.EnsureValidCredential
 )
 
 var ListCmd = &cobra.Command{
@@ -46,15 +45,15 @@ var ListCmd = &cobra.Command{
 
 			// Determine remote type and endpoint
 			var remoteType string
-			var remote config.DRSRemote
+			var remote drs.DRSRemote
 			if remoteSelect.Gen3 != nil {
-				remoteType = string(config.Gen3ServerType)
+				remoteType = string(drs.Gen3ServerType)
 				remote = remoteSelect.Gen3
 			} else if remoteSelect.Local != nil {
-				remoteType = string(config.LocalServerType)
+				remoteType = string(drs.LocalServerType)
 				remote = remoteSelect.Local
 			} else if remoteSelect.Terra != nil {
-				remoteType = string(config.TerraServerType)
+				remoteType = string(drs.TerraServerType)
 				remote = remoteSelect.Terra
 			} else if remoteSelect.Generic != nil {
 				remoteType = remoteSelect.Generic.Provider
@@ -76,7 +75,7 @@ var ListCmd = &cobra.Command{
 					continue
 				}
 				if err := ensureValidCredential(cmd.Context(), cred, logg); err != nil {
-					logg.Warn(connection.WrapCredentialValidationError(string(name), err).Error())
+					logg.Warn(drs.WrapCredentialValidationError(string(name), err).Error())
 				}
 			}
 		}

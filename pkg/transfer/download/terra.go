@@ -21,9 +21,7 @@ import (
 
 	"github.com/calypr/git-drs/pkg/drs/terra"
 
-	"github.com/calypr/git-drs/pkg/drs/request"
-
-	"github.com/calypr/git-drs/pkg/drs/record"
+	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/calypr/syfon/client/apierror"
 	"github.com/go-git/go-billy/v5/osfs"
@@ -127,7 +125,7 @@ func TerraToCache(ctx context.Context, r terra.Resolver, drsURI, destination str
 	}
 	client := *http.DefaultClient
 	client.Transport = logger.ObserveHTTPTransport(client.Transport)
-	_, err = request.RetryRead(ctx, func() (struct{}, error) {
+	_, err = drs.RetryRead(ctx, func() (struct{}, error) {
 		err := downloadResolvedToCache(ctx, &client, obj, access, destination)
 		var response *apierror.APIError
 		if accessID == "" || !errors.As(err, &response) ||
@@ -289,7 +287,7 @@ func downloadResolvedToCache(ctx context.Context, client *http.Client, obj *terr
 }
 
 func skipUnsupportedTerraAccessMethod(oid, methodType, accessID, rawURL string) bool {
-	scheme := record.UnsupportedAccessScheme(rawURL)
+	scheme := drs.UnsupportedAccessScheme(rawURL)
 	if scheme == "" {
 		return false
 	}

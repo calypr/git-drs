@@ -12,12 +12,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
-	"github.com/calypr/git-drs/pkg/drs/connection"
-	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
-	gitconfig "github.com/calypr/git-drs/pkg/gitrepo/config"
-	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
-	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
+	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/git"
+	"github.com/calypr/git-drs/pkg/lfs"
 
 	"github.com/calypr/git-drs/pkg/logger"
 	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
@@ -68,15 +65,15 @@ var Cmd = &cobra.Command{
 				log.ErrorContext(ctx, "DRS push failed", "stage", stage, "elapsed", time.Since(start), "error", redactGitPushOutput(retErr.Error()))
 			}
 		}()
-		cfg, err := config.LoadConfig()
+		cfg, err := drs.LoadConfig()
 		if err != nil {
 			return err
 		}
 
 		stage = "resolve remote"
-		var remote config.Remote
+		var remote drs.Remote
 		if len(args) > 0 {
-			remote = config.Remote(args[0])
+			remote = drs.Remote(args[0])
 		} else {
 			remote, err = cfg.GetDefaultRemote()
 			if err != nil {
@@ -86,7 +83,7 @@ var Cmd = &cobra.Command{
 		}
 		log = log.With("remote", remote)
 		stage = "initialize remote client"
-		drsClient, err := connection.New(cfg, remote, myLogger)
+		drsClient, err := drs.New(cfg, remote, myLogger)
 		if err != nil {
 			return err
 		}
@@ -112,12 +109,12 @@ var Cmd = &cobra.Command{
 		log = log.With("ref", state.RemoteRef, "commit", state.TargetOID)
 		stage = "scan Git pointers"
 		log.InfoContext(ctx, "scanning Git pointers", "previous_sync_commit", state.AckOID)
-		lfsFiles, err := gitinventory.PointerInventoryForObjects(ctx, []string{state.TargetOID}, exclusions)
+		lfsFiles, err := lfs.PointerInventoryForObjects(ctx, []string{state.TargetOID}, exclusions)
 		if err != nil {
 			return fmt.Errorf("failed to discover LFS files to push: %w", err)
 		}
 		if state.AckOID != "" && !pushForceUpload {
-			if err := gitinventory.AddReachablePlaceholders(ctx, state.TargetOID, lfsFiles); err != nil {
+			if err := lfs.AddReachablePlaceholders(ctx, state.TargetOID, lfsFiles); err != nil {
 				return fmt.Errorf("failed to discover placeholder files to push: %w", err)
 			}
 		}
@@ -179,26 +176,26 @@ func (pushReporter) OnStatus(message string) {
 	fmt.Fprintln(os.Stdout, message)
 }
 
-func pushUploadOptions(ctx context.Context, kind config.RemoteType, forceUpload bool) (upload.Options, error) {
-	gitCommonDir, lfsRoot, err := gitcache.GetGitRootDirectories(ctx)
+func pushUploadOptions(ctx context.Context, kind drs.RemoteType, forceUpload bool) (upload.Options, error) {
+	gitCommonDir, lfsRoot, err := lfs.GetGitRootDirectories(ctx)
 	if err != nil {
 		return upload.Options{}, fmt.Errorf("resolve Git object roots: %w", err)
 	}
-	worktreeRoot, err := gitpaths.WorktreeRoot(ctx)
+	worktreeRoot, err := git.WorktreeRoot(ctx)
 	if err != nil {
 		return upload.Options{}, fmt.Errorf("resolve upload worktree root: %w", err)
 	}
 	concurrency := 1
-	if kind == config.Gen3ServerType {
-		concurrency = max(1, int(gitconfig.Int("lfs.concurrenttransfers", 4)))
+	if kind == drs.Gen3ServerType {
+		concurrency = max(1, int(git.ConfigInt("lfs.concurrenttransfers", 4)))
 	}
 	return upload.Options{
 		ObjectsRoot:    filepath.Join(lfsRoot, "objects"),
-		DRSObjectsRoot: (gitpaths.RepositoryPaths{CommonDir: gitCommonDir}).DRSObjectsDir(),
+		DRSObjectsRoot: (git.RepositoryPaths{CommonDir: gitCommonDir}).DRSObjectsDir(),
 		WorktreeRoot:   worktreeRoot,
 		Tuning: upload.Tuning{
 			ForceUpload:        forceUpload,
-			MultiPartThreshold: gitconfig.Int("drs.multipart-threshold", config.DefaultMultipartThresholdMiB) * 1024 * 1024,
+			MultiPartThreshold: git.ConfigInt("drs.multipart-threshold", drs.DefaultMultipartThresholdMiB) * 1024 * 1024,
 			UploadConcurrency:  concurrency,
 		},
 	}, nil
@@ -220,7 +217,7 @@ func redactGitPushOutput(output string) string {
 	return gitPushURLPattern.ReplaceAllStringFunc(output, signedurl.Redact)
 }
 
-func countUniqueOIDs(files map[string]gitinventory.LfsFileInfo) int {
+func countUniqueOIDs(files map[string]lfs.LfsFileInfo) int {
 	seen := make(map[string]struct{}, len(files))
 	for _, info := range files {
 		oid := strings.ToLower(strings.TrimSpace(info.Oid))

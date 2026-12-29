@@ -37,7 +37,7 @@ Credentials (ADC), and read-only mode. The command stores remote settings
 in clone-local Git config. Use `--hub-endpoint` to route resolution through
 Terra DRS Hub. The configured Terra endpoint remains the direct DRS fallback.
 
-`pkg/drs/connection.New` returns a read-only connection with the configured
+`pkg/drs.New` returns a read-only connection with the configured
 resolver endpoints. The Terra provider uses `pkg/drs/terra` for metadata
 and access resolution and `pkg/transfer/download` for payload downloads.
 
@@ -124,7 +124,7 @@ single-item `add-ref` commands. It does not execute them.
 ## Cache identity and hydration
 
 The pointer OID is a DRS URI, but the on-disk cache layout remains compatible
-with the existing SHA256-shaped LFS fanout. `pkg/gitrepo/cache.ObjectPath` derives a
+with the existing SHA256-shaped LFS fanout. `pkg/lfs.ObjectPath` derives a
 deterministic cache key as:
 
 ```text
@@ -161,17 +161,17 @@ reference.
 
 | Area | Responsibility |
 |---|---|
-| `pkg/drs/config/config.go`, `pkg/drs/config/remote.go` | Strict committed config, local overrides, and the Terra remote model |
-| `pkg/drs/connection/runtime.go` | Selects a Terra runtime without constructing a Syfon client |
+| `pkg/drs/config.go` | Saved remote settings and the Terra remote model |
+| `pkg/drs/connection.go` | Selects a Terra runtime without constructing a Syfon client |
 | `pkg/drs/terra/resolver.go` | ADC, DRS URI normalization, and metadata and access lookup |
 | `pkg/transfer/download/terra.go` | Resumable Terra payload downloads and cache promotion |
 | `cmd/addref/add-ref.go` | Single and TSV reference creation |
-| `pkg/gitrepo/pointer/pointer.go` | DRS pointer format and optional SHA-256 metadata |
-| `pkg/gitrepo/cache/object_path.go` | Deterministic DRS-URI-to-cache-key mapping |
+| `pkg/lfs/pointer/pointer.go` | DRS pointer format and optional SHA-256 metadata |
+| `pkg/lfs/object_path.go` | Deterministic DRS-URI-to-cache-key mapping |
 | `cmd/pull/main.go` | Terra-aware download selection, verification, and hydration |
-| `pkg/gitrepo/filter/clean.go` | Keeps an unchanged hydrated DRS reference clean in Git |
+| `pkg/git/filter/clean.go` | Keeps an unchanged hydrated DRS reference clean in Git |
 | `cmd/push/main.go` | Rejects managed data pushes to Terra remotes |
-| `pkg/gitrepo/gitattributes_tracking.go` | Adds exact filter and `drs.route=ro` tracking rules |
+| `pkg/git/attributes/tracking.go` | Adds exact filter and `drs.route=ro` tracking rules |
 
 ## Current boundaries
 

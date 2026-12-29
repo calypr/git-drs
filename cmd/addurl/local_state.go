@@ -5,13 +5,13 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/calypr/git-drs/pkg/gitrepo/pointer"
+	"github.com/calypr/git-drs/pkg/lfs/pointer"
 
-	"github.com/calypr/git-drs/pkg/drs/record"
+	"github.com/calypr/git-drs/pkg/drs"
 )
 
-func drsobjectBuilder(bucket, organization, project, storagePrefix string) record.Builder {
-	builder := record.NewBuilder(bucket, project)
+func drsobjectBuilder(bucket, organization, project, storagePrefix string) drs.Builder {
+	builder := drs.NewBuilder(bucket, project)
 	builder.Organization = organization
 	builder.StoragePrefix = storagePrefix
 	return builder

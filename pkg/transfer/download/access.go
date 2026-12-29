@@ -11,10 +11,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
-	"github.com/calypr/git-drs/pkg/drs/connection"
-	"github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/drs/request"
+	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/calypr/git-drs/pkg/transfer/globus"
 
@@ -35,7 +32,7 @@ type ResolvedAccess struct {
 // BulkResolvedAccessURLsForObjects plans each object before any transfer begins. DRS
 // /access resolution is planning because it may reveal the Globus source used
 // for destination routing.
-func BulkResolvedAccessURLsForObjects(ctx context.Context, drsCtx *connection.Connection, options Options, objects []drsapi.DrsObject) (map[string]ResolvedAccess, error) {
+func BulkResolvedAccessURLsForObjects(ctx context.Context, drsCtx *drs.Connection, options Options, objects []drsapi.DrsObject) (map[string]ResolvedAccess, error) {
 	if drsCtx == nil || drsCtx.Client == nil {
 		return nil, fmt.Errorf("DRS client unavailable")
 	}
@@ -107,7 +104,7 @@ func BulkResolvedAccessURLsForObjects(ctx context.Context, drsCtx *connection.Co
 // oversized requests. Some servers count access IDs, rather than object rows,
 // when enforcing their request limit, so a single object's IDs can be split.
 func getBulkAccessURLs(ctx context.Context, api *drsapi.ClientWithResponses, query drsapi.BulkObjectAccessId) ([]drsapi.BulkAccessURL, error) {
-	resolved, err := request.RetryRead(ctx, func() ([]drsapi.BulkAccessURL, error) {
+	resolved, err := drs.RetryRead(ctx, func() ([]drsapi.BulkAccessURL, error) {
 		resp, err := api.GetBulkAccessURLWithResponse(ctx, query, setUserProjectHeader)
 		if err != nil {
 			return nil, err
@@ -194,7 +191,7 @@ type bulkAccessPlan struct {
 	rank     map[string]int
 }
 
-func bulkAccessRequest(drsCtx *connection.Connection, options Options, objects []drsapi.DrsObject) (bulkAccessPlan, bool) {
+func bulkAccessRequest(drsCtx *drs.Connection, options Options, objects []drsapi.DrsObject) (bulkAccessPlan, bool) {
 	plan := bulkAccessPlan{byObject: make(map[string]map[string]int), rank: make(map[string]int)}
 	items := make([]struct {
 		BulkAccessIds *[]string `json:"bulk_access_ids,omitempty"`
@@ -281,7 +278,7 @@ func skipUnsupportedAccessMethod(objectID string, method drsapi.AccessMethod) bo
 	if method.AccessId != nil {
 		accessID = *method.AccessId
 	}
-	scheme := record.UnsupportedAccessScheme(rawURL)
+	scheme := drs.UnsupportedAccessScheme(rawURL)
 	if scheme == "" {
 		return false
 	}
@@ -360,7 +357,7 @@ func orderedAccessMethods(obj drsapi.DrsObject, rawPolicy string) ([]drsapi.Acce
 	return methods, policy, nil
 }
 
-func planResolvedAccess(ctx context.Context, drsCtx *connection.Connection, options Options, obj drsapi.DrsObject) (ResolvedAccess, error) {
+func planResolvedAccess(ctx context.Context, drsCtx *drs.Connection, options Options, obj drsapi.DrsObject) (ResolvedAccess, error) {
 	methods, policy, err := orderedAccessMethods(obj, accessPolicyFor(options))
 	if err != nil {
 		return ResolvedAccess{}, err
@@ -410,7 +407,7 @@ func planResolvedAccess(ctx context.Context, drsCtx *connection.Connection, opti
 	return ResolvedAccess{}, fmt.Errorf("%w: object %s: no usable access method for %s: %s", ErrAccessMethodSelection, obj.Id, policy.mode, strings.Join(diagnostics, "; "))
 }
 
-func accessURLForMethod(ctx context.Context, drsCtx *connection.Connection, objectID string, method *drsapi.AccessMethod) (ResolvedAccess, error) {
+func accessURLForMethod(ctx context.Context, drsCtx *drs.Connection, objectID string, method *drsapi.AccessMethod) (ResolvedAccess, error) {
 	accessID := ""
 	if method.AccessId != nil {
 		accessID = strings.TrimSpace(*method.AccessId)
@@ -466,7 +463,7 @@ func cloneAccessURL(accessURL drsapi.AccessURL, resolvedURL string) drsapi.Acces
 	return accessURL
 }
 
-func resolvedAccessReadiness(drsCtx *connection.Connection, options Options, rawURL string) (globus.Readiness, string) {
+func resolvedAccessReadiness(drsCtx *drs.Connection, options Options, rawURL string) (globus.Readiness, string) {
 	if isHTTPURL(rawURL) {
 		return globus.Ready, "HTTP handler available"
 	}
@@ -486,7 +483,7 @@ func resolvedAccessReadiness(drsCtx *connection.Connection, options Options, raw
 		return globus.CredentialReadiness()
 	}
 	if isLocalFileURL(rawURL) {
-		if drsCtx != nil && drsCtx.RemoteType == config.LocalServerType {
+		if drsCtx != nil && drsCtx.RemoteType == drs.LocalServerType {
 			return globus.Ready, "local file handler available"
 		}
 		return globus.Disabled, "filesystem access is allowed only for local remotes"

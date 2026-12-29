@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
+	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/tests/testutils"
 	syconf "github.com/calypr/syfon/client/config"
 	"github.com/stretchr/testify/assert"
@@ -82,18 +82,18 @@ func TestRemoteRemoveArgs(t *testing.T) {
 
 func TestRemoteRemoveRunReassignsDefaultAndCleansKeys(t *testing.T) {
 	tmpDir := testutils.SetupTestGitRepo(t)
-	testutils.CreateTestConfig(t, tmpDir, &config.Config{
+	testutils.CreateTestConfig(t, tmpDir, &drs.Config{
 		DefaultRemote: "origin",
-		Remotes: map[config.Remote]config.RemoteSelect{
+		Remotes: map[drs.Remote]drs.RemoteSelect{
 			"origin": {
-				Gen3: &config.Gen3Remote{
+				Gen3: &drs.Gen3Remote{
 					Endpoint:  "https://origin.example",
 					ProjectID: "origin-proj",
 					Bucket:    "origin-bucket",
 				},
 			},
 			"backup": {
-				Gen3: &config.Gen3Remote{
+				Gen3: &drs.Gen3Remote{
 					Endpoint:  "https://backup.example",
 					ProjectID: "backup-proj",
 					Bucket:    "backup-bucket",
@@ -117,10 +117,10 @@ func TestRemoteRemoveRunReassignsDefaultAndCleansKeys(t *testing.T) {
 	err := RemoveCmd.RunE(RemoveCmd, []string{"origin"})
 	assert.NoError(t, err)
 
-	cfg, err := config.LoadConfig()
+	cfg, err := drs.LoadConfig()
 	assert.NoError(t, err)
-	assert.NotContains(t, cfg.Remotes, config.Remote("origin"))
-	assert.Equal(t, config.Remote("backup"), cfg.DefaultRemote)
+	assert.NotContains(t, cfg.Remotes, drs.Remote("origin"))
+	assert.Equal(t, drs.Remote("backup"), cfg.DefaultRemote)
 
 	for _, key := range []string{
 		"drs.remote.origin.type",
@@ -145,10 +145,10 @@ func TestRemoteRemoveRunClearsDefaultWhenLastRemoteRemoved(t *testing.T) {
 	err := RemoveCmd.RunE(RemoveCmd, []string{"origin"})
 	assert.NoError(t, err)
 
-	cfg, err := config.LoadConfig()
+	cfg, err := drs.LoadConfig()
 	assert.NoError(t, err)
 	assert.Empty(t, cfg.Remotes)
-	assert.Equal(t, config.Remote(""), cfg.DefaultRemote)
+	assert.Equal(t, drs.Remote(""), cfg.DefaultRemote)
 
 	val, err := exec.Command("git", "config", "--get", "drs.default-remote").CombinedOutput()
 	assert.Empty(t, string(val))
@@ -168,7 +168,7 @@ func TestRemoteRemoveRejectsSharedPolicyRemote(t *testing.T) {
 
 	err := RemoveCmd.RunE(RemoveCmd, []string{"shared"})
 	assert.ErrorContains(t, err, "cannot be removed because it is defined in .git-drs/drs-policies.yaml")
-	cfg, loadErr := config.LoadConfig()
+	cfg, loadErr := drs.LoadConfig()
 	assert.NoError(t, loadErr)
-	assert.Contains(t, cfg.Remotes, config.Remote("shared"))
+	assert.Contains(t, cfg.Remotes, drs.Remote("shared"))
 }

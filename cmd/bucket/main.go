@@ -8,9 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
-	"github.com/calypr/git-drs/pkg/drs/connection"
-	gitconfig "github.com/calypr/git-drs/pkg/gitrepo/config"
+	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/git"
 
 	"github.com/calypr/git-drs/pkg/logger"
 	bucketapi "github.com/calypr/syfon/apigen/bucketapi"
@@ -197,7 +196,7 @@ func addScope(args []string, requireProject bool) error {
 	if !requireProject && project != "" {
 		return fmt.Errorf("--project is not valid for add-organization; use add-project")
 	}
-	if existing, ok, err := config.GetBucketMapping(org, project); err != nil {
+	if existing, ok, err := drs.GetBucketMapping(org, project); err != nil {
 		return fmt.Errorf("failed checking existing mapping: %w", err)
 	} else if ok && !flagForce {
 		return fmt.Errorf("mapping already exists for organization=%q project=%q (bucket=%q prefix=%q); use --force to overwrite", org, project, existing.Bucket, existing.Prefix)
@@ -218,7 +217,7 @@ func addScope(args []string, requireProject bool) error {
 	}); err != nil {
 		return err
 	}
-	if err := config.SetBucketMapping(org, project, bucket, prefix); err != nil {
+	if err := drs.SetBucketMapping(org, project, bucket, prefix); err != nil {
 		return fmt.Errorf("failed to persist bucket mapping: %w", err)
 	}
 	logg.Info("bucket mapping saved", "organization", org, "project", project, "bucket", bucket, "path", prefix)
@@ -241,7 +240,7 @@ func resolveEndpointAndToken(remoteName string) (string, string, error) {
 		}
 	}
 	if token == "" {
-		if repoToken, err := config.GetRemoteToken(remoteName); err == nil {
+		if repoToken, err := drs.GetRemoteToken(remoteName); err == nil {
 			token = strings.TrimSpace(repoToken)
 		}
 	}
@@ -249,7 +248,7 @@ func resolveEndpointAndToken(remoteName string) (string, string, error) {
 		if prof, err := configure.Load(remoteName); err == nil {
 			previousToken := prof.AccessToken
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			ensureErr := connection.EnsureValidCredential(ctx, prof, logger.GetLogger())
+			ensureErr := drs.EnsureValidCredential(ctx, prof, logger.GetLogger())
 			cancel()
 			if ensureErr != nil {
 				return "", "", fmt.Errorf("validate credential for remote %q: %w", remoteName, ensureErr)
@@ -269,14 +268,14 @@ func resolveEndpointAndToken(remoteName string) (string, string, error) {
 	endpoint := strings.TrimSpace(flagDRSURL)
 	if endpoint == "" {
 		var err error
-		endpoint, err = gitconfig.String(fmt.Sprintf("drs.remote.%s.endpoint", remoteName))
+		endpoint, err = git.ConfigString(fmt.Sprintf("drs.remote.%s.endpoint", remoteName))
 		if err != nil {
 			return "", "", fmt.Errorf("failed to resolve endpoint from git config: %w", err)
 		}
 		endpoint = strings.TrimSpace(endpoint)
 	}
 	if endpoint == "" {
-		parsed, err := config.ParseAPIEndpointFromToken(token)
+		parsed, err := drs.ParseAPIEndpointFromToken(token)
 		if err != nil {
 			return "", "", fmt.Errorf("unable to resolve API endpoint from token: %w", err)
 		}

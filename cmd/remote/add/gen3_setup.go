@@ -8,10 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/calypr/git-drs/pkg/drs/connection"
+	"github.com/calypr/git-drs/pkg/drs"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
-	"github.com/calypr/git-drs/pkg/gitrepo/setup"
+	"github.com/calypr/git-drs/pkg/git/setup"
 	"github.com/calypr/git-drs/pkg/logger"
 	syclient "github.com/calypr/syfon/client"
 	syconf "github.com/calypr/syfon/client/config"
@@ -40,7 +39,7 @@ func configureGen3(opts gen3Options) error {
 	if err := setup.EnsureInitialized(logg); err != nil {
 		return fmt.Errorf("failed to initialize repository: %w", err)
 	}
-	organization, project, err := config.ParseScope(scopeArg)
+	organization, project, err := drs.ParseScope(scopeArg)
 	if err != nil {
 		return err
 	}
@@ -51,7 +50,7 @@ func configureGen3(opts gen3Options) error {
 	case fenceToken != "":
 		accessToken = fenceToken
 		var err error
-		apiEndpoint, err = config.ParseAPIEndpointFromToken(accessToken)
+		apiEndpoint, err = drs.ParseAPIEndpointFromToken(accessToken)
 		if err != nil {
 			return fmt.Errorf("failed to parse API endpoint from provided access token: %w", err)
 		}
@@ -65,7 +64,7 @@ func configureGen3(opts gen3Options) error {
 		apiKey = cred.APIKey
 		keyID = cred.KeyID
 
-		apiEndpoint, err = config.ParseAPIEndpointFromToken(cred.APIKey)
+		apiEndpoint, err = drs.ParseAPIEndpointFromToken(cred.APIKey)
 		if err != nil {
 			return fmt.Errorf("failed to parse API endpoint from API key in credentials file: %w", err)
 		}
@@ -101,11 +100,11 @@ func configureGen3(opts gen3Options) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	if err := connection.EnsureValidCredential(ctx, cred, logg); err != nil {
-		return fmt.Errorf("failed to verify/refresh Gen3 credential: %w", connection.WrapCredentialValidationError(remoteName, err))
+	if err := drs.EnsureValidCredential(ctx, cred, logg); err != nil {
+		return fmt.Errorf("failed to verify/refresh Gen3 credential: %w", drs.WrapCredentialValidationError(remoteName, err))
 	}
 
-	scope, err := config.ResolveBucketScope(organization, project, "", "")
+	scope, err := drs.ResolveBucketScope(organization, project, "", "")
 	if err != nil {
 		scope, err = resolveGen3BucketScope(context.Background(), apiEndpoint, strings.TrimSpace(cred.AccessToken), organization, project, selectedBucket)
 		if err != nil {
@@ -129,10 +128,10 @@ func configureGen3(opts gen3Options) error {
 	return nil
 }
 
-func persistGen3Remote(remoteName, organization, project, endpoint string, scope config.ResolvedBucketScope, saveCredential func() error) error {
-	remote := config.Remote(remoteName)
-	remoteGen3 := config.RemoteSelect{
-		Gen3: &config.Gen3Remote{
+func persistGen3Remote(remoteName, organization, project, endpoint string, scope drs.ResolvedBucketScope, saveCredential func() error) error {
+	remote := drs.Remote(remoteName)
+	remoteGen3 := drs.RemoteSelect{
+		Gen3: &drs.Gen3Remote{
 			Endpoint:      endpoint,
 			ProjectID:     project,
 			Organization:  organization,
@@ -141,24 +140,24 @@ func persistGen3Remote(remoteName, organization, project, endpoint string, scope
 		},
 	}
 
-	if _, err := config.UpdateRemote(remote, remoteGen3); err != nil {
+	if _, err := drs.UpdateRemote(remote, remoteGen3); err != nil {
 		return fmt.Errorf("failed to update remote config: %w", err)
 	}
 	if err := saveCredential(); err != nil {
 		return fmt.Errorf("failed to configure/update Gen3 profile: %w", err)
 	}
-	if err := config.ConfigureDRSRemote(remoteName, endpoint); err != nil {
+	if err := drs.ConfigureDRSRemote(remoteName, endpoint); err != nil {
 		return err
 	}
 	return nil
 }
 
-func resolveGen3BucketScope(ctx context.Context, endpoint, token, organization, project, preferredBucket string) (config.ResolvedBucketScope, error) {
+func resolveGen3BucketScope(ctx context.Context, endpoint, token, organization, project, preferredBucket string) (drs.ResolvedBucketScope, error) {
 	if strings.TrimSpace(endpoint) == "" {
-		return config.ResolvedBucketScope{}, fmt.Errorf("missing API endpoint for server bucket lookup")
+		return drs.ResolvedBucketScope{}, fmt.Errorf("missing API endpoint for server bucket lookup")
 	}
 	if strings.TrimSpace(token) == "" {
-		return config.ResolvedBucketScope{}, fmt.Errorf("missing access token for server bucket lookup")
+		return drs.ResolvedBucketScope{}, fmt.Errorf("missing access token for server bucket lookup")
 	}
 
 	client, err := syclient.New(endpoint,
@@ -166,8 +165,8 @@ func resolveGen3BucketScope(ctx context.Context, endpoint, token, organization, 
 		syclient.WithBearerToken(token),
 	)
 	if err != nil {
-		return config.ResolvedBucketScope{}, fmt.Errorf("build bucket list client: %w", err)
+		return drs.ResolvedBucketScope{}, fmt.Errorf("build bucket list client: %w", err)
 	}
 	logger.DebugHTTPClient(client.HTTPClient())
-	return connection.ResolveBucketScope(ctx, client, organization, project, preferredBucket)
+	return drs.DiscoverBucketScope(ctx, client, organization, project, preferredBucket)
 }

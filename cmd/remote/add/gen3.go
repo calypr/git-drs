@@ -3,8 +3,8 @@ package add
 import (
 	"fmt"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
-	gitconfig "github.com/calypr/git-drs/pkg/gitrepo/config"
+	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/git"
 
 	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
@@ -23,7 +23,7 @@ var Gen3Cmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		logg := logger.GetLogger()
 
-		remoteName := config.ORIGIN
+		remoteName := drs.ORIGIN
 		scopeArg := ""
 		if len(args) == 1 {
 			scopeArg = args[0]
@@ -44,7 +44,7 @@ var Gen3Cmd = &cobra.Command{
 			return fmt.Errorf("error configuring gen3 server: %v", err)
 		}
 		if noSkipSmudge {
-			if err := gitconfig.Set(map[string]string{"drs.skipsmudge": "false"}); err != nil {
+			if err := git.SetConfig(map[string]string{"drs.skipsmudge": "false"}); err != nil {
 				return fmt.Errorf("failed to configure skipsmudge: %w", err)
 			}
 		}

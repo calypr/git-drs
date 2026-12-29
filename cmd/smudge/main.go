@@ -6,13 +6,12 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
-	"github.com/calypr/git-drs/pkg/drs/connection"
+	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/drs/terra"
-	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
-	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
+	"github.com/calypr/git-drs/pkg/git"
+	"github.com/calypr/git-drs/pkg/lfs"
 
-	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
+	"github.com/calypr/git-drs/pkg/git/filter"
 
 	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/calypr/git-drs/pkg/transfer/download"
@@ -47,39 +46,39 @@ func runSmudge(cmd *cobra.Command, args []string) error {
 	pathname := args[0]
 	logger := logger.GetLogger()
 	logger.Debug("smudge: starting", "pathname", pathname)
-	objectsRoot, err := gitcache.ResolveObjectsRoot(ctx)
+	objectsRoot, err := lfs.ResolveObjectsRoot(ctx)
 	if err != nil {
 		return fmt.Errorf("smudge: resolve LFS objects root: %w", err)
 	}
 
-	cfg, err := config.LoadConfig()
+	cfg, err := drs.LoadConfig()
 	if err != nil {
 		return fmt.Errorf("smudge: load config: %w", err)
 	}
 
 	remote, err := cfg.GetDefaultRemote()
 	if err != nil {
-		if errors.Is(err, config.ErrNoDefaultRemote) {
+		if errors.Is(err, drs.ErrNoDefaultRemote) {
 			logger.Debug("smudge: no default remote configured; passing through pointer", "pathname", pathname)
-			return internalfilter.SmudgeContentWithObjectsRoot(ctx, objectsRoot, pathname, os.Stdin, os.Stdout, logger, nil)
+			return filter.SmudgeContentWithObjectsRoot(ctx, objectsRoot, pathname, os.Stdin, os.Stdout, logger, nil)
 		}
 		return fmt.Errorf("smudge: get default remote: %w", err)
 	}
 
-	drsCtx, err := connection.New(cfg, remote, logger)
+	drsCtx, err := drs.New(cfg, remote, logger)
 	if err != nil {
 		return fmt.Errorf("smudge: create DRS client: %w", err)
 	}
-	worktreeRoot, err := gitpaths.WorktreeRoot(ctx)
+	worktreeRoot, err := git.WorktreeRoot(ctx)
 	if err != nil {
 		return fmt.Errorf("smudge: resolve worktree root: %w", err)
 	}
 	options := download.NewOptions(cfg.Remotes[remote], objectsRoot, worktreeRoot)
 
-	var downloadFn internalfilter.SmudgeDownloadFunc
-	if !internalfilter.ShouldSkipSmudge() {
+	var downloadFn filter.SmudgeDownloadFunc
+	if !filter.ShouldSkipSmudge() {
 		var terraResolver terra.Resolver
-		if drsCtx.RemoteType == config.TerraServerType {
+		if drsCtx.RemoteType == drs.TerraServerType {
 			terraResolver, err = terra.New(ctx, drsCtx.Endpoint, drsCtx.HubEndpoint)
 			if err != nil {
 				return fmt.Errorf("smudge: create Terra resolver: %w", err)
@@ -96,5 +95,5 @@ func runSmudge(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	return internalfilter.SmudgeContentWithObjectsRoot(ctx, objectsRoot, pathname, os.Stdin, os.Stdout, logger, downloadFn)
+	return filter.SmudgeContentWithObjectsRoot(ctx, objectsRoot, pathname, os.Stdin, os.Stdout, logger, downloadFn)
 }

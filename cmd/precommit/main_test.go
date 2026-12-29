@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/calypr/git-drs/pkg/gitrepo/pointer"
+	"github.com/calypr/git-drs/pkg/lfs/pointer"
 )
 
 func TestStagedBlobLookupUsesLiteralColonPrefixedPath(t *testing.T) {

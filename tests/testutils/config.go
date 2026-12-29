@@ -6,7 +6,7 @@ import (
 	"os/exec"
 	"testing"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
+	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/stretchr/testify/require"
 )
 
@@ -45,7 +45,7 @@ func SetupTestGitRepo(t *testing.T) string {
 }
 
 // CreateTestConfig applies the given config to the git repository using git config commands
-func CreateTestConfig(t *testing.T, tmpDir string, cfg *config.Config) {
+func CreateTestConfig(t *testing.T, tmpDir string, cfg *drs.Config) {
 	t.Helper()
 
 	// Helper to run git config
@@ -92,14 +92,14 @@ func CreateTestConfig(t *testing.T, tmpDir string, cfg *config.Config) {
 }
 
 // CreateDefaultTestConfig creates a standard test configuration
-func CreateDefaultTestConfig(t *testing.T, tmpDir string) *config.Config {
+func CreateDefaultTestConfig(t *testing.T, tmpDir string) *drs.Config {
 	t.Helper()
 
-	testConfig := &config.Config{
-		DefaultRemote: config.Remote(config.ORIGIN),
-		Remotes: map[config.Remote]config.RemoteSelect{
-			config.Remote(config.ORIGIN): {
-				Gen3: &config.Gen3Remote{
+	testConfig := &drs.Config{
+		DefaultRemote: drs.Remote(drs.ORIGIN),
+		Remotes: map[drs.Remote]drs.RemoteSelect{
+			drs.Remote(drs.ORIGIN): {
+				Gen3: &drs.Gen3Remote{
 					Endpoint:  "https://test.gen3.org",
 					ProjectID: "test-project",
 					Bucket:    "test",

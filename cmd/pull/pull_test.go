@@ -30,15 +30,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
-	"github.com/calypr/git-drs/pkg/drs/connection"
-	localdrsobject "github.com/calypr/git-drs/pkg/drs/record"
+	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/drs/terra"
-	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
-	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
-	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
+	"github.com/calypr/git-drs/pkg/git"
+	"github.com/calypr/git-drs/pkg/lfs"
 
-	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
+	"github.com/calypr/git-drs/pkg/git/filter"
 
 	"github.com/calypr/git-drs/pkg/logger"
 	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
@@ -184,13 +181,13 @@ func resetPullFlagsForTest() {
 func TestCollectPointerFilesFiltersAndSorts(t *testing.T) {
 	resetPullFlagsForTest()
 
-	inventory := map[string]gitinventory.LfsFileInfo{
+	inventory := map[string]lfs.LfsFileInfo{
 		"data/b.bin": {Name: "data/b.bin", Oid: "bbbb", Size: 2},
 		"data/a.bin": {Name: "data/a.bin", Oid: "aaaa", Size: 1},
 		"misc/c.bin": {Name: "misc/c.bin", Oid: "cccc", Size: 3},
 	}
 
-	files := collectPointerFiles(inventory, []string{"data/**"}, gitpaths.DRSObjectsPath)
+	files := collectPointerFiles(inventory, []string{"data/**"}, git.DRSObjectsPath)
 	if len(files) != 2 {
 		t.Fatalf("expected 2 files, got %d", len(files))
 	}
@@ -338,7 +335,7 @@ func TestSavePlaceholderChecksumsPersistsLocally(t *testing.T) {
 	temporaryOID := strings.Repeat("a", 64)
 	realSum := sha256.Sum256(payload)
 	realOID := hex.EncodeToString(realSum[:])
-	cachePath, err := gitcache.ObjectPath(gitpaths.LFSObjectsPath, temporaryOID)
+	cachePath, err := lfs.ObjectPath(git.LFSObjectsPath, temporaryOID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,20 +345,20 @@ func TestSavePlaceholderChecksumsPersistsLocally(t *testing.T) {
 	if err := os.WriteFile(cachePath, payload, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := localdrsobject.WriteObject(gitpaths.DRSObjectsPath, &drsapi.DrsObject{Id: "object-1"}, temporaryOID); err != nil {
+	if err := drs.WriteObject(git.DRSObjectsPath, &drsapi.DrsObject{Id: "object-1"}, temporaryOID); err != nil {
 		t.Fatal(err)
 	}
 	files := []pointerFile{{Oid: temporaryOID, Size: int64(len(payload)), Placeholder: true}}
-	if err := savePlaceholderChecksums(t.Context(), nil, files, nil, gitpaths.LFSObjectsPath, gitpaths.DRSObjectsPath); err != nil {
+	if err := savePlaceholderChecksums(t.Context(), nil, files, nil, git.LFSObjectsPath, git.DRSObjectsPath); err != nil {
 		t.Fatal(err)
 	}
-	obj, err := localdrsobject.ReadObject(gitpaths.DRSObjectsPath, temporaryOID)
+	obj, err := drs.ReadObject(git.DRSObjectsPath, temporaryOID)
 	if err != nil || objectSHA256(obj) != realOID || files[0].SHA256 != realOID {
 		t.Fatalf("saved object = %+v, files = %+v, err = %v", obj, files, err)
 	}
-	learned := collectPointerFiles(map[string]gitinventory.LfsFileInfo{
+	learned := collectPointerFiles(map[string]lfs.LfsFileInfo{
 		"data/file.bin": {Oid: temporaryOID, Size: int64(len(payload)), Placeholder: true},
-	}, nil, gitpaths.DRSObjectsPath)
+	}, nil, git.DRSObjectsPath)
 	corrupt := append([]byte(nil), payload...)
 	corrupt[0]++
 	if err := os.WriteFile(cachePath, corrupt, 0o644); err != nil {
@@ -390,14 +387,16 @@ func TestPullDryRunListsMatchingPaths(t *testing.T) {
 		loadWorktreeInventory = oldInventory
 	})
 
-	loadCfg = func() (*config.Config, error) { return &config.Config{}, nil }
-	resolveRemote = func(cfg *config.Config, name string) (config.Remote, error) { return config.Remote("origin"), nil }
-	newRemoteClient = func(cfg *config.Config, remote config.Remote, logger *slog.Logger) (*connection.Connection, error) {
+	loadCfg = func() (*drs.Config, error) { return &drs.Config{}, nil }
+	resolveRemote = func(cfg *drs.Config, name string) (drs.Remote, error) {
+		return drs.Remote("origin"), nil
+	}
+	newRemoteClient = func(cfg *drs.Config, remote drs.Remote, logger *slog.Logger) (*drs.Connection, error) {
 		t.Fatal("newRemoteClient should not be called during dry-run")
 		return nil, nil
 	}
-	loadWorktreeInventory = func(_ *slog.Logger, _ string) (map[string]gitinventory.LfsFileInfo, error) {
-		return map[string]gitinventory.LfsFileInfo{
+	loadWorktreeInventory = func(_ *slog.Logger, _ string) (map[string]lfs.LfsFileInfo, error) {
+		return map[string]lfs.LfsFileInfo{
 			"data/a.bin": {Name: "data/a.bin", Oid: "aaaa", Size: 1},
 			"misc/b.bin": {Name: "misc/b.bin", Oid: "bbbb", Size: 2},
 		}, nil
@@ -441,17 +440,17 @@ func TestPullDryRunUsesExactPathLoader(t *testing.T) {
 		Cmd.SetErr(nil)
 		Cmd.SetArgs(nil)
 	})
-	loadWorktreeInventory = func(*slog.Logger, string) (map[string]gitinventory.LfsFileInfo, error) {
+	loadWorktreeInventory = func(*slog.Logger, string) (map[string]lfs.LfsFileInfo, error) {
 		t.Fatal("full inventory should not be loaded for one exact path")
 		return nil, nil
 	}
-	loadWorktreeFile = func(_ context.Context, root, path string) (gitinventory.LfsFileInfo, bool, error) {
+	loadWorktreeFile = func(_ context.Context, root, path string) (lfs.LfsFileInfo, bool, error) {
 		rootInfo, rootErr := os.Stat(root)
 		repoInfo, repoErr := os.Stat(repo)
 		if rootErr != nil || repoErr != nil || !os.SameFile(rootInfo, repoInfo) || path != "data/file.bin" {
 			t.Fatalf("targeted inventory args = (%q, %q)", root, path)
 		}
-		return gitinventory.LfsFileInfo{Name: path, Oid: "aaaa", Size: 1}, true, nil
+		return lfs.LfsFileInfo{Name: path, Oid: "aaaa", Size: 1}, true, nil
 	}
 	includePatterns = []string{"data/file.bin"}
 	dryRun = true
@@ -611,13 +610,13 @@ func TestPullSingleFileDoesNotRetryPermanentChecksumLookupFailure(t *testing.T) 
 		loadWorktreeFile = oldWorktreeFile
 		resetPullFlagsForTest()
 	})
-	loadCfg = func() (*config.Config, error) { return &config.Config{}, nil }
-	resolveRemote = func(*config.Config, string) (config.Remote, error) { return "origin", nil }
-	newRemoteClient = func(*config.Config, config.Remote, *slog.Logger) (*connection.Connection, error) {
-		return &connection.Connection{Client: client, Capabilities: connection.Capabilities{Resolve: true, Download: true}}, nil
+	loadCfg = func() (*drs.Config, error) { return &drs.Config{}, nil }
+	resolveRemote = func(*drs.Config, string) (drs.Remote, error) { return "origin", nil }
+	newRemoteClient = func(*drs.Config, drs.Remote, *slog.Logger) (*drs.Connection, error) {
+		return &drs.Connection{Client: client, Capabilities: drs.Capabilities{Resolve: true, Download: true}}, nil
 	}
-	loadWorktreeFile = func(_ context.Context, _ string, path string) (gitinventory.LfsFileInfo, bool, error) {
-		return gitinventory.LfsFileInfo{Name: path, Oid: strings.Repeat("a", 64), Size: 123}, true, nil
+	loadWorktreeFile = func(_ context.Context, _ string, path string) (lfs.LfsFileInfo, bool, error) {
+		return lfs.LfsFileInfo{Name: path, Oid: strings.Repeat("a", 64), Size: 123}, true, nil
 	}
 	includePatterns = []string{"data.bin"}
 
@@ -741,7 +740,7 @@ func newTerraPullFixture(t *testing.T, checksum string, dataHandler http.Handler
 		newTerraResolver = oldNewTerraResolver
 		resetPullFlagsForTest()
 	})
-	if _, err := config.UpdateRemote("anvil", config.RemoteSelect{Terra: &config.TerraRemote{Endpoint: f.resolver.URL, Mode: "read-only"}}); err != nil {
+	if _, err := drs.UpdateRemote("anvil", drs.RemoteSelect{Terra: &drs.TerraRemote{Endpoint: f.resolver.URL, Mode: "read-only"}}); err != nil {
 		t.Fatalf("configure Terra remote: %v", err)
 	}
 	newTerraResolver = func(ctx context.Context, endpoint, hubEndpoint string) (terra.Resolver, error) {
@@ -1161,12 +1160,12 @@ func TestCheckoutDownloadedFilesRejectsInvalidCachedObject(t *testing.T) {
 		_ = os.Chdir(oldWD)
 	})
 
-	if err := os.MkdirAll(gitpaths.LFSObjectsPath, 0o755); err != nil {
+	if err := os.MkdirAll(git.LFSObjectsPath, 0o755); err != nil {
 		t.Fatalf("mkdir LFS root: %v", err)
 	}
 
 	oid := strings.Repeat("a", 64)
-	cachePath, err := gitcache.ObjectPath(gitpaths.LFSObjectsPath, oid)
+	cachePath, err := lfs.ObjectPath(git.LFSObjectsPath, oid)
 	if err != nil {
 		t.Fatalf("ObjectPath: %v", err)
 	}
@@ -1181,7 +1180,7 @@ func TestCheckoutDownloadedFilesRejectsInvalidCachedObject(t *testing.T) {
 	files := []pointerFile{{Name: "data/file.bin", Oid: oid, Size: 100}}
 	progress.OnPlan(toPullFiles(files))
 
-	_, err = checkoutDownloadedFiles(context.Background(), files, progress, false, gitpaths.LFSObjectsPath, nil)
+	_, err = checkoutDownloadedFiles(context.Background(), files, progress, false, git.LFSObjectsPath, nil)
 	if err == nil {
 		t.Fatal("expected checkoutDownloadedFiles to reject invalid cached object")
 	}
@@ -1196,8 +1195,8 @@ func TestCheckoutDownloadedFilesReusesVerifiedWorktreeFile(t *testing.T) {
 	payload := []byte("already hydrated data")
 	sum := sha256.Sum256(payload)
 	file := pointerFile{Name: "data/file.bin", Oid: hex.EncodeToString(sum[:]), Size: int64(len(payload))}
-	cacheRoot := gitpaths.LFSObjectsPath
-	cachePath, err := gitcache.ObjectPath(cacheRoot, file.Oid)
+	cacheRoot := git.LFSObjectsPath
+	cachePath, err := lfs.ObjectPath(cacheRoot, file.Oid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1256,7 +1255,7 @@ func TestFreshDownloadIsVerifiedDuringAtomicCheckout(t *testing.T) {
 			sum := sha256.Sum256(payload)
 			file := pointerFile{Name: "data.bin", Oid: hex.EncodeToString(sum[:]), Size: int64(len(payload))}
 			cacheRoot := filepath.Join(repo, ".git", "lfs", "objects")
-			cachePath, err := gitcache.ObjectPath(cacheRoot, file.Oid)
+			cachePath, err := lfs.ObjectPath(cacheRoot, file.Oid)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1296,8 +1295,8 @@ func TestCheckoutDownloadedFilesRejectsNonmatchingPointer(t *testing.T) {
 	payload := []byte("target payload")
 	sum := sha256.Sum256(payload)
 	file := pointerFile{Name: "data/file.bin", Oid: hex.EncodeToString(sum[:]), Size: int64(len(payload))}
-	cacheRoot := gitpaths.LFSObjectsPath
-	cachePath, err := gitcache.ObjectPath(cacheRoot, file.Oid)
+	cacheRoot := git.LFSObjectsPath
+	cachePath, err := lfs.ObjectPath(cacheRoot, file.Oid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1352,8 +1351,8 @@ func TestCheckoutDownloadedFilesRejectsPointerChangedFromIndex(t *testing.T) {
 	if err := os.WriteFile(path, worktreePointer, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cacheRoot := gitpaths.LFSObjectsPath
-	cachePath, err := gitcache.ObjectPath(cacheRoot, worktreeOID)
+	cacheRoot := git.LFSObjectsPath
+	cachePath, err := lfs.ObjectPath(cacheRoot, worktreeOID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1381,11 +1380,11 @@ func TestCheckoutDownloadedFilesRejectsEscapingAndSymlinkPaths(t *testing.T) {
 	}
 	repo := t.TempDir()
 	t.Chdir(repo)
-	cacheRoot := gitpaths.LFSObjectsPath
+	cacheRoot := git.LFSObjectsPath
 	payload := []byte("safe payload")
 	sum := sha256.Sum256(payload)
 	oid := hex.EncodeToString(sum[:])
-	cachePath, err := gitcache.ObjectPath(cacheRoot, oid)
+	cachePath, err := lfs.ObjectPath(cacheRoot, oid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1408,7 +1407,7 @@ func TestCheckoutDownloadedFilesRejectsEscapingAndSymlinkPaths(t *testing.T) {
 		}
 		files := []pointerFile{{Name: name, Oid: oid, Size: int64(len(payload))}}
 		progress.OnPlan(toPullFiles(files))
-		if _, err := checkoutDownloadedFiles(context.Background(), files, progress, false, gitpaths.LFSObjectsPath, nil); err == nil {
+		if _, err := checkoutDownloadedFiles(context.Background(), files, progress, false, git.LFSObjectsPath, nil); err == nil {
 			t.Fatalf("checkoutDownloadedFiles accepted unsafe path %q", name)
 		}
 	}
@@ -1435,14 +1434,14 @@ func TestCheckedOutContentCleansBackToPointer(t *testing.T) {
 		_ = os.Chdir(oldWD)
 	})
 
-	if err := os.MkdirAll(gitpaths.LFSObjectsPath, 0o755); err != nil {
+	if err := os.MkdirAll(git.LFSObjectsPath, 0o755); err != nil {
 		t.Fatalf("mkdir LFS root: %v", err)
 	}
 
 	payload := []byte("real hydrated payload")
 	sum := sha256.Sum256(payload)
 	oid := hex.EncodeToString(sum[:])
-	cachePath, err := gitcache.ObjectPath(gitpaths.LFSObjectsPath, oid)
+	cachePath, err := lfs.ObjectPath(git.LFSObjectsPath, oid)
 	if err != nil {
 		t.Fatalf("ObjectPath: %v", err)
 	}
@@ -1458,7 +1457,7 @@ func TestCheckedOutContentCleansBackToPointer(t *testing.T) {
 	progress := transferprogress.NewPull(io.Discard)
 	files := []pointerFile{{Name: "data/file.bin", Oid: oid, Size: int64(len(payload))}}
 	progress.OnPlan(toPullFiles(files))
-	if _, err := checkoutDownloadedFiles(context.Background(), files, progress, false, gitpaths.LFSObjectsPath, nil); err != nil {
+	if _, err := checkoutDownloadedFiles(context.Background(), files, progress, false, git.LFSObjectsPath, nil); err != nil {
 		t.Fatalf("checkoutDownloadedFiles: %v", err)
 	}
 
@@ -1469,7 +1468,7 @@ func TestCheckedOutContentCleansBackToPointer(t *testing.T) {
 	}
 	defer src.Close()
 
-	if err := internalfilter.CleanContent(context.Background(), filepath.Join(repo, ".git", "lfs"), "data/file.bin", src, &cleaned, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+	if err := filter.CleanContent(context.Background(), filepath.Join(repo, ".git", "lfs"), "data/file.bin", src, &cleaned, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
 		t.Fatalf("CleanContent: %v", err)
 	}
 
@@ -1499,7 +1498,7 @@ func TestCheckoutDownloadedFilesFromReadOnlyRemoteSetsReadOnlyPermission(t *test
 	payload := []byte("read-only remote payload")
 	sum := sha256.Sum256(payload)
 	oid := hex.EncodeToString(sum[:])
-	cachePath, err := gitcache.ObjectPath(gitpaths.LFSObjectsPath, oid)
+	cachePath, err := lfs.ObjectPath(git.LFSObjectsPath, oid)
 	if err != nil {
 		t.Fatalf("ObjectPath: %v", err)
 	}
@@ -1513,7 +1512,7 @@ func TestCheckoutDownloadedFilesFromReadOnlyRemoteSetsReadOnlyPermission(t *test
 	files := []pointerFile{{Name: "data/file.bin", Oid: oid, Size: int64(len(payload))}}
 	progress := transferprogress.NewPull(io.Discard)
 	progress.OnPlan(toPullFiles(files))
-	if _, err := checkoutDownloadedFiles(context.Background(), files, progress, true, gitpaths.LFSObjectsPath, nil); err != nil {
+	if _, err := checkoutDownloadedFiles(context.Background(), files, progress, true, git.LFSObjectsPath, nil); err != nil {
 		t.Fatalf("checkoutDownloadedFiles: %v", err)
 	}
 
@@ -1562,7 +1561,7 @@ func TestRefreshGitIndexForHydratedFilesClearsDirtyStatus(t *testing.T) {
 	if err := os.MkdirAll(repoLFSRoot, 0o755); err != nil {
 		t.Fatalf("mkdir LFS objects: %v", err)
 	}
-	cachePath, err := gitcache.ObjectPath(repoLFSRoot, oid)
+	cachePath, err := lfs.ObjectPath(repoLFSRoot, oid)
 	if err != nil {
 		t.Fatalf("ObjectPath: %v", err)
 	}
@@ -1602,8 +1601,8 @@ func TestRefreshGitIndexForHydratedFilesClearsDirtyStatus(t *testing.T) {
 	if err := os.Chtimes(unrelatedPath, time.Now().Add(2*time.Second), time.Now().Add(2*time.Second)); err != nil {
 		t.Fatalf("touch unrelated pointer: %v", err)
 	}
-	t.Setenv(internalfilter.IndexRefreshEnv, "stale")
-	t.Setenv(internalfilter.IndexRefreshReceiptsEnv, filepath.Join(t.TempDir(), "stale-manifest.json"))
+	t.Setenv(filter.IndexRefreshEnv, "stale")
+	t.Setenv(filter.IndexRefreshReceiptsEnv, filepath.Join(t.TempDir(), "stale-manifest.json"))
 	tracePath := filepath.Join(t.TempDir(), "index-refresh.trace")
 	t.Setenv("GIT_TRACE", tracePath)
 	if err := refreshGitIndexForHydratedFiles(t.Context(), repo, files, receipts); err != nil {

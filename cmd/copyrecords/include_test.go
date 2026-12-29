@@ -4,7 +4,7 @@ import (
 	"log/slog"
 	"testing"
 
-	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
+	"github.com/calypr/git-drs/pkg/lfs"
 )
 
 func TestIncludedLocalPaths(t *testing.T) {
@@ -42,8 +42,8 @@ func TestIncludedLocalPathsPreserveLeadingSpace(t *testing.T) {
 func TestIncludedLocalSHA256UsesRepositoryPaths(t *testing.T) {
 	oldLoad := loadTrackedLfsFiles
 	t.Cleanup(func() { loadTrackedLfsFiles = oldLoad })
-	loadTrackedLfsFiles = func(_ *slog.Logger) (map[string]gitinventory.LfsFileInfo, error) {
-		return map[string]gitinventory.LfsFileInfo{
+	loadTrackedLfsFiles = func(_ *slog.Logger) (map[string]lfs.LfsFileInfo, error) {
+		return map[string]lfs.LfsFileInfo{
 			"META/Condition.ndjson": {Oid: "sha256:aaaa"},
 			"CONFIG/settings.json":  {Oid: "sha256:bbbb"},
 			"DATA/unrelated.ndjson": {Oid: "sha256:cccc"},
@@ -68,8 +68,8 @@ func TestIncludedLocalSHA256UsesDRSPointerChecksum(t *testing.T) {
 	oldLoad := loadTrackedLfsFiles
 	t.Cleanup(func() { loadTrackedLfsFiles = oldLoad })
 	checksum := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	loadTrackedLfsFiles = func(_ *slog.Logger) (map[string]gitinventory.LfsFileInfo, error) {
-		return map[string]gitinventory.LfsFileInfo{
+	loadTrackedLfsFiles = func(_ *slog.Logger) (map[string]lfs.LfsFileInfo, error) {
+		return map[string]lfs.LfsFileInfo{
 			"data/reference.bin": {Oid: "drs://example.org/object", SHA256: checksum},
 		}, nil
 	}
@@ -84,8 +84,8 @@ func TestIncludedLocalSHA256UsesDRSPointerChecksum(t *testing.T) {
 		t.Fatalf("DRS pointer checksum missing from %#v", hashes)
 	}
 
-	loadTrackedLfsFiles = func(_ *slog.Logger) (map[string]gitinventory.LfsFileInfo, error) {
-		return map[string]gitinventory.LfsFileInfo{
+	loadTrackedLfsFiles = func(_ *slog.Logger) (map[string]lfs.LfsFileInfo, error) {
+		return map[string]lfs.LfsFileInfo{
 			"data/reference.bin": {Oid: "drs://example.org/object"},
 		}, nil
 	}

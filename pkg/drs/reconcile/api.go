@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/calypr/git-drs/pkg/drs/request"
+	"github.com/calypr/git-drs/pkg/drs"
 
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
@@ -77,7 +77,7 @@ func newRawIndexAPI(client *internalapi.ClientWithResponses) *rawIndexAPI {
 }
 
 func (r *rawIndexAPI) List(ctx context.Context, opts syservices.ListRecordsOptions) (copyListRecordsResponse, error) {
-	return request.RetryRead(ctx, func() (copyListRecordsResponse, error) {
+	return drs.RetryRead(ctx, func() (copyListRecordsResponse, error) {
 		response, err := r.index.List(ctx, opts)
 		if err != nil {
 			return copyListRecordsResponse{}, err
@@ -87,7 +87,7 @@ func (r *rawIndexAPI) List(ctx context.Context, opts syservices.ListRecordsOptio
 }
 
 func (r *rawIndexAPI) BulkDocuments(ctx context.Context, dids []string) ([]copyRecord, error) {
-	return request.RetryRead(ctx, func() ([]copyRecord, error) {
+	return drs.RetryRead(ctx, func() ([]copyRecord, error) {
 		var body internalapi.BulkDocumentsRequest
 		if err := body.FromBulkDocumentsRequest0(dids); err != nil {
 			return nil, err
@@ -108,7 +108,7 @@ func (r *rawIndexAPI) BulkDocuments(ctx context.Context, dids []string) ([]copyR
 }
 
 func (r *rawIndexAPI) BulkHashes(ctx context.Context, hashes []string) (copyBulkHashesResponse, error) {
-	return request.RetryRead(ctx, func() (copyBulkHashesResponse, error) {
+	return drs.RetryRead(ctx, func() (copyBulkHashesResponse, error) {
 		resp, err := r.client.InternalBulkHashesWithResponse(ctx, internalapi.BulkHashesRequest{Hashes: hashes})
 		if err != nil {
 			return copyBulkHashesResponse{}, err

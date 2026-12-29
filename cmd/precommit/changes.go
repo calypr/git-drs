@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/gitrepo/pointer"
+	"github.com/calypr/git-drs/pkg/lfs/pointer"
 )
 
 // stagedChanges parses NUL-delimited Git paths without changing filename bytes.

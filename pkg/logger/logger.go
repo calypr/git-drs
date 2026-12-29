@@ -12,8 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	gitconfig "github.com/calypr/git-drs/pkg/gitrepo/config"
-	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
+	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/syfon/client/logs"
 )
 
@@ -57,7 +56,7 @@ func NewLogger(filename string, logToStderr bool) (*slog.Logger, error) {
 	var writers []io.Writer
 
 	if filename == "" {
-		paths, err := gitpaths.ResolveRepositoryPaths(context.Background())
+		paths, err := git.ResolveRepositoryPaths(context.Background())
 		if err != nil {
 			return nil, fmt.Errorf("resolve repository log path: %w", err)
 		}
@@ -179,7 +178,7 @@ func resolveLogLevel() slog.Level {
 // readLogLevelFromGitConfig reads drs.loglevel from the repository config.
 // It returns false when the setting is absent or invalid.
 func readLogLevelFromGitConfig() (slog.Level, bool) {
-	val, err := gitconfig.String("drs.loglevel")
+	val, err := git.ConfigString("drs.loglevel")
 	if err != nil || val == "" {
 		return slog.LevelInfo, false
 	}

@@ -11,8 +11,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
-	"github.com/calypr/git-drs/pkg/drs/connection"
+	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/logger"
 
 	syfoncommon "github.com/calypr/syfon/client/access"
@@ -21,7 +20,7 @@ import (
 )
 
 type statusInfo struct {
-	Remote        config.Remote
+	Remote        drs.Remote
 	IsDefault     bool
 	RemoteType    string
 	Endpoint      string
@@ -36,15 +35,15 @@ type healthInfo struct {
 	ServiceInfo string
 }
 
-var pingHealth = func(ctx context.Context, gc *connection.Connection) (healthInfo, error) {
-	if gc != nil && (gc.IsReadOnly() || gc.RemoteType == config.Gen3ServerType) {
+var pingHealth = func(ctx context.Context, gc *drs.Connection) (healthInfo, error) {
+	if gc != nil && (gc.IsReadOnly() || gc.RemoteType == drs.Gen3ServerType) {
 		serviceInfo, err := pingDRSServiceInfo(ctx, gc.Endpoint)
 		return healthInfo{ServiceInfo: serviceInfo}, err
 	}
 	return healthInfo{}, gc.Client.Health().Ping(ctx)
 }
 
-var pingScopeAccess = func(ctx context.Context, gc *connection.Connection) (scopeAccessInfo, error) {
+var pingScopeAccess = func(ctx context.Context, gc *drs.Connection) (scopeAccessInfo, error) {
 	return checkScopeAccess(ctx, gc)
 }
 
@@ -113,8 +112,8 @@ func printServiceInfo(raw string) {
 	fmt.Printf("service-info:\n  %s\n", formatted.String())
 }
 
-func resolveStatus(args []string, logger *slog.Logger) (statusInfo, *connection.Connection, error) {
-	cfg, err := config.LoadConfig()
+func resolveStatus(args []string, logger *slog.Logger) (statusInfo, *drs.Connection, error) {
+	cfg, err := drs.LoadConfig()
 	if err != nil {
 		return statusInfo{}, nil, err
 	}
@@ -133,7 +132,7 @@ func resolveStatus(args []string, logger *slog.Logger) (statusInfo, *connection.
 		return statusInfo{}, nil, fmt.Errorf("no remote configuration found for %q", remoteName)
 	}
 
-	gc, err := connection.New(cfg, remoteName, logger)
+	gc, err := drs.New(cfg, remoteName, logger)
 	if err != nil {
 		return statusInfo{}, nil, err
 	}
@@ -176,7 +175,7 @@ func blankIfEmpty(v string) string {
 	return v
 }
 
-func checkScopeAccess(ctx context.Context, gc *connection.Connection) (scopeAccessInfo, error) {
+func checkScopeAccess(ctx context.Context, gc *drs.Connection) (scopeAccessInfo, error) {
 	info := scopeAccessInfo{}
 	if gc == nil {
 		return scopeAccessInfo{}, fmt.Errorf("DRS client unavailable")
@@ -273,7 +272,7 @@ func drsServiceInfoURL(endpoint string) (string, error) {
 	return parsed.String(), nil
 }
 
-func visibleBucketForScope(ctx context.Context, gc *connection.Connection, organization, project string) (string, error) {
+func visibleBucketForScope(ctx context.Context, gc *drs.Connection, organization, project string) (string, error) {
 	payload, err := gc.Client.Buckets().List(ctx)
 	if err != nil {
 		return "", fmt.Errorf("bucket visibility lookup failed: %w", err)
@@ -284,7 +283,7 @@ func visibleBucketForScope(ctx context.Context, gc *connection.Connection, organ
 		return "", fmt.Errorf("build scope resource path: %w", err)
 	}
 
-	matches := connection.MatchesBucketResource(payload, resource)
+	matches := drs.MatchesBucketResource(payload, resource)
 	if len(matches) == 0 {
 		return "", fmt.Errorf("no visible server bucket matched configured scope %s", resource)
 	}

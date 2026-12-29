@@ -5,13 +5,13 @@ import (
 	"log/slog"
 	"testing"
 
-	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
+	"github.com/calypr/git-drs/pkg/lfs"
 )
 
 func TestCollectRowsMatchesDirectoryOperands(t *testing.T) {
 	previous := loadLFSInventory
-	loadLFSInventory = func(_, _ string, _ []string, _ *slog.Logger) (map[string]gitinventory.LfsFileInfo, error) {
-		return map[string]gitinventory.LfsFileInfo{
+	loadLFSInventory = func(_, _ string, _ []string, _ *slog.Logger) (map[string]lfs.LfsFileInfo, error) {
+		return map[string]lfs.LfsFileInfo{
 			"UMB/adonis_dmello/Seurat_batch1_16um/4-R3_master.rds": {Oid: "nested", IsPointer: true},
 			"UMBRELLA/other.rds": {Oid: "sibling", IsPointer: true},
 		}, nil

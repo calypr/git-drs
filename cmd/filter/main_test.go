@@ -11,12 +11,12 @@ import (
 	"os/exec"
 	"testing"
 
-	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
+	"github.com/calypr/git-drs/pkg/lfs"
 	"github.com/calypr/git-drs/pkg/transfer/download"
 
-	"github.com/calypr/git-drs/pkg/drs/connection"
+	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/drs/terra"
-	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
+	"github.com/calypr/git-drs/pkg/git/filter"
 )
 
 type recordingResolver struct {
@@ -60,15 +60,15 @@ func TestSmudgeHandlerUsesTerraResolver(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chdir(oldWD) })
 
 	r := &recordingResolver{accessURL: server.URL}
-	ctx := &connection.Connection{}
-	objectsRoot, err := gitcache.ResolveObjectsRoot(t.Context())
+	ctx := &drs.Connection{}
+	objectsRoot, err := lfs.ResolveObjectsRoot(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	handler := makeSmudgeHandlerWithRoot(ctx, r, objectsRoot, slog.New(slog.NewTextHandler(io.Discard, nil)), download.Options{})
 	pointer := "version https://calypr.github.io/spec/v1\noid drs://example.org/object-1\nsize 13\n"
 	var output bytes.Buffer
-	if err := handler(context.Background(), internalfilter.FilterRequest{Pathname: "data.bin"}, bytes.NewBufferString(pointer), &output); err != nil {
+	if err := handler(context.Background(), filter.FilterRequest{Pathname: "data.bin"}, bytes.NewBufferString(pointer), &output); err != nil {
 		t.Fatalf("smudge handler: %v", err)
 	}
 	if got, want := output.String(), string(payload); got != want {

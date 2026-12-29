@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
-	gitconfig "github.com/calypr/git-drs/pkg/gitrepo/config"
+	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/git"
 
 	"github.com/calypr/git-drs/tests/testutils"
 	syconf "github.com/calypr/syfon/client/config"
@@ -56,12 +56,12 @@ func TestGen3CmdReusesStoredBearerProfile(t *testing.T) {
 	fenceToken, noSkipSmudge = token, true
 	require.NoError(t, Gen3Cmd.RunE(Gen3Cmd, []string{"org/project"}))
 	fenceToken = ""
-	require.NoError(t, Gen3Cmd.RunE(Gen3Cmd, []string{config.ORIGIN, "org/project"}))
+	require.NoError(t, Gen3Cmd.RunE(Gen3Cmd, []string{drs.ORIGIN, "org/project"}))
 
-	profile, err := syconf.NewConfigure(nil).Load(config.ORIGIN)
+	profile, err := syconf.NewConfigure(nil).Load(drs.ORIGIN)
 	require.NoError(t, err)
 	assert.Equal(t, token, profile.AccessToken)
-	skipSmudge, err := gitconfig.String("drs.skipsmudge")
+	skipSmudge, err := git.ConfigString("drs.skipsmudge")
 	require.NoError(t, err)
 	assert.Equal(t, "false", skipSmudge)
 }

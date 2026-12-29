@@ -16,8 +16,8 @@ import (
 	"fmt"
 	"os"
 
-	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
-	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
+	"github.com/calypr/git-drs/pkg/git/filter"
+	"github.com/calypr/git-drs/pkg/lfs"
 
 	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
@@ -50,10 +50,10 @@ func runClean(cmd *cobra.Command, args []string) error {
 	logger := logger.GetLogger()
 	logger.Debug("clean: starting", "pathname", pathname)
 
-	_, lfsRoot, err := gitcache.GetGitRootDirectories(ctx)
+	_, lfsRoot, err := lfs.GetGitRootDirectories(ctx)
 	if err != nil {
 		return fmt.Errorf("clean: resolve LFS root: %w", err)
 	}
 
-	return internalfilter.CleanContent(ctx, lfsRoot, pathname, os.Stdin, os.Stdout, logger)
+	return filter.CleanContent(ctx, lfsRoot, pathname, os.Stdin, os.Stdout, logger)
 }

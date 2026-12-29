@@ -1,8 +1,8 @@
 package lsfiles
 
 import (
-	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
-	"github.com/calypr/git-drs/pkg/gitrepo/pathspec"
+	"github.com/calypr/git-drs/pkg/git"
+	"github.com/calypr/git-drs/pkg/lfs"
 
 	"context"
 	"fmt"
@@ -13,9 +13,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
-	"github.com/calypr/git-drs/pkg/drs/connection"
-	"github.com/calypr/git-drs/pkg/drs/lookup"
+	"github.com/calypr/git-drs/pkg/drs"
 
 	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
@@ -33,21 +31,23 @@ type fileRow struct {
 }
 
 var (
-	loadConfig      = config.LoadConfig
-	resolveRemote   = func(cfg *config.Config, name string) (config.Remote, error) { return cfg.GetRemoteOrDefault(name) }
-	newRemoteClient = func(cfg *config.Config, remote config.Remote, logger *slog.Logger) (*connection.Connection, error) {
-		return connection.New(cfg, remote, logger)
+	loadConfig    = drs.LoadConfig
+	resolveRemote = func(cfg *drs.Config, name string) (drs.Remote, error) {
+		return cfg.GetRemoteOrDefault(name)
 	}
-	loadLFSInventory = func(gitRemoteName, gitRemoteLocation string, branches []string, logger *slog.Logger) (map[string]gitinventory.LfsFileInfo, error) {
+	newRemoteClient = func(cfg *drs.Config, remote drs.Remote, logger *slog.Logger) (*drs.Connection, error) {
+		return drs.New(cfg, remote, logger)
+	}
+	loadLFSInventory = func(gitRemoteName, gitRemoteLocation string, branches []string, logger *slog.Logger) (map[string]lfs.LfsFileInfo, error) {
 		if len(branches) == 0 {
-			return gitinventory.GetTrackedLfsFiles(logger)
+			return lfs.GetTrackedLfsFiles(logger)
 		}
-		return gitinventory.GetLfsFilesForRefs(branches, logger)
+		return lfs.GetLfsFilesForRefs(branches, logger)
 	}
 	listRemoteRefs           = defaultListRemoteRefs
 	listGitRemotes           = defaultListGitRemotes
 	resolveDefaultRemote     = defaultResolveDefaultRemote
-	lookupScopedObjectsBatch = lookup.ObjectsByHashesForScope
+	lookupScopedObjectsBatch = drs.ObjectsByHashesForScope
 )
 
 func defaultListRemoteRefs(gitRemoteName string) ([]string, error) {
@@ -107,7 +107,7 @@ func defaultResolveDefaultRemote() string {
 		return ""
 	}
 	for _, remote := range remotes {
-		if remote == config.ORIGIN {
+		if remote == drs.ORIGIN {
 			return remote
 		}
 	}
@@ -120,7 +120,7 @@ func defaultResolveDefaultRemote() string {
 func collectRows(ctx context.Context, gitRemoteName, drsRemoteName string, patterns []string, resolveDRS bool) ([]fileRow, error) {
 	logger := logger.GetLogger()
 
-	var client *connection.Connection
+	var client *drs.Connection
 	if resolveDRS {
 		cfg, err := loadConfig()
 		if err != nil {
@@ -248,7 +248,7 @@ func matchesPointerPath(path string, patterns []string) bool {
 		if pattern == "" {
 			continue
 		}
-		if pathspec.MatchesPattern(path, pattern) {
+		if git.MatchesPattern(path, pattern) {
 			return true
 		}
 		if strings.ContainsAny(pattern, "*?[") {
@@ -294,7 +294,7 @@ func shortDRSOID(id string) string {
 	return id
 }
 
-func isLocalized(path string, info gitinventory.LfsFileInfo) bool {
+func isLocalized(path string, info lfs.LfsFileInfo) bool {
 	if info.IsPointer {
 		return false
 	}

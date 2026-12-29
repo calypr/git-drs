@@ -12,20 +12,19 @@ import (
 	"path/filepath"
 	"strings"
 
-	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
-	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
-	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
-	gitpointer "github.com/calypr/git-drs/pkg/gitrepo/pointer"
+	"github.com/calypr/git-drs/pkg/git"
+	"github.com/calypr/git-drs/pkg/lfs"
+	gitpointer "github.com/calypr/git-drs/pkg/lfs/pointer"
 
-	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
+	"github.com/calypr/git-drs/pkg/git/filter"
 
 	"github.com/calypr/git-drs/pkg/transfer/download"
 	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
 	"github.com/calypr/syfon/client/hash"
 )
 
-func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress *transferprogress.PullProgressRenderer, readOnly bool, objectsRoot string, downloads map[string]pullDownloadResult) ([]internalfilter.IndexRefreshReceipt, error) {
-	worktreeRoot, err := gitpaths.WorktreeRoot(ctx)
+func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress *transferprogress.PullProgressRenderer, readOnly bool, objectsRoot string, downloads map[string]pullDownloadResult) ([]filter.IndexRefreshReceipt, error) {
+	worktreeRoot, err := git.WorktreeRoot(ctx)
 	hasGitRoot := err == nil
 	if err != nil {
 		// Unit-level callers may provide an isolated checkout directory without
@@ -36,7 +35,7 @@ func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress 
 			return nil, fmt.Errorf("resolve checkout worktree root: %w", err)
 		}
 	}
-	var indexedPointers map[string]gitinventory.IndexPointer
+	var indexedPointers map[string]lfs.IndexPointer
 	if hasGitRoot {
 		paths := make([]string, 0, len(files))
 		for _, file := range files {
@@ -44,17 +43,17 @@ func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress 
 				paths = append(paths, file.Name)
 			}
 		}
-		indexedPointers, err = gitinventory.ReadIndexPointers(ctx, worktreeRoot, paths)
+		indexedPointers, err = lfs.ReadIndexPointers(ctx, worktreeRoot, paths)
 		if err != nil {
 			return nil, fmt.Errorf("failed to inspect indexed checkout pointers: %w", err)
 		}
 	}
-	receipts := make([]internalfilter.IndexRefreshReceipt, 0, len(files))
+	receipts := make([]filter.IndexRefreshReceipt, 0, len(files))
 	for _, f := range files {
 		if strings.TrimSpace(f.Name) == "" || strings.TrimSpace(f.Oid) == "" {
 			continue
 		}
-		srcPath, err := gitcache.ObjectPath(objectsRoot, f.Oid)
+		srcPath, err := lfs.ObjectPath(objectsRoot, f.Oid)
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve cached object for %s: %w", f.Oid, err)
 		}
@@ -78,7 +77,7 @@ func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress 
 				return nil, fmt.Errorf("refusing to checkout invalid cached object for %s", f.Oid)
 			}
 		}
-		dstPath, err := gitpaths.SafeWorktreePath(worktreeRoot, f.Name)
+		dstPath, err := git.SafeWorktreePath(worktreeRoot, f.Name)
 		if err != nil {
 			return nil, fmt.Errorf("refusing to checkout %s: %w", f.Name, err)
 		}
@@ -94,8 +93,8 @@ func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress 
 				if expectedSHA := expectedPointerSHA256(f); expectedSHA != "" {
 					progress.OnExistingFileVerificationStart(toPullFile(f))
 					if verifyPointerAtPathWithProgress(dstPath, f, func(n int64) { progress.OnExistingFileProgress(f.Name, n) }) == nil {
-						if after, statErr := os.Lstat(dstPath); statErr == nil && internalfilter.SameIndexRefreshFile(info, after) {
-							if receipt, ok := internalfilter.NewIndexRefreshReceipt(f.Name, f.Oid, expectedSHA, f.Size, after); ok {
+						if after, statErr := os.Lstat(dstPath); statErr == nil && filter.SameIndexRefreshFile(info, after) {
+							if receipt, ok := filter.NewIndexRefreshReceipt(f.Name, f.Oid, expectedSHA, f.Size, after); ok {
 								receipts = append(receipts, receipt)
 							}
 						}
@@ -136,7 +135,7 @@ func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress 
 		} else if !os.IsNotExist(statErr) {
 			return nil, fmt.Errorf("failed to inspect checkout path %s: %w", f.Name, statErr)
 		}
-		if dstPath, err = gitpaths.SafeWorktreePath(worktreeRoot, f.Name); err != nil {
+		if dstPath, err = git.SafeWorktreePath(worktreeRoot, f.Name); err != nil {
 			return nil, fmt.Errorf("refusing to checkout %s: %w", f.Name, err)
 		}
 		if readOnly {
@@ -166,18 +165,18 @@ func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress 
 // the payload named by their pointer. It only accepts paths with a trusted
 // SHA-256 (from the pointer or its DRS metadata), and it verifies that the
 // indexed pointer still matches before allowing an index refresh.
-func verifiedHydratedWorktreeReceipts(ctx context.Context, worktreeRoot string, files []pointerFile) (map[string]internalfilter.IndexRefreshReceipt, error) {
+func verifiedHydratedWorktreeReceipts(ctx context.Context, worktreeRoot string, files []pointerFile) (map[string]filter.IndexRefreshReceipt, error) {
 	paths := make([]string, 0, len(files))
 	for _, file := range files {
 		if file.Name != "" && expectedPointerSHA256(file) != "" {
 			paths = append(paths, file.Name)
 		}
 	}
-	receipts := make(map[string]internalfilter.IndexRefreshReceipt, len(paths))
+	receipts := make(map[string]filter.IndexRefreshReceipt, len(paths))
 	if len(paths) == 0 {
 		return receipts, nil
 	}
-	indexed, err := gitinventory.ReadIndexPointers(ctx, worktreeRoot, paths)
+	indexed, err := lfs.ReadIndexPointers(ctx, worktreeRoot, paths)
 	if err != nil {
 		return nil, fmt.Errorf("failed to inspect indexed checkout pointers: %w", err)
 	}
@@ -193,7 +192,7 @@ func verifiedHydratedWorktreeReceipts(ctx context.Context, worktreeRoot string, 
 		if !ok || !indexedCheckoutPointerMatches(indexPointer.Info, file) {
 			continue
 		}
-		worktreePath, err := gitpaths.SafeWorktreePath(worktreeRoot, file.Name)
+		worktreePath, err := git.SafeWorktreePath(worktreeRoot, file.Name)
 		if err != nil {
 			continue
 		}
@@ -201,7 +200,7 @@ func verifiedHydratedWorktreeReceipts(ctx context.Context, worktreeRoot string, 
 		if err != nil || !before.Mode().IsRegular() || before.Size() != file.Size {
 			continue
 		}
-		matches, err := gitcache.FileMatchesSHA256Context(ctx, worktreePath, expected)
+		matches, err := lfs.FileMatchesSHA256Context(ctx, worktreePath, expected)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -209,10 +208,10 @@ func verifiedHydratedWorktreeReceipts(ctx context.Context, worktreeRoot string, 
 			continue
 		}
 		after, err := os.Lstat(worktreePath)
-		if err != nil || !internalfilter.SameIndexRefreshFile(before, after) {
+		if err != nil || !filter.SameIndexRefreshFile(before, after) {
 			continue
 		}
-		receipt, ok := internalfilter.NewIndexRefreshReceipt(file.Name, file.Oid, expected, file.Size, after)
+		receipt, ok := filter.NewIndexRefreshReceipt(file.Name, file.Oid, expected, file.Size, after)
 		if ok {
 			receipts[file.Name] = receipt
 		}
@@ -241,7 +240,7 @@ func (w *checkoutProgressWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func replaceCheckoutFile(ctx context.Context, dstPath string, src io.ReadCloser, pointer pointerFile, mode os.FileMode, onProgress func(int64)) (internalfilter.IndexRefreshReceipt, bool, error) {
+func replaceCheckoutFile(ctx context.Context, dstPath string, src io.ReadCloser, pointer pointerFile, mode os.FileMode, onProgress func(int64)) (filter.IndexRefreshReceipt, bool, error) {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 	defer func() {
@@ -251,7 +250,7 @@ func replaceCheckoutFile(ctx context.Context, dstPath string, src io.ReadCloser,
 	}()
 	stage, err := os.CreateTemp(filepath.Dir(dstPath), ".git-drs-checkout-*")
 	if err != nil {
-		return internalfilter.IndexRefreshReceipt{}, false, err
+		return filter.IndexRefreshReceipt{}, false, err
 	}
 	stagePath := stage.Name()
 	defer os.Remove(stagePath)
@@ -260,54 +259,54 @@ func replaceCheckoutFile(ctx context.Context, dstPath string, src io.ReadCloser,
 	copied, err := io.Copy(writer, src)
 	if err != nil {
 		stage.Close()
-		return internalfilter.IndexRefreshReceipt{}, false, err
+		return filter.IndexRefreshReceipt{}, false, err
 	}
 	if onProgress != nil {
 		onProgress(copied)
 	}
 	if err := stage.Close(); err != nil {
-		return internalfilter.IndexRefreshReceipt{}, false, err
+		return filter.IndexRefreshReceipt{}, false, err
 	}
 	if err := src.Close(); err != nil {
-		return internalfilter.IndexRefreshReceipt{}, false, err
+		return filter.IndexRefreshReceipt{}, false, err
 	}
 	src = nil
 	if pointer.Size >= 0 && copied != pointer.Size {
-		return internalfilter.IndexRefreshReceipt{}, false, fmt.Errorf("checkout size mismatch: expected %d, got %d", pointer.Size, copied)
+		return filter.IndexRefreshReceipt{}, false, fmt.Errorf("checkout size mismatch: expected %d, got %d", pointer.Size, copied)
 	}
 	actual := hex.EncodeToString(hasher.Sum(nil))
 	if !pointer.Placeholder && strings.TrimSpace(pointer.Oid) != "" && !gitpointer.IsDRSURI(pointer.Oid) && !strings.EqualFold(hash.NormalizeChecksum(pointer.Oid), actual) {
-		return internalfilter.IndexRefreshReceipt{}, false, fmt.Errorf("checkout sha256 mismatch: expected %s, got %s", pointer.Oid, actual)
+		return filter.IndexRefreshReceipt{}, false, fmt.Errorf("checkout sha256 mismatch: expected %s, got %s", pointer.Oid, actual)
 	}
 	if pointer.SHA256 != "" && !strings.EqualFold(pointer.SHA256, actual) {
-		return internalfilter.IndexRefreshReceipt{}, false, fmt.Errorf("checkout sha256 mismatch: expected %s, got %s", pointer.SHA256, actual)
+		return filter.IndexRefreshReceipt{}, false, fmt.Errorf("checkout sha256 mismatch: expected %s, got %s", pointer.SHA256, actual)
 	}
 	if err := os.Chmod(stagePath, mode); err != nil {
-		return internalfilter.IndexRefreshReceipt{}, false, err
+		return filter.IndexRefreshReceipt{}, false, err
 	}
 	stagedInfo, err := os.Lstat(stagePath)
 	if err != nil {
-		return internalfilter.IndexRefreshReceipt{}, false, err
+		return filter.IndexRefreshReceipt{}, false, err
 	}
 	if err := checkCheckoutDestination(dstPath, stagePath, pointer); err != nil {
-		return internalfilter.IndexRefreshReceipt{}, false, err
+		return filter.IndexRefreshReceipt{}, false, err
 	}
 	if err := ctx.Err(); err != nil {
-		return internalfilter.IndexRefreshReceipt{}, false, err
+		return filter.IndexRefreshReceipt{}, false, err
 	}
 	if err := os.Rename(stagePath, dstPath); err != nil {
-		return internalfilter.IndexRefreshReceipt{}, false, err
+		return filter.IndexRefreshReceipt{}, false, err
 	}
 	checkedOutInfo, err := os.Lstat(dstPath)
 	if err != nil {
-		return internalfilter.IndexRefreshReceipt{}, false, nil
+		return filter.IndexRefreshReceipt{}, false, nil
 	}
-	if !internalfilter.SameIndexRefreshFile(stagedInfo, checkedOutInfo) {
-		return internalfilter.IndexRefreshReceipt{}, false, nil
+	if !filter.SameIndexRefreshFile(stagedInfo, checkedOutInfo) {
+		return filter.IndexRefreshReceipt{}, false, nil
 	}
-	receipt, ok := internalfilter.NewIndexRefreshReceipt(pointer.Name, pointer.Oid, actual, copied, checkedOutInfo)
+	receipt, ok := filter.NewIndexRefreshReceipt(pointer.Name, pointer.Oid, actual, copied, checkedOutInfo)
 	if !ok {
-		return internalfilter.IndexRefreshReceipt{}, false, nil
+		return filter.IndexRefreshReceipt{}, false, nil
 	}
 	return receipt, true, nil
 }
@@ -384,7 +383,7 @@ func checkoutPointerBytesMatch(content []byte, file pointerFile) bool {
 	return true
 }
 
-func indexedCheckoutPointerMatches(info gitinventory.LfsFileInfo, file pointerFile) bool {
+func indexedCheckoutPointerMatches(info lfs.LfsFileInfo, file pointerFile) bool {
 	if info.Size != file.Size || info.Placeholder != file.Placeholder {
 		return false
 	}
@@ -435,7 +434,7 @@ func filesHaveSameContent(firstPath, secondPath string) (bool, error) {
 func alreadyHydratedInGit(ctx context.Context, files []pointerFile, worktreeRoot string) bool {
 	paths := make([]string, 0, len(files))
 	for _, file := range files {
-		path, err := gitpaths.SafeWorktreePath(worktreeRoot, file.Name)
+		path, err := git.SafeWorktreePath(worktreeRoot, file.Name)
 		if err != nil {
 			return false
 		}
@@ -457,10 +456,10 @@ func alreadyHydratedInGit(ctx context.Context, files []pointerFile, worktreeRoot
 	if len(paths) == 0 {
 		return false
 	}
-	return internalfilter.IndexPathsClean(ctx, worktreeRoot, paths)
+	return filter.IndexPathsClean(ctx, worktreeRoot, paths)
 }
 
-func refreshGitIndexForHydratedFiles(ctx context.Context, worktreeRoot string, files []pointerFile, receipts []internalfilter.IndexRefreshReceipt) error {
+func refreshGitIndexForHydratedFiles(ctx context.Context, worktreeRoot string, files []pointerFile, receipts []filter.IndexRefreshReceipt) error {
 	paths := make([]string, 0, len(files))
 	seen := make(map[string]struct{}, len(files))
 	for _, file := range files {
@@ -472,5 +471,5 @@ func refreshGitIndexForHydratedFiles(ctx context.Context, worktreeRoot string, f
 			seen[file.Name] = struct{}{}
 		}
 	}
-	return internalfilter.RefreshIndex(ctx, worktreeRoot, paths, receipts)
+	return filter.RefreshIndex(ctx, worktreeRoot, paths, receipts)
 }

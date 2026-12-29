@@ -1,7 +1,7 @@
 package track
 
 import (
-	"github.com/calypr/git-drs/pkg/gitrepo/attributes"
+	"github.com/calypr/git-drs/pkg/git/attributes"
 
 	"context"
 	"fmt"

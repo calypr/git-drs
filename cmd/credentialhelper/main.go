@@ -10,10 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
-	gitconfig "github.com/calypr/git-drs/pkg/gitrepo/config"
-
-	"github.com/calypr/git-drs/pkg/drs/connection"
+	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/git"
 
 	"github.com/calypr/git-drs/pkg/logger"
 	syconf "github.com/calypr/syfon/client/config"
@@ -57,11 +55,11 @@ var Cmd = &cobra.Command{
 		}
 
 		// Local/basic-auth remotes: prefer explicit repo credentials.
-		if username, password, err := config.GetRemoteBasicAuth(remoteName); err == nil && username != "" && password != "" {
+		if username, password, err := drs.GetRemoteBasicAuth(remoteName); err == nil && username != "" && password != "" {
 			if _, err := fmt.Fprintf(os.Stdout, "username=%s\npassword=%s\n\n", username, password); err != nil {
 				return fmt.Errorf("write credential helper response: %w", err)
 			}
-			if err := config.SetRemoteLFSURL(remoteName, endpoint); err != nil {
+			if err := drs.SetRemoteLFSURL(remoteName, endpoint); err != nil {
 				return fmt.Errorf("sync LFS URL for remote %q: %w", remoteName, err)
 			}
 			return nil
@@ -69,7 +67,7 @@ var Cmd = &cobra.Command{
 
 		token := ""
 		// Prefer repo-local token first to keep git-drs local and deterministic.
-		if repoToken, err := config.GetRemoteToken(remoteName); err == nil && strings.TrimSpace(repoToken) != "" {
+		if repoToken, err := drs.GetRemoteToken(remoteName); err == nil && strings.TrimSpace(repoToken) != "" {
 			token = strings.TrimSpace(repoToken)
 		}
 
@@ -82,7 +80,7 @@ var Cmd = &cobra.Command{
 				cred.AccessToken = token
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			ensureErr := connection.EnsureValidCredential(ctx, cred, logg)
+			ensureErr := drs.EnsureValidCredential(ctx, cred, logg)
 			cancel()
 			if ensureErr == nil {
 				if err := manager.Save(cred); err != nil {
@@ -102,7 +100,7 @@ var Cmd = &cobra.Command{
 		}
 
 		// Keep lfsurl synced for this remote.
-		if err := config.SetRemoteLFSURL(remoteName, endpoint); err != nil {
+		if err := drs.SetRemoteLFSURL(remoteName, endpoint); err != nil {
 			return fmt.Errorf("sync LFS URL for remote %q: %w", remoteName, err)
 		}
 		return nil
@@ -142,7 +140,7 @@ func readCredentialRequest(in io.Reader) (credentialRequest, error) {
 }
 
 func resolveRemote() (string, string, error) {
-	remoteName, err := gitconfig.String("drs.default-remote")
+	remoteName, err := git.ConfigString("drs.default-remote")
 	if err != nil {
 		return "", "", err
 	}
@@ -150,7 +148,7 @@ func resolveRemote() (string, string, error) {
 	if remoteName == "" {
 		return "", "", fmt.Errorf("no default remote configured")
 	}
-	endpoint, err := gitconfig.String(fmt.Sprintf("drs.remote.%s.endpoint", remoteName))
+	endpoint, err := git.ConfigString(fmt.Sprintf("drs.remote.%s.endpoint", remoteName))
 	if err != nil {
 		return "", "", err
 	}

@@ -233,18 +233,18 @@ with repository helpers; provider clients handle remote APIs.
 | Source | Responsibility |
 | --- | --- |
 | [`../cmd/remote/add`](../cmd/remote/add/) | Provider selection, credentials, and repository bootstrap |
-| [`../pkg/drs/config`](../pkg/drs/config/) / [`../pkg/drs/connection`](../pkg/drs/connection/) | Persisted settings and live provider clients |
-| [`../pkg/gitrepo/filter`](../pkg/gitrepo/filter/) | Clean, smudge, and filter-process protocol |
-| [Pointer formats](../pkg/gitrepo/pointer/) / [Cache paths](../pkg/gitrepo/cache/) / [Git inventory](../pkg/gitrepo/inventory/) | Pointer parsing, payload cache, and ref, history, index, and worktree scans |
-| [`../pkg/drs/record`](../pkg/drs/record/) | Local DRS metadata persistence |
+| [`../pkg/drs`](../pkg/drs/) | Persisted settings and live provider clients |
+| [`../pkg/git/filter`](../pkg/git/filter/) | Clean, smudge, and filter-process protocol |
+| [Pointer formats](../pkg/lfs/pointer/) / [LFS cache and inventory](../pkg/lfs/) | Pointer parsing, payload cache, and ref, history, index, and worktree scans |
+| [`../pkg/drs`](../pkg/drs/) | Local DRS metadata persistence |
 | [`../cmd/push`](../cmd/push/) / [`../pkg/transfer/upload`](../pkg/transfer/upload/) | Managed synchronization and uploads |
 | [`../cmd/pull`](../cmd/pull/) / [`../pkg/transfer/download`](../pkg/transfer/download/) | Hydration orchestration and downloads |
 | [`../pkg/transfer/progress`](../pkg/transfer/progress/) | Pull and push progress events and terminal output |
 | [`../cmd/addref`](../cmd/addref/) / [`../cmd/addurl`](../cmd/addurl/) | Reference creation and provider import |
-| [`../pkg/drs/terra`](../pkg/drs/terra/) / [`../pkg/drs/lookup`](../pkg/drs/lookup/) | Source resolution and scoped object lookup |
+| [`../pkg/drs/terra`](../pkg/drs/terra/) / [`../pkg/drs`](../pkg/drs/) | Source resolution and scoped object lookup |
 | [`../pkg/transfer/globus`](../pkg/transfer/globus/) | Globus authorization and token refresh |
 
-Start a code walkthrough with `../pkg/gitrepo/filter/clean.go`, then
+Start a code walkthrough with `../pkg/git/filter/clean.go`, then
 `cmd/push/main.go` and `cmd/push/sync_refs.go`, followed by `cmd/pull/main.go`.
 
 ---

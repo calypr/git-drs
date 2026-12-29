@@ -11,8 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/drs/connection"
-	"github.com/calypr/git-drs/pkg/drs/lookup"
+	"github.com/calypr/git-drs/pkg/drs"
 	applog "github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	syclient "github.com/calypr/syfon/client"
@@ -58,7 +57,7 @@ func PullFiles(ctx context.Context, client *syclient.Client, opts PullOptions) e
 	if logger == nil {
 		logger = applog.NewNoOpLogger()
 	}
-	scope := &connection.Connection{
+	scope := &drs.Connection{
 		Client:       client,
 		Organization: opts.Organization,
 		ProjectId:    opts.Project,
@@ -148,8 +147,8 @@ func PullFiles(ctx context.Context, client *syclient.Client, opts PullOptions) e
 	return nil
 }
 
-func downloadPullFile(ctx context.Context, scope *connection.Connection, oid, dst string) error {
-	objects, err := lookup.ObjectsByHashForScope(ctx, scope.Client, scope.Organization, scope.ProjectId, oid)
+func downloadPullFile(ctx context.Context, scope *drs.Connection, oid, dst string) error {
+	objects, err := drs.ObjectsByHashForScope(ctx, scope.Client, scope.Organization, scope.ProjectId, oid)
 	if err == nil && len(objects) > 0 {
 		object := objects[0]
 		accessURLs, bulkErr := BulkResolvedAccessURLsForObjects(ctx, scope, Options{}, []drsapi.DrsObject{object})

@@ -23,20 +23,15 @@ The important command split is:
 | Path | Responsibility |
 | --- | --- |
 | `cmd/...` | CLI flags, argument parsing, and command workflows |
-| `pkg/gitrepo/config` | Git configuration reads and writes |
-| `pkg/gitrepo/paths` | Worktree, common directory, and hooks paths |
-| `pkg/gitrepo/attributes` | Tracking and routing rules in `.gitattributes` |
-| `pkg/gitrepo/pathspec` | File and directory include patterns |
-| `pkg/gitrepo/setup` | Repository initialization and hook installation |
-| `pkg/gitrepo/pointer` | Git LFS and Git-DRS pointer formats |
-| `pkg/gitrepo/inventory` | Pointer scans of Git refs, history, index, and worktree |
-| `pkg/gitrepo/cache` | Local payload cache paths, verification, and download locks |
-| `pkg/gitrepo/filter` | Git clean, smudge, and filter-process behavior |
+| `pkg/git` | Git config, worktree paths, and path matching |
+| `pkg/git/attributes` | Tracking and routing rules in `.gitattributes` |
+| `pkg/git/filter` | Clean, smudge, and the filter-process protocol |
+| `pkg/git/setup` | Repository initialization and hook installation |
+| `pkg/lfs` | Pointer inventory and local payload cache |
+| `pkg/lfs/pointer` | Git LFS and Git DRS pointer formats |
+| `pkg/drs` | Remote configuration, connections, scoped lookups, and local records |
 | `pkg/drs/reconcile` | Record copying, registration, and verification |
-| `pkg/drs/{record,lookup,terra}` | Local DRS metadata, scoped Syfon lookup, and DRS URI resolution |
-| `pkg/drs/config` | Saved remote configuration, presets, and scope routing |
-| `pkg/drs/connection` | Authenticated DRS clients and provider capabilities |
-| `pkg/drs/request` | Retry policy for idempotent DRS reads |
+| `pkg/drs/terra` | Terra DRS Hub and AnVIL metadata and access resolution |
 | `pkg/transfer/globus` | Globus credentials and transfer jobs |
 | `pkg/transfer/{download,upload,progress}` | Payload transfer, upload registration, and terminal progress rendering |
 | `pkg/logger` | Repository logs and HTTP diagnostics |
@@ -49,9 +44,14 @@ The important command split is:
 The DRS object records in `.git/drs/lfs/objects` are used by commands such as
 `git drs push` and `git drs query`. The previous pre-commit path cache is obsolete.
 
-## Current Workflow Paths
+## Follow a workflow through the code
 
-### Setup path
+### Configure a DRS remote
+
+Start in [the remote add command](../cmd/remote/add/unified.go).
+[Remote config](../pkg/drs/config.go) writes the settings.
+[Connection setup](../pkg/drs/connection.go) uses those settings to open the
+configured remote.
 
 The provider-neutral `git drs remote add [name] <endpoint-or-alias> ...` is the
 standard entrypoint for connecting a repository. Provider selection, scope,
@@ -65,7 +65,11 @@ That path:
 
 You can still run `git drs init` explicitly, but the normal onboarding path is `remote add`.
 
-### Push path
+### Push tracked data
+
+Start in [the push command](../cmd/push/main.go). It scans Git history using
+[the LFS inventory](../pkg/lfs/history.go) and hands the objects to
+[upload synchronization](../pkg/transfer/upload/sync.go).
 
 `git drs push`:
 
@@ -78,9 +82,10 @@ You can still run `git drs init` explicitly, but the normal onboarding path is `
 
 The acknowledgment ref is remote synchronization state, not a local cursor. It allows a later invocation from another clone to recover objects that arrived through plain `git push`. Removing a path does not delete its DRS record while the pointer remains reachable from retained Git history; cleanup is a separate retention operation.
 
-The managed push path runs directly through the current Syfon client/runtime stack.
+### Hydrate a checkout
 
-### Pull path
+Start in [the pull command](../cmd/pull/main.go). It selects the pointers
+and passes batches to [the downloader](../pkg/transfer/download/batch.go).
 
 `git drs pull`:
 
@@ -115,9 +120,9 @@ return download.PullFiles(ctx, sdk, download.PullOptions{
 ```
 
 Callers migrating from `github.com/calypr/git-drs/client` can use
-`pointer.ParseCanonical` in `pkg/gitrepo/pointer` for strict Git LFS
-parsing and `setup.Initialize` in `pkg/gitrepo/setup` for Git setup. Use `git drs remote add gen3` to configure
-a repository remote. The CLI `git drs pull` handles the Git checkout and
+`pointer.ParseCanonical` in `pkg/lfs/pointer` for strict Git LFS parsing and
+`setup.Initialize` in `pkg/git/setup` for Git setup. Use `git drs remote add gen3`
+to configure a repository remote. The CLI `git drs pull` handles the Git checkout and
 index while `download.PullFiles` writes verified payloads to the given root.
 
 ### Filter path
@@ -128,7 +133,7 @@ Git clean/smudge/filter-process integration is handled by the current filter sta
 - `git-drs smudge`
 - `git-drs filter`
 
-These commands use `pkg/gitrepo/filter` for Git integration and `pkg/transfer/download` to acquire missing payloads.
+These commands use `pkg/git/filter` for Git integration and `pkg/transfer/download` to acquire missing payloads.
 
 ## Pre-Commit Ownership
 

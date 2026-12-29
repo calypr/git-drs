@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
+	"github.com/calypr/git-drs/pkg/lfs"
 	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
 )
@@ -27,7 +27,7 @@ var Cmd = &cobra.Command{
 }
 
 func run(ctx context.Context, args []string) error {
-	tracked, err := gitinventory.GetTrackedLfsFiles(logger.GetLogger())
+	tracked, err := lfs.GetTrackedLfsFiles(logger.GetLogger())
 	if err != nil {
 		return err
 	}

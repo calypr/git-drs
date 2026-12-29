@@ -6,10 +6,10 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/drs/config"
-	gitconfig "github.com/calypr/git-drs/pkg/gitrepo/config"
+	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/git"
 
-	"github.com/calypr/git-drs/pkg/gitrepo/setup"
+	"github.com/calypr/git-drs/pkg/git/setup"
 	"github.com/calypr/git-drs/pkg/logger"
 
 	"github.com/spf13/cobra"
@@ -32,14 +32,14 @@ func runUnified(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("registry selector %q requires registry discovery, which is unavailable; pass the service HTTPS URL explicitly", selector)
 	}
 
-	preset, isPreset, err := config.LookupPreset(selector)
+	preset, isPreset, err := drs.LookupPreset(selector)
 	if err != nil {
 		return err
 	}
 	endpoint, provider, auth, presetName, registryID, version := selector, "auto", "auto", "", "", 0
 	if isPreset {
 		endpoint, provider, auth = preset.Endpoint, preset.Provider, preset.Auth
-		presetName, registryID, version = preset.Alias, preset.RegistryServiceID, config.CatalogVersion
+		presetName, registryID, version = preset.Alias, preset.RegistryServiceID, drs.CatalogVersion
 	}
 	if providerFlag != "" && providerFlag != "auto" {
 		provider = providerFlag
@@ -84,7 +84,7 @@ func runUnified(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("invalid remote name %q", name)
 	}
 	if scopeFlag != "" {
-		if _, _, err := config.ParseScope(scopeFlag); err != nil {
+		if _, _, err := drs.ParseScope(scopeFlag); err != nil {
 			return err
 		}
 	}
@@ -98,12 +98,12 @@ func runUnified(cmd *cobra.Command, args []string) error {
 	if err := setup.EnsureInitialized(logger.GetLogger()); err != nil {
 		return fmt.Errorf("failed to initialize repository: %w", err)
 	}
-	if cfg, loadErr := config.LoadConfig(); loadErr == nil {
-		if _, exists := cfg.Remotes[config.Remote(name)]; exists {
+	if cfg, loadErr := drs.LoadConfig(); loadErr == nil {
+		if _, exists := cfg.Remotes[drs.Remote(name)]; exists {
 			return fmt.Errorf("remote %q already exists; choose an explicit name or remove it first", name)
 		}
 	}
-	r := &config.GenericRemote{Endpoint: u.String(), HubEndpoint: hubEndpoint, Provider: provider, Auth: auth, Credential: credentialFlag, Scope: scopeFlag, Storage: storageFlag, Checkout: checkoutFlag, Preset: presetName, PresetVersion: version, RegistryServiceID: registryID}
+	r := &drs.GenericRemote{Endpoint: u.String(), HubEndpoint: hubEndpoint, Provider: provider, Auth: auth, Credential: credentialFlag, Scope: scopeFlag, Storage: storageFlag, Checkout: checkoutFlag, Preset: presetName, PresetVersion: version, RegistryServiceID: registryID}
 	fmt.Fprintf(cmd.OutOrStdout(), "Remote: %s\nEndpoint: %s\nProvider: %s\nAuth: %s\n", name, r.Endpoint, r.Provider, r.Auth)
 	if r.HubEndpoint != "" {
 		fmt.Fprintf(cmd.OutOrStdout(), "DRS resolver: %s\n", r.HubEndpoint)
@@ -111,10 +111,10 @@ func runUnified(cmd *cobra.Command, args []string) error {
 	if r.Preset != "" {
 		fmt.Fprintf(cmd.OutOrStdout(), "Preset: %s (built-in catalog v%d)\n", r.Preset, r.PresetVersion)
 	}
-	if _, err := config.UpdateRemote(config.Remote(name), config.RemoteSelect{Generic: r}); err != nil {
+	if _, err := drs.UpdateRemote(drs.Remote(name), drs.RemoteSelect{Generic: r}); err != nil {
 		return fmt.Errorf("save remote: %w", err)
 	}
-	if err := config.ConfigureDRSRemote(name, r.Endpoint); err != nil {
+	if err := drs.ConfigureDRSRemote(name, r.Endpoint); err != nil {
 		return err
 	}
 	if checkoutFlag != "" {
@@ -122,7 +122,7 @@ func runUnified(cmd *cobra.Command, args []string) error {
 		if checkoutFlag == "hydrate" {
 			skip = "false"
 		}
-		if err := gitconfig.Set(map[string]string{"drs.skipsmudge": skip}); err != nil {
+		if err := git.SetConfig(map[string]string{"drs.skipsmudge": skip}); err != nil {
 			return err
 		}
 	}

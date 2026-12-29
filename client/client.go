@@ -92,8 +92,11 @@ type File struct {
 
 // PullOptions describes the destination and files for a pull operation.
 type PullOptions struct {
-	Root      string
-	Files     []File
+	Root  string
+	Files []File
+	// Overwrite permits replacing existing files. When false, existing files
+	// with the requested size and SHA-256 are skipped; a destination created
+	// during download is preserved and reported as an error.
 	Overwrite bool
 }
 
@@ -132,7 +135,12 @@ func (c *Client) Pull(ctx context.Context, opts PullOptions) error {
 			return err
 		}
 		if !opts.Overwrite {
-			if _, statErr := os.Stat(dst); statErr == nil {
+			if info, statErr := os.Stat(dst); statErr == nil {
+				if info.Mode().IsRegular() {
+					if verifyErr := verifyFile(dst, file.OID, file.Size); verifyErr == nil {
+						continue
+					}
+				}
 				return fmt.Errorf("destination already exists: %s", dst)
 			} else if !os.IsNotExist(statErr) {
 				return fmt.Errorf("stat destination %s: %w", dst, statErr)
@@ -170,9 +178,20 @@ func (c *Client) Pull(ctx context.Context, opts PullOptions) error {
 				return fmt.Errorf("preserve destination mode for %s: %w", file.Path, err)
 			}
 		}
-		if err := os.Rename(stagePath, dst); err != nil {
-			_ = os.RemoveAll(stageDir)
-			return fmt.Errorf("replace destination %s: %w", file.Path, err)
+		if opts.Overwrite {
+			if err := os.Rename(stagePath, dst); err != nil {
+				_ = os.RemoveAll(stageDir)
+				return fmt.Errorf("replace destination %s: %w", file.Path, err)
+			}
+		} else {
+			// The staging directory is a sibling of dst, so this hard link is on
+			// the same filesystem. Link creation is atomic and fails if dst has
+			// appeared since the initial check. Do not fall back to Rename here:
+			// on some platforms it would replace that concurrent destination.
+			if err := os.Link(stagePath, dst); err != nil {
+				_ = os.RemoveAll(stageDir)
+				return fmt.Errorf("publish destination %s without overwrite: %w", file.Path, err)
+			}
 		}
 		_ = os.RemoveAll(stageDir)
 	}

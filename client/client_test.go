@@ -274,6 +274,77 @@ func TestPullOverwriteReplacesFileAndPreservesMode(t *testing.T) {
 	}
 }
 
+func TestPullSkipsVerifiedExistingFileAndContinues(t *testing.T) {
+	root := t.TempDir()
+	payload := []byte("verified local payload")
+	first := filepath.Join(root, "completed.bin")
+	if err := os.WriteFile(first, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	client, requests := newPullTestClient(t, payload, payload)
+	if err := client.Pull(context.Background(), PullOptions{
+		Root: root,
+		Files: []File{
+			{Path: "completed.bin", OID: sha256OID(payload), Size: int64(len(payload))},
+			{Path: "pending.bin", OID: sha256OID(payload), Size: int64(len(payload))},
+		},
+	}); err != nil {
+		t.Fatalf("Pull with an already verified file: %v", err)
+	}
+	if *requests == 0 {
+		t.Fatal("Pull did not continue to the missing file")
+	}
+
+	for _, path := range []string{first, filepath.Join(root, "pending.bin")} {
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		if string(got) != string(payload) {
+			t.Errorf("%s = %q, want %q", path, got, payload)
+		}
+	}
+}
+
+func TestPullNoOverwritePreservesDestinationCreatedDuringDownload(t *testing.T) {
+	root := t.TempDir()
+	dst := filepath.Join(root, "data.bin")
+	expected := []byte("remote payload")
+	concurrent := []byte("concurrent local payload")
+	client, _ := newPullTestClientWithHook(t, expected, expected, func() {
+		if err := os.WriteFile(dst, concurrent, 0o600); err != nil {
+			t.Fatalf("create concurrent destination: %v", err)
+		}
+	})
+
+	err := client.Pull(context.Background(), PullOptions{
+		Root: root,
+		Files: []File{{
+			Path: "data.bin",
+			OID:  sha256OID(expected),
+			Size: int64(len(expected)),
+		}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "publish destination data.bin without overwrite") {
+		t.Fatalf("Pull error = %v, want a no-overwrite publication error", err)
+	}
+	got, readErr := os.ReadFile(dst)
+	if readErr != nil {
+		t.Fatalf("read concurrent destination: %v", readErr)
+	}
+	if string(got) != string(concurrent) {
+		t.Fatalf("destination after failed Pull = %q, want concurrent bytes %q", got, concurrent)
+	}
+	entries, readErr := os.ReadDir(root)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if len(entries) != 1 || entries[0].Name() != "data.bin" {
+		t.Fatalf("destination tree after failed Pull = %v, want only data.bin", entries)
+	}
+}
+
 func TestPullPreservesWhitespaceInRequestedPath(t *testing.T) {
 	root := t.TempDir()
 	payload := []byte("hydrated")
@@ -303,6 +374,10 @@ func TestPullPreservesWhitespaceInRequestedPath(t *testing.T) {
 }
 
 func newPullTestClient(t *testing.T, expected, downloaded []byte) (*Client, *int) {
+	return newPullTestClientWithHook(t, expected, downloaded, nil)
+}
+
+func newPullTestClientWithHook(t *testing.T, expected, downloaded []byte, beforePayload func()) (*Client, *int) {
 	t.Helper()
 
 	oid := sha256OID(expected)
@@ -346,6 +421,9 @@ func newPullTestClient(t *testing.T, expected, downloaded []byte) (*Client, *int
 				body := `{"resolved_drs_object_access_urls":[{"drs_object_id":"object-1","drs_access_id":"s3","url":"http://signed.example/object-1"}]}`
 				return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 			case r.Method == http.MethodGet && r.URL.Host == "signed.example" && r.URL.Path == "/object-1":
+				if beforePayload != nil {
+					beforePayload()
+				}
 				return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(string(downloaded))), Request: r}, nil
 			default:
 				return nil, fmt.Errorf("unexpected request %s %s", r.Method, r.URL)

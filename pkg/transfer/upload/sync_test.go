@@ -277,6 +277,12 @@ func TestPushCompletesEarlierBatchBeforeLaterPresenceFailure(t *testing.T) {
 					return nil, err
 				}
 				registeredCount = len(request.Records)
+				controlled := []string{"/organization/org/project/target"}
+				for i := range request.Records {
+					request.Records[i].Organization = nil
+					request.Records[i].Project = nil
+					request.Records[i].ControlledAccess = &controlled
+				}
 				response.WriteHeader(http.StatusCreated)
 				if err := json.NewEncoder(response).Encode(struct {
 					Records []internalapi.InternalRecord `json:"records"`
@@ -411,6 +417,24 @@ func TestRegistrationIdentityAllowsCanonicalDIDForRequestedHashAndScope(t *testi
 	registered.Project = &wrongScope
 	if sameRegistrationIdentity(requested, registered) {
 		t.Fatal("registration identity accepted a different project")
+	}
+	registered.Organization, registered.Project = nil, nil
+	for _, test := range []struct {
+		name      string
+		resources []string
+		want      bool
+	}{
+		{name: "project confirmed by Syfon", resources: []string{"/organization/org/project/project"}, want: true},
+		{name: "organization only", resources: []string{"/organization/org"}},
+		{name: "another project", resources: []string{"/organization/org/project/other-project"}},
+		{name: "no scope evidence"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			registered.ControlledAccess = &test.resources
+			if got := sameRegistrationIdentity(requested, registered); got != test.want {
+				t.Fatalf("registration identity match = %v, want %v", got, test.want)
+			}
+		})
 	}
 }
 

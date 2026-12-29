@@ -24,6 +24,7 @@ import (
 	"github.com/calypr/git-drs/pkg/transfer/progress"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
+	syaccess "github.com/calypr/syfon/client/access"
 	sycommon "github.com/calypr/syfon/client/common"
 	"github.com/calypr/syfon/client/hash"
 	"github.com/google/uuid"
@@ -564,7 +565,7 @@ func sameRegistrationIdentity(requested, registered internalapi.InternalRecord) 
 	if requested.Hashes == nil || len(*requested.Hashes) == 0 {
 		return false
 	}
-	if !sameOptionalString(requested.Organization, registered.Organization) || !sameOptionalString(requested.Project, registered.Project) {
+	if !sameRegistrationScope(requested, registered) {
 		return false
 	}
 	if registered.Hashes == nil {
@@ -576,6 +577,27 @@ func sameRegistrationIdentity(requested, registered internalapi.InternalRecord) 
 		}
 	}
 	return true
+}
+
+func sameRegistrationScope(requested, registered internalapi.InternalRecord) bool {
+	if sameOptionalString(requested.Organization, registered.Organization) && sameOptionalString(requested.Project, registered.Project) {
+		return true
+	}
+	// Syfon bulk create can return scope through controlled_access alone.
+	if registered.Organization != nil || registered.Project != nil || requested.Organization == nil || registered.ControlledAccess == nil {
+		return false
+	}
+	project := ""
+	if requested.Project != nil {
+		project = *requested.Project
+	}
+	resource, err := syaccess.ResourcePath(*requested.Organization, project)
+	if err != nil || resource == "" {
+		return false
+	}
+	return slices.ContainsFunc(*registered.ControlledAccess, func(value string) bool {
+		return syaccess.NormalizeAccessResource(value) == resource
+	})
 }
 
 func sameOptionalString(requested, registered *string) bool {

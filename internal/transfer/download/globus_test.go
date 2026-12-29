@@ -32,13 +32,12 @@ func (f *fakeGlobusClient) SubmitTransferItems(_ context.Context, _, _ string, i
 	return fmt.Sprintf("task-%d", len(f.batches)), nil
 }
 func (f *fakeGlobusClient) WaitForTask(_ context.Context, taskID string, _ time.Duration) error {
-	if f.waitErr != nil {
-		return f.waitErr
-	}
 	if f.onWait != nil {
-		return f.onWait(taskID)
+		if err := f.onWait(taskID); err != nil {
+			return err
+		}
 	}
-	return nil
+	return f.waitErr
 }
 func (*fakeGlobusClient) Close() error { return nil }
 
@@ -312,7 +311,7 @@ func TestDownloadGlobusBatchPreservesExistingFilesOnFailure(t *testing.T) {
 				if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(cachePath, payload, 0o644); err != nil {
+				if err := os.WriteFile(cachePath, []byte("prior cache version"), 0o644); err != nil {
 					t.Fatal(err)
 				}
 				obj := &drsapi.DrsObject{Size: int64(len(payload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: sum}}}
@@ -337,12 +336,139 @@ func TestDownloadGlobusBatchPreservesExistingFilesOnFailure(t *testing.T) {
 			if err := DownloadGlobusBatch(t.Context(), nil, downloads); err == nil {
 				t.Fatal("expected batch failure")
 			}
-			for i, download := range downloads {
+			for _, download := range downloads {
 				got, err := os.ReadFile(download.CachePath)
-				if err != nil || string(got) != fmt.Sprintf("file-%d", i) {
+				if err != nil || string(got) != "prior cache version" {
 					t.Fatalf("existing cache at %s changed: %q, %v", download.CachePath, got, err)
 				}
 			}
 		})
+	}
+}
+
+func TestDownloadGlobusBatchRecoversVerifiedPeersAfterWaitFailure(t *testing.T) {
+	repo, objectsRoot := newGlobusTestRoots(t)
+	t.Setenv(globusDestCollectionEnv, "destination")
+	firstPayload := []byte("completed-peer")
+	secondPayload := []byte("other-peer")
+	firstOID := fmt.Sprintf("%x", sha256.Sum256(firstPayload))
+	secondOID := fmt.Sprintf("%x", sha256.Sum256(secondPayload))
+	firstPath := filepath.Join(objectsRoot, firstOID[:2], firstOID[2:4], firstOID)
+	secondPath := filepath.Join(objectsRoot, secondOID[:2], secondOID[2:4], secondOID)
+	for _, cachePath := range []string{firstPath, secondPath} {
+		if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(firstPath, []byte("prior first version"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secondPath, []byte("prior second version"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	first := GlobusDownload{
+		OID: firstOID, CachePath: firstPath,
+		Object:         &drsapi.DrsObject{Size: int64(len(firstPayload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: firstOID}}},
+		AccessURL:      "globus://source/file-0",
+		ObjectsRoot:    objectsRoot,
+		RepositoryRoot: repo,
+	}
+	second := GlobusDownload{
+		OID: secondOID, CachePath: secondPath,
+		Object:         &drsapi.DrsObject{Size: int64(len(secondPayload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: secondOID}}},
+		AccessURL:      "globus://source/file-1",
+		ObjectsRoot:    objectsRoot,
+		RepositoryRoot: repo,
+	}
+	fake := &fakeGlobusClient{waitErr: context.Canceled}
+	fake.onWait = func(string) error {
+		for _, item := range fake.batches[len(fake.batches)-1] {
+			var payload []byte
+			switch item.SourcePath {
+			case "/file-0":
+				payload = firstPayload
+			case "/file-1":
+				payload = []byte("incomplete")
+			}
+			if err := os.WriteFile(filepath.Join(repo, item.DestinationPath), payload, 0o644); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	old := newGlobusClient
+	newGlobusClient = func(context.Context) (globusClient, error) { return fake, nil }
+	t.Cleanup(func() { newGlobusClient = old })
+
+	if err := DownloadGlobusBatch(t.Context(), nil, []GlobusDownload{first, second}); err == nil {
+		t.Fatal("expected task wait failure")
+	}
+	gotFirst, err := os.ReadFile(firstPath)
+	if err != nil || string(gotFirst) != string(firstPayload) {
+		t.Fatalf("completed peer not recovered: %q, %v", gotFirst, err)
+	}
+	gotSecond, err := os.ReadFile(secondPath)
+	if err != nil || string(gotSecond) != "prior second version" {
+		t.Fatalf("incomplete peer replaced existing cache: %q, %v", gotSecond, err)
+	}
+
+	fake.waitErr = nil
+	fake.onWait = func(string) error {
+		for _, item := range fake.batches[len(fake.batches)-1] {
+			if err := os.WriteFile(filepath.Join(repo, item.DestinationPath), secondPayload, 0o644); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := DownloadGlobusBatch(t.Context(), nil, []GlobusDownload{first, second}); err != nil {
+		t.Fatalf("retry after recovering completed peer: %v", err)
+	}
+	if len(fake.batches) != 2 || len(fake.batches[0]) != 2 || len(fake.batches[1]) != 1 || fake.batches[1][0].SourcePath != "/file-1" {
+		t.Fatalf("verified peer was not reused on retry: batches=%+v", fake.batches)
+	}
+	gotSecond, err = os.ReadFile(secondPath)
+	if err != nil || string(gotSecond) != string(secondPayload) {
+		t.Fatalf("retry did not finish second peer: %q, %v", gotSecond, err)
+	}
+}
+
+func TestDownloadGlobusBatchDoesNotRecoverUnknownChecksumOnWaitFailure(t *testing.T) {
+	repo, objectsRoot := newGlobusTestRoots(t)
+	t.Setenv(globusDestCollectionEnv, "destination")
+	cachePath := filepath.Join(objectsRoot, "aa", "bb", "unknown")
+	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cachePath, []byte("prior version"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeGlobusClient{waitErr: context.Canceled}
+	fake.onWait = func(string) error {
+		for _, item := range fake.batches[len(fake.batches)-1] {
+			if err := os.WriteFile(filepath.Join(repo, item.DestinationPath), []byte("complete"), 0o644); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	old := newGlobusClient
+	newGlobusClient = func(context.Context) (globusClient, error) { return fake, nil }
+	t.Cleanup(func() { newGlobusClient = old })
+
+	download := GlobusDownload{
+		OID:            "unknown",
+		CachePath:      cachePath,
+		Object:         &drsapi.DrsObject{Size: int64(len("complete"))},
+		AccessURL:      "globus://source/file",
+		ObjectsRoot:    objectsRoot,
+		RepositoryRoot: repo,
+	}
+	if err := DownloadGlobusBatch(t.Context(), nil, []GlobusDownload{download}); err == nil {
+		t.Fatal("expected task wait failure")
+	}
+	got, err := os.ReadFile(cachePath)
+	if err != nil || string(got) != "prior version" {
+		t.Fatalf("unknown-checksum stage replaced existing cache: %q, %v", got, err)
 	}
 }

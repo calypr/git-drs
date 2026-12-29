@@ -38,6 +38,10 @@ type interruptedDownloadReader struct{}
 
 func (interruptedDownloadReader) Read([]byte) (int, error) { return 0, context.Canceled }
 
+type deadlineDownloadReader struct{}
+
+func (deadlineDownloadReader) Read([]byte) (int, error) { return 0, context.DeadlineExceeded }
+
 func TestResumableDownloadPreservesPartialAndUsesRangeOnRetry(t *testing.T) {
 	payload := strings.Repeat("a", 2<<20)
 	digest := sha256.Sum256([]byte(payload))
@@ -165,6 +169,81 @@ func TestResumableDownloadRetriesMidStreamFailureAtSavedOffset(t *testing.T) {
 	checkpointData, err := os.ReadFile(path + ".syfon-download.json")
 	if err != nil || !strings.Contains(string(checkpointData), `"complete":true`) {
 		t.Fatalf("completed checkpoint missing: %s, %v", checkpointData, err)
+	}
+}
+
+func TestResumableDownloadRetriesRequestTimeoutWhileCallerIsLive(t *testing.T) {
+	const payloadSize = 8 << 20
+	const interruptedAt = 4 << 20
+	payload := bytes.Repeat([]byte("a"), payloadSize)
+	digest := sha256.Sum256(payload)
+	oid := hex.EncodeToString(digest[:])
+	var fullRequests, rangeRequests int
+	httpClient := &http.Client{Transport: downloadRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var body io.ReadCloser
+		status := http.StatusOK
+		switch r.Header.Get("Range") {
+		case "":
+			fullRequests++
+			body = io.NopCloser(io.MultiReader(bytes.NewReader(payload[:interruptedAt]), deadlineDownloadReader{}))
+		case fmt.Sprintf("bytes=%d-%d", interruptedAt, payloadSize-1):
+			rangeRequests++
+			status = http.StatusPartialContent
+			body = io.NopCloser(bytes.NewReader(payload[interruptedAt:]))
+		default:
+			return nil, fmt.Errorf("unexpected range %q", r.Header.Get("Range"))
+		}
+		return &http.Response{StatusCode: status, Body: body, Header: make(http.Header), Request: r}, nil
+	})}
+	client, err := syclient.New("http://example.test", syclient.WithHTTPClient(httpClient))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "object")
+	object := &drsapi.DrsObject{Id: "object", Size: payloadSize, Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: oid}}}
+	access := ResolvedAccess{AccessURL: drsapi.AccessURL{Url: "https://signed.example/object"}}
+	err = ResolvedToPath(WithResumableDownload(context.Background()), &remoteruntime.GitContext{Client: client}, oid, path, object, access,
+		sydownload.DownloadOptions{MultipartThreshold: 1, Concurrency: 1, RetryStrategy: immediateDownloadRetry{}})
+	if err != nil {
+		t.Fatalf("download with live-caller request timeout: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("resumed payload mismatch: bytes=%d err=%v", len(got), err)
+	}
+	if fullRequests != 1 || rangeRequests != 1 {
+		t.Fatalf("requests: full=%d range=%d; want one full and one resumed range request", fullRequests, rangeRequests)
+	}
+}
+
+func TestDownloadHTTPErrorRedactsSignedURLInBody(t *testing.T) {
+	const signedURL = "https://signed.example/object?X-Amz-Signature=secret-value&X-Amz-Credential=credential-value"
+	const payload = "object"
+	digest := sha256.Sum256([]byte(payload))
+	oid := hex.EncodeToString(digest[:])
+	httpClient := &http.Client{Transport: downloadRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusForbidden,
+			Body:       io.NopCloser(strings.NewReader("request failed for " + signedURL)),
+			Header:     make(http.Header),
+			Request:    r,
+		}, nil
+	})}
+	client, err := syclient.New("http://example.test", syclient.WithHTTPClient(httpClient))
+	if err != nil {
+		t.Fatal(err)
+	}
+	object := &drsapi.DrsObject{Id: "object", Size: int64(len(payload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: oid}}}
+	err = ResolvedToPath(context.Background(), &remoteruntime.GitContext{Client: client}, oid, filepath.Join(t.TempDir(), "object"), object,
+		ResolvedAccess{AccessURL: drsapi.AccessURL{Url: signedURL}}, sydownload.DownloadOptions{})
+	if err == nil {
+		t.Fatal("expected HTTP failure")
+	}
+	if strings.Contains(err.Error(), "secret-value") || strings.Contains(err.Error(), "credential-value") || strings.Contains(err.Error(), signedURL) {
+		t.Fatalf("HTTP error leaked signed URL: %v", err)
+	}
+	if !strings.Contains(err.Error(), "status 403") {
+		t.Fatalf("HTTP status missing from error: %v", err)
 	}
 }
 
@@ -339,6 +418,10 @@ func TestVerifyGlobusDownloadRejectsWrongContent(t *testing.T) {
 	}
 	if err := verifyGlobusDownload(path, strings.Repeat("a", 64), obj, true); err == nil {
 		t.Fatal("expected placeholder download to use the published checksum")
+	}
+	malformed := &drsapi.DrsObject{Size: int64(len("incorrect")), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: "not-a-sha256"}}}
+	if err := verifyGlobusDownload(path, "drs://example.org/object", malformed, false); err == nil {
+		t.Fatal("expected malformed advertised sha256 to fail verification")
 	}
 }
 

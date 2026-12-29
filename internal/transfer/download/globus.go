@@ -2,7 +2,9 @@ package download
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path"
@@ -31,6 +33,11 @@ type GlobusDownload struct {
 	Placeholder    bool
 	ObjectsRoot    string
 	RepositoryRoot string
+}
+
+type globusStagedDownload struct {
+	GlobusDownload
+	stage string
 }
 
 type globusClient interface {
@@ -200,16 +207,22 @@ func normalizeGlobusRepositoryPath(raw string) (string, error) {
 
 func DownloadGlobusBatch(ctx context.Context, drsCtx *remoteruntime.GitContext, downloads []GlobusDownload) error {
 	type groupKey struct{ source, destination string }
-	type stagedDownload struct {
-		GlobusDownload
-		stage string
-	}
 	type group struct {
 		items     []globusauth.TransferItem
-		downloads []stagedDownload
+		downloads []globusStagedDownload
 	}
 	groups := map[groupKey]*group{}
 	seen := make(map[string]struct{}, len(downloads))
+	var stagePaths []string
+	retainStages := false
+	defer func() {
+		if retainStages {
+			return
+		}
+		for _, stagePath := range stagePaths {
+			_ = os.Remove(stagePath)
+		}
+	}()
 	for _, download := range downloads {
 		if _, ok := seen[download.CachePath]; ok {
 			continue
@@ -230,12 +243,18 @@ func DownloadGlobusBatch(ctx context.Context, drsCtx *remoteruntime.GitContext, 
 		if err := os.MkdirAll(filepath.Dir(download.CachePath), 0o755); err != nil {
 			return err
 		}
+		// A completed cache object is authoritative only when its SHA-256 can be
+		// checked. Reuse it directly so a later task failure cannot displace it.
+		if globusHasUsableSHA256(download.OID, download.Object, download.Placeholder) &&
+			verifyGlobusDownload(download.CachePath, download.OID, download.Object, download.Placeholder) == nil {
+			continue
+		}
 		stage, err := os.CreateTemp(filepath.Dir(download.CachePath), ".git-drs-globus-*")
 		if err != nil {
 			return err
 		}
 		stagePath := stage.Name()
-		defer os.Remove(stagePath)
+		stagePaths = append(stagePaths, stagePath)
 		if err := stage.Close(); err != nil {
 			return err
 		}
@@ -250,7 +269,7 @@ func DownloadGlobusBatch(ctx context.Context, drsCtx *remoteruntime.GitContext, 
 		// Globus collection checksum capabilities are not advertised here, so rely
 		// on Globus verification in transit and authoritative DRS checks locally.
 		groups[key].items = append(groups[key].items, globusauth.TransferItem{SourcePath: src.Path, DestinationPath: dst.Path})
-		groups[key].downloads = append(groups[key].downloads, stagedDownload{GlobusDownload: download, stage: stagePath})
+		groups[key].downloads = append(groups[key].downloads, globusStagedDownload{GlobusDownload: download, stage: stagePath})
 	}
 	if len(groups) == 0 {
 		return nil
@@ -266,24 +285,83 @@ func DownloadGlobusBatch(ctx context.Context, drsCtx *remoteruntime.GitContext, 
 			return err
 		}
 		if err := client.WaitForTask(ctx, taskID, 0); err != nil {
+			// A canceled wait may leave the remote task writing to these isolated
+			// paths. Keep them out of the cache and avoid deleting them underneath
+			// the task; verified snapshots are published separately below.
+			retainStages = ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+			// A failed wait can still leave complete peer files at the temporary
+			// destinations. Recover only files with a usable authoritative SHA-256;
+			// copy each verified result to an isolated snapshot before publication,
+			// since a canceled Globus task may still be writing to its stage path.
+			if recoveryErr := recoverCompletedGlobusDownloads(group.downloads); recoveryErr != nil {
+				return errors.Join(err, fmt.Errorf("recover completed Globus downloads: %w", recoveryErr))
+			}
 			return err
 		}
-		for _, download := range group.downloads {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if err := verifyGlobusDownload(download.stage, download.OID, download.Object, download.Placeholder); err != nil {
-				return err
-			}
-		}
-		for _, download := range group.downloads {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if err := os.Rename(download.stage, download.CachePath); err != nil {
-				return err
-			}
+		if err := promoteSuccessfulGlobusDownloads(group.downloads); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func promoteSuccessfulGlobusDownloads(downloads []globusStagedDownload) error {
+	verified := make([]globusStagedDownload, 0, len(downloads))
+	var failures []error
+	for _, download := range downloads {
+		if err := verifyGlobusDownload(download.stage, download.OID, download.Object, download.Placeholder); err != nil {
+			return fmt.Errorf("verify Globus download for %s: %w", download.OID, err)
+		}
+		verified = append(verified, download)
+	}
+	for _, download := range verified {
+		if err := os.Rename(download.stage, download.CachePath); err != nil {
+			failures = append(failures, fmt.Errorf("promote Globus download for %s: %w", download.OID, err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func recoverCompletedGlobusDownloads(downloads []globusStagedDownload) error {
+	var failures []error
+	for _, download := range downloads {
+		if !globusHasUsableSHA256(download.OID, download.Object, download.Placeholder) {
+			continue
+		}
+		source, err := os.Open(download.stage)
+		if err != nil {
+			// Missing stage files are expected for peers that did not complete.
+			if !os.IsNotExist(err) {
+				failures = append(failures, fmt.Errorf("open completed Globus stage for %s: %w", download.OID, err))
+			}
+			continue
+		}
+		snapshot, err := os.CreateTemp(filepath.Dir(download.CachePath), ".git-drs-globus-recovery-*")
+		if err != nil {
+			source.Close()
+			failures = append(failures, fmt.Errorf("create Globus recovery snapshot for %s: %w", download.OID, err))
+			continue
+		}
+		snapshotPath := snapshot.Name()
+		defer os.Remove(snapshotPath)
+		_, copyErr := io.Copy(snapshot, source)
+		closeSourceErr := source.Close()
+		closeSnapshotErr := snapshot.Close()
+		if copyErr != nil || closeSourceErr != nil || closeSnapshotErr != nil {
+			// A concurrently changing or incomplete stage is discarded. It is not
+			// safe to replace a prior cache object with this snapshot.
+			continue
+		}
+		if err := verifyGlobusDownload(snapshotPath, download.OID, download.Object, download.Placeholder); err != nil {
+			continue
+		}
+		if err := os.Chmod(snapshotPath, 0o644); err != nil {
+			failures = append(failures, fmt.Errorf("set Globus recovery snapshot mode for %s: %w", download.OID, err))
+			continue
+		}
+		if err := os.Rename(snapshotPath, download.CachePath); err != nil {
+			failures = append(failures, fmt.Errorf("promote recovered Globus download for %s: %w", download.OID, err))
+		}
+	}
+	return errors.Join(failures...)
 }

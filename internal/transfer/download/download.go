@@ -23,6 +23,7 @@ import (
 	sycommon "github.com/calypr/syfon/client/common"
 	"github.com/calypr/syfon/client/hash"
 	"github.com/calypr/syfon/client/request"
+	"github.com/calypr/syfon/client/signedurl"
 	sytransfer "github.com/calypr/syfon/client/transfer"
 	sydownload "github.com/calypr/syfon/client/transfer/download"
 )
@@ -188,7 +189,7 @@ func ResolvedToPath(ctx context.Context, drsCtx *remoteruntime.GitContext, oid, 
 		if retryStrategy == nil {
 			retryStrategy = sytransfer.DefaultBackoff()
 		}
-		backend = resumableRetryBoundarySource{ReadBackend: backend, expectedSize: obj.Size}
+		backend = resumableRetryBoundarySource{ReadBackend: backend, expectedSize: obj.Size, callerContext: ctx}
 		err = sytransfer.RetryAction(ctx, backend.Logger(), retryStrategy, sycommon.MaxRetryCount, func() error {
 			if err := ctx.Err(); err != nil {
 				return sytransfer.NonRetryable(err)
@@ -224,15 +225,16 @@ func ResolvedToPath(ctx context.Context, drsCtx *remoteruntime.GitContext, oid, 
 // allowing downloadSingle to request the range beginning at the saved offset.
 type resumableRetryBoundarySource struct {
 	sytransfer.ReadBackend
-	expectedSize int64
+	expectedSize  int64
+	callerContext context.Context
 }
 
 func (s resumableRetryBoundarySource) GetReader(ctx context.Context, guid string) (io.ReadCloser, error) {
 	body, err := s.ReadBackend.GetReader(ctx, guid)
 	if err != nil {
-		return nil, wrapResumableSourceFailure(err)
+		return nil, wrapResumableSourceFailure(err, s.callerContext)
 	}
-	return &resumableRetryBoundaryBody{ReadCloser: body, remaining: s.expectedSize}, nil
+	return &resumableRetryBoundaryBody{ReadCloser: body, remaining: s.expectedSize, callerContext: s.callerContext}, nil
 }
 
 func (s resumableRetryBoundarySource) GetRangeReader(ctx context.Context, guid string, offset, length int64) (io.ReadCloser, error) {
@@ -241,18 +243,19 @@ func (s resumableRetryBoundarySource) GetRangeReader(ctx context.Context, guid s
 		if errors.Is(err, sytransfer.ErrRangeIgnored) {
 			return body, err
 		}
-		return nil, wrapResumableSourceFailure(err)
+		return nil, wrapResumableSourceFailure(err, s.callerContext)
 	}
 	remaining := length
 	if remaining <= 0 {
 		remaining = s.expectedSize
 	}
-	return &resumableRetryBoundaryBody{ReadCloser: body, remaining: remaining}, nil
+	return &resumableRetryBoundaryBody{ReadCloser: body, remaining: remaining, callerContext: s.callerContext}, nil
 }
 
 type resumableRetryBoundaryBody struct {
 	io.ReadCloser
-	remaining int64
+	remaining     int64
+	callerContext context.Context
 }
 
 func (b *resumableRetryBoundaryBody) Read(p []byte) (int, error) {
@@ -269,12 +272,12 @@ func (b *resumableRetryBoundaryBody) Read(p []byte) (int, error) {
 	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, sytransfer.ErrRangeIgnored) {
 		return n, err
 	}
-	return n, wrapResumableSourceFailure(err)
+	return n, wrapResumableSourceFailure(err, b.callerContext)
 }
 
 func (b *resumableRetryBoundaryBody) Close() error {
 	if err := b.ReadCloser.Close(); err != nil {
-		return wrapResumableSourceFailure(err)
+		return wrapResumableSourceFailure(err, b.callerContext)
 	}
 	return nil
 }
@@ -288,11 +291,18 @@ func (e *resumableSourceFailure) Error() string { return e.err.Error() }
 
 func (e *resumableSourceFailure) Unwrap() error { return e.err }
 
-func wrapResumableSourceFailure(err error) error {
+func wrapResumableSourceFailure(err error, callerContext context.Context) error {
 	if err == nil || errors.Is(err, sytransfer.ErrRangeIgnored) {
 		return err
 	}
-	retryable := !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+	// Syfon may create a per-request deadline while the pull's caller context is
+	// still live. Those request failures must escape Syfon's inner retry loop so
+	// the outer retry can reopen the saved checkpoint and request the remainder.
+	// If the caller itself has stopped, preserve its cancellation instead.
+	retryable := callerContext != nil && callerContext.Err() == nil
+	if errors.Is(err, context.Canceled) {
+		retryable = false
+	}
 	var callbackErr progressCallbackFailure
 	if errors.As(err, &callbackErr) {
 		retryable = false
@@ -344,25 +354,12 @@ func verifyGlobusDownload(dstPath, oid string, obj *drsapi.DrsObject, placeholde
 	if info.Size() != obj.Size {
 		return fmt.Errorf("verify Globus download: size mismatch: expected %d, got %d", obj.Size, info.Size())
 	}
-	placeholder = placeholder || drsobject.HasPlaceholderChecksum(obj, oid)
-	want := ""
-	if !placeholder {
-		want = strings.ToLower(hash.NormalizeChecksum(oid))
-		if decoded, err := hex.DecodeString(want); err != nil || len(decoded) != sha256.Size {
-			want = ""
-		}
-	}
-	if want == "" {
-		for _, checksum := range obj.Checksums {
-			checksumType := strings.ToLower(strings.TrimSpace(checksum.Type))
-			if checksumType == "sha256" || checksumType == "sha-256" {
-				want = strings.ToLower(hash.NormalizeChecksum(checksum.Checksum))
-				break
-			}
-		}
-	}
+	want := globusExpectedSHA256(oid, obj, placeholder)
 	if want == "" {
 		return nil
+	}
+	if decoded, err := hex.DecodeString(want); err != nil || len(decoded) != sha256.Size {
+		return fmt.Errorf("verify Globus download: invalid sha256 checksum %q", want)
 	}
 	f, err := os.Open(dstPath)
 	if err != nil {
@@ -377,6 +374,30 @@ func verifyGlobusDownload(dstPath, oid string, obj *drsapi.DrsObject, placeholde
 		return fmt.Errorf("verify Globus download: sha256 mismatch: expected %s, got %s", want, got)
 	}
 	return nil
+}
+
+func globusExpectedSHA256(oid string, obj *drsapi.DrsObject, placeholder bool) string {
+	placeholder = placeholder || drsobject.HasPlaceholderChecksum(obj, oid)
+	if !placeholder {
+		want := strings.ToLower(hash.NormalizeChecksum(oid))
+		if decoded, err := hex.DecodeString(want); err == nil && len(decoded) == sha256.Size {
+			return want
+		}
+	}
+	for _, checksum := range obj.Checksums {
+		checksumType := strings.ToLower(strings.TrimSpace(checksum.Type))
+		if checksumType != "sha256" && checksumType != "sha-256" {
+			continue
+		}
+		return strings.ToLower(hash.NormalizeChecksum(checksum.Checksum))
+	}
+	return ""
+}
+
+func globusHasUsableSHA256(oid string, obj *drsapi.DrsObject, placeholder bool) bool {
+	want := globusExpectedSHA256(oid, obj, placeholder)
+	decoded, err := hex.DecodeString(want)
+	return err == nil && len(decoded) == sha256.Size
 }
 
 type resolvedSource struct {
@@ -449,7 +470,7 @@ func (s *resolvedSource) download(ctx context.Context, start, end *int64) (io.Re
 	requestor := accessURLRequestor{HTTPDoer: s.requestor, headers: headers}
 	resp, err := sytransfer.GenericDownload(ctx, requestor, accessURL, start, end)
 	if err != nil {
-		return nil, err
+		return nil, signedurl.RedactError(err, accessURL)
 	}
 	if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && s.canRefreshAccessURL() {
 		resp.Body.Close()
@@ -460,11 +481,12 @@ func (s *resolvedSource) download(ctx context.Context, start, end *int64) (io.Re
 		requestor = accessURLRequestor{HTTPDoer: s.requestor, headers: headers}
 		resp, err = sytransfer.GenericDownload(ctx, requestor, accessURL, start, end)
 		if err != nil {
-			return nil, err
+			return nil, signedurl.RedactError(err, accessURL)
 		}
 	}
 	if resp.StatusCode >= http.StatusBadRequest {
-		err := sycommon.ResponseBodyError(resp, fmt.Sprintf("download from %s failed", accessURL))
+		err := sycommon.ResponseBodyError(resp, fmt.Sprintf("download from %s failed", signedurl.Redact(accessURL)))
+		err = signedurl.RedactError(err, accessURL)
 		resp.Body.Close()
 		if permanentDownloadStatus(resp.StatusCode) {
 			return nil, sytransfer.NonRetryable(err)

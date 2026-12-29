@@ -119,13 +119,24 @@ func EnsureLayout(cache *Cache) error {
 	return nil
 }
 
-// EncodePath returns a filesystem-safe base64 raw-URL encoding for a path.
+// EncodePath returns a fixed-length, filesystem-safe name for a path.
 func EncodePath(path string) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(path))
+	sum := sha256.Sum256([]byte(path))
+	return fmt.Sprintf("%x", sum[:])
 }
 
 func PathEntryPath(cache *Cache, path string) string {
 	return filepath.Join(cache.PathsDir, EncodePath(path)+".json")
+}
+
+// legacyPathEntryPath is the pre-v1.1 filename format. Reads continue to
+// consult it so existing repositories retain their local bookkeeping.
+func legacyPathEntryPath(cache *Cache, path string) string {
+	return filepath.Join(cache.PathsDir, legacyEncodePath(path)+".json")
+}
+
+func legacyEncodePath(path string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(path))
 }
 
 func OIDEntryPath(cache *Cache, oid string) string {
@@ -136,21 +147,58 @@ func OIDEntryPath(cache *Cache, oid string) string {
 func ReadPathEntry(cache *Cache, path string) (*PathEntry, bool, error) {
 	file := PathEntryPath(cache, path)
 	data, err := os.ReadFile(file)
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
+		legacyFile := legacyPathEntryPath(cache, path)
+		if len(filepath.Base(legacyFile)) > 255 {
+			return nil, false, nil
+		}
+		data, err = os.ReadFile(legacyFile)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, false, nil
 		}
+	}
+	if err != nil {
 		return nil, false, err
 	}
 	var entry PathEntry
 	if err := json.Unmarshal(data, &entry); err != nil {
 		return nil, false, err
 	}
+	if entry.Path != path {
+		return nil, false, fmt.Errorf("pre-commit path entry %q does not match requested path %q", entry.Path, path)
+	}
 	return &entry, true, nil
 }
 
 func WritePathEntry(cache *Cache, entry PathEntry) error {
-	return WriteJSONAtomic(PathEntryPath(cache, entry.Path), entry)
+	if err := WriteJSONAtomic(PathEntryPath(cache, entry.Path), entry); err != nil {
+		return err
+	}
+	return RemoveLegacyPathEntry(cache, entry.Path)
+}
+
+// RemovePathEntry removes both the current and historical filename forms.
+func RemovePathEntry(cache *Cache, path string) error {
+	if err := removeFileIfExists(PathEntryPath(cache, path)); err != nil {
+		return err
+	}
+	return RemoveLegacyPathEntry(cache, path)
+}
+
+func RemoveLegacyPathEntry(cache *Cache, path string) error {
+	legacyFile := legacyPathEntryPath(cache, path)
+	if len(filepath.Base(legacyFile)) > 255 {
+		return nil
+	}
+	return removeFileIfExists(legacyFile)
+}
+
+func removeFileIfExists(path string) error {
+	err := os.Remove(path)
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 func ReadOIDEntry(cache *Cache, oid string, now string) (*OIDEntry, error) {

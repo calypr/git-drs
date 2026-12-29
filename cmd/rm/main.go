@@ -43,7 +43,12 @@ func run(ctx context.Context, args []string) error {
 	}
 
 	gitArgs := []string{"rm", "--"}
-	gitArgs = append(gitArgs, planned...)
+	for _, path := range planned {
+		// The paths were matched against the LFS inventory literally. Preserve
+		// that meaning when passing them back to Git, which otherwise treats
+		// pathspec metacharacters such as [] and * as patterns.
+		gitArgs = append(gitArgs, ":(literal)"+path)
+	}
 	if err := runCommand("git", gitArgs...); err != nil {
 		return err
 	}

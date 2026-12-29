@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -206,7 +207,10 @@ func installPreCommitHook(logger *slog.Logger) error {
 	if err := os.MkdirAll(hooksDir, 0755); err != nil {
 		return fmt.Errorf("unable to create hooks directory: %w", err)
 	}
+	return installPreCommitHookInDir(logger, hooksDir, runtime.GOOS == "windows")
+}
 
+func installPreCommitHookInDir(logger *slog.Logger, hooksDir string, windows bool) error {
 	hookPath := filepath.Join(hooksDir, "pre-commit")
 	hookBody := `
 # .git/hooks/pre-commit
@@ -214,31 +218,76 @@ exec git drs precommit
 `
 	hookScript := "#!/bin/sh\n" + hookBody
 
-	existingContent, err := os.ReadFile(hookPath)
-	if err == nil {
-		// there is an existing hook, rename it, and let the user know
-		// Backup existing hook with timestamp
-		timestamp := time.Now().Format("20060102T150405")
-		backupPath := hookPath + "." + timestamp
-		if err := os.WriteFile(backupPath, existingContent, 0644); err != nil {
+	hookNames := []string{"pre-commit"}
+	// Git for Windows can resolve hooks with executable extensions. Those names
+	// are unrelated files on POSIX systems, so inspect them only on Windows.
+	if windows {
+		hookNames = append(hookNames, "pre-commit.exe", "pre-commit.bat", "pre-commit.cmd")
+	}
+	hasManagedHook := false
+	for _, name := range hookNames {
+		path := filepath.Join(hooksDir, name)
+		content, readErr := os.ReadFile(path)
+		if readErr != nil {
+			if os.IsNotExist(readErr) {
+				continue
+			}
+			return fmt.Errorf("unable to read pre-commit hook %q: %w", path, readErr)
+		}
+		if strings.Contains(string(content), "git drs precommit") {
+			hasManagedHook = true
+			continue
+		}
+		backupPath, err := backupHook(path, content)
+		if err != nil {
 			return fmt.Errorf("unable to back up existing pre-commit hook: %w", err)
 		}
-		if err := os.Remove(hookPath); err != nil {
+		if err := os.Remove(path); err != nil {
 			return fmt.Errorf("unable to remove hook after backing up: %w", err)
 		}
 		logger.Debug(fmt.Sprintf("pre-commit hook updated; backup written to %s", backupPath))
 	}
-	// If there was an error other than expected not existing, return it
-	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("unable to read pre-commit hook: %w", err)
+	if hasManagedHook {
+		logger.Debug("pre-commit hook already installed")
+		return nil
 	}
 
-	err = os.WriteFile(hookPath, []byte(hookScript), 0755)
-	if err != nil {
+	if err := os.WriteFile(hookPath, []byte(hookScript), 0755); err != nil {
 		return fmt.Errorf("unable to write pre-commit hook: %w", err)
 	}
 	logger.Debug("pre-commit hook installed")
 	return nil
+}
+
+func backupHook(hookPath string, content []byte) (string, error) {
+	info, err := os.Stat(hookPath)
+	if err != nil {
+		return "", err
+	}
+	base := hookPath + ".backup." + time.Now().UTC().Format("20060102T150405.000000000Z")
+	for suffix := 0; ; suffix++ {
+		backupPath := base
+		if suffix > 0 {
+			backupPath += fmt.Sprintf(".%d", suffix)
+		}
+		file, err := os.OpenFile(backupPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
+		if err != nil {
+			if os.IsExist(err) {
+				continue
+			}
+			return "", err
+		}
+		if _, err := file.Write(content); err != nil {
+			_ = file.Close()
+			_ = os.Remove(backupPath)
+			return "", err
+		}
+		if err := file.Close(); err != nil {
+			_ = os.Remove(backupPath)
+			return "", err
+		}
+		return backupPath, nil
+	}
 }
 
 func removeLegacyPrePushHook(logger *slog.Logger) error {
@@ -258,9 +307,8 @@ func removeLegacyPrePushHook(logger *slog.Logger) error {
 		return nil
 	}
 
-	timestamp := time.Now().Format("20060102T150405")
-	backupPath := hookPath + "." + timestamp
-	if err := os.WriteFile(backupPath, content, 0o644); err != nil {
+	backupPath, err := backupHook(hookPath, content)
+	if err != nil {
 		return fmt.Errorf("unable to back up legacy pre-push hook: %w", err)
 	}
 	if err := os.Remove(hookPath); err != nil {

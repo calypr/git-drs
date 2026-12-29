@@ -18,14 +18,17 @@ import (
 )
 
 func TestInstallPreCommitHook(t *testing.T) {
-	testutils.SetupTestGitRepo(t)
 	logger := drslog.NewNoOpLogger()
-
-	if err := installPreCommitHook(logger); err != nil {
-		t.Fatalf("installPreCommitHook error: %v", err)
+	hooksDir := t.TempDir()
+	hookPath := filepath.Join(hooksDir, "pre-commit")
+	original := []byte("#!/bin/sh\n# ORIGINAL-HOOK-MARKER\nexit 0\n")
+	if err := os.WriteFile(hookPath, original, 0o751); err != nil {
+		t.Fatalf("write original hook: %v", err)
 	}
 
-	hookPath := filepath.Join(".git", "hooks", "pre-commit")
+	if err := installPreCommitHookInDir(logger, hooksDir, false); err != nil {
+		t.Fatalf("installPreCommitHook error: %v", err)
+	}
 	content, err := os.ReadFile(hookPath)
 	if err != nil {
 		t.Fatalf("read hook: %v", err)
@@ -34,8 +37,64 @@ func TestInstallPreCommitHook(t *testing.T) {
 		t.Fatalf("expected hook to contain git drs precommit")
 	}
 
-	if err := installPreCommitHook(logger); err != nil {
+	if err := installPreCommitHookInDir(logger, hooksDir, false); err != nil {
 		t.Fatalf("installPreCommitHook second call error: %v", err)
+	}
+	backups, err := filepath.Glob(hookPath + ".backup.*")
+	if err != nil {
+		t.Fatalf("glob hook backups: %v", err)
+	}
+	if len(backups) != 1 {
+		t.Fatalf("expected one preserved original hook after repeated init, got %v", backups)
+	}
+	backupContent, err := os.ReadFile(backups[0])
+	if err != nil || string(backupContent) != string(original) {
+		t.Fatalf("original hook backup content=%q err=%v", backupContent, err)
+	}
+}
+
+func TestInstallPreCommitHookWindowsVariants(t *testing.T) {
+	logger := drslog.NewNoOpLogger()
+	for _, name := range []string{"pre-commit.exe", "pre-commit.bat", "pre-commit.cmd"} {
+		t.Run(name, func(t *testing.T) {
+			hooksDir := t.TempDir()
+			originalPath := filepath.Join(hooksDir, name)
+			original := []byte("ORIGINAL WINDOWS HOOK " + name)
+			if err := os.WriteFile(originalPath, original, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := installPreCommitHookInDir(logger, hooksDir, true); err != nil {
+				t.Fatalf("install hook: %v", err)
+			}
+			if _, err := os.Stat(originalPath); !os.IsNotExist(err) {
+				t.Fatalf("expected prior Windows hook to be removed, stat err=%v", err)
+			}
+			backups, err := filepath.Glob(originalPath + ".backup.*")
+			if err != nil || len(backups) != 1 {
+				t.Fatalf("expected one backup of Windows hook, backups=%v err=%v", backups, err)
+			}
+			backupContent, err := os.ReadFile(backups[0])
+			if err != nil || string(backupContent) != string(original) {
+				t.Fatalf("Windows hook backup content=%q err=%v", backupContent, err)
+			}
+		})
+	}
+}
+
+func TestInstallPreCommitHookDoesNotTouchWindowsNamesOnPOSIX(t *testing.T) {
+	logger := drslog.NewNoOpLogger()
+	hooksDir := t.TempDir()
+	path := filepath.Join(hooksDir, "pre-commit.bat")
+	original := []byte("unrelated POSIX file")
+	if err := os.WriteFile(path, original, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := installPreCommitHookInDir(logger, hooksDir, false); err != nil {
+		t.Fatalf("install hook: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != string(original) {
+		t.Fatalf("Windows-named file changed: content=%q err=%v", got, err)
 	}
 }
 

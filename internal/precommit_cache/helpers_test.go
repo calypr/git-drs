@@ -2,6 +2,8 @@ package precommit_cache
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -18,6 +20,54 @@ func TestEncodePathRoundTripStability(t *testing.T) {
 	}
 	if strings.Contains(encoded, "/") {
 		t.Fatalf("expected filesystem-safe encoding, got %q", encoded)
+	}
+}
+
+func TestPathEntryFilenameIsBoundedForLongPath(t *testing.T) {
+	cache := &Cache{PathsDir: t.TempDir()}
+	path := strings.Repeat("a", 190)
+	encoded := EncodePath(path)
+	if len(encoded) != sha256.Size*2 {
+		t.Fatalf("expected fixed-length SHA-256 path key, got %d characters", len(encoded))
+	}
+	if got := len(filepath.Base(PathEntryPath(cache, path))); got > 255 {
+		t.Fatalf("path cache filename is %d bytes, exceeds common filesystem limit", got)
+	}
+	if err := WritePathEntry(cache, PathEntry{Path: path, LFSOID: "sha256:long", UpdatedAt: "now"}); err != nil {
+		t.Fatalf("write long path entry: %v", err)
+	}
+	entry, ok, err := ReadPathEntry(cache, path)
+	if err != nil || !ok || entry.Path != path {
+		t.Fatalf("read long path entry: entry=%+v ok=%v err=%v", entry, ok, err)
+	}
+}
+
+func TestReadPathEntryAcceptsLegacyBase64Filename(t *testing.T) {
+	cache := &Cache{PathsDir: t.TempDir()}
+	path := "data/legacy name.bin"
+	legacyName := base64.RawURLEncoding.EncodeToString([]byte(path)) + ".json"
+	legacyFile := filepath.Join(cache.PathsDir, legacyName)
+	raw, err := json.Marshal(PathEntry{Path: path, LFSOID: "sha256:legacy", UpdatedAt: "then"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyFile, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	entry, ok, err := ReadPathEntry(cache, path)
+	if err != nil || !ok || entry.LFSOID != "sha256:legacy" {
+		t.Fatalf("read legacy entry: entry=%+v ok=%v err=%v", entry, ok, err)
+	}
+	if err := WritePathEntry(cache, PathEntry{Path: path, LFSOID: "sha256:updated", UpdatedAt: "later"}); err != nil {
+		t.Fatalf("migrate legacy entry: %v", err)
+	}
+	if _, err := os.Stat(legacyFile); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy filename to be removed after migration, stat err=%v", err)
+	}
+	entry, ok, err = ReadPathEntry(cache, path)
+	if err != nil || !ok || entry.LFSOID != "sha256:updated" {
+		t.Fatalf("read migrated entry: entry=%+v ok=%v err=%v", entry, ok, err)
 	}
 }
 

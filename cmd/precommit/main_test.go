@@ -51,6 +51,48 @@ func TestHandleUpsertIgnoresNonLFSFile(t *testing.T) {
 	}
 }
 
+func TestHandleUpsertClearsStaleLFSMappingsForPlainGitBlob(t *testing.T) {
+	repo := setupGitRepo(t)
+	oldwd := mustChdir(t, repo)
+	t.Cleanup(func() { _ = os.Chdir(oldwd) })
+
+	path := "data/file.bin"
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(repo, path)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, path), []byte("ordinary Git content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, repo, "add", "--", path)
+
+	cache, err := precommit_cache.Open(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := precommit_cache.EnsureLayout(cache); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	if err := precommit_cache.WritePathEntry(cache, precommit_cache.PathEntry{
+		Path: path, LFSOID: "sha256:stale", UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := precommit_cache.UpsertOIDPath(cache, "sha256:stale", "", path, "", now, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := handleUpsert(context.Background(), cache, path, now); err != nil {
+		t.Fatalf("handle plain Git blob: %v", err)
+	}
+	if _, ok, err := precommit_cache.ReadPathEntry(cache, path); err != nil || ok {
+		t.Fatalf("expected stale path entry removed, ok=%v err=%v", ok, err)
+	}
+	oidEntry, err := precommit_cache.ReadOIDEntry(cache, "sha256:stale", now)
+	if err != nil || len(oidEntry.Paths) != 0 {
+		t.Fatalf("expected stale OID path mapping removed, entry=%+v err=%v", oidEntry, err)
+	}
+}
+
 func TestStagedBlobLookupUsesLiteralColonPrefixedPath(t *testing.T) {
 	repo := setupGitRepo(t)
 	oldwd := mustChdir(t, repo)

@@ -76,14 +76,10 @@ func run(ctx context.Context) error {
 			return fmt.Errorf("read staged rename %q: %w", ch.NewPath, err)
 		}
 
-		oldPathFile := precommit_cache.PathEntryPath(cache, ch.OldPath)
-		newPathFile := precommit_cache.PathEntryPath(cache, ch.NewPath)
-
+		if _, _, err := clearPathBookkeeping(cache, ch.OldPath, now); err != nil {
+			return fmt.Errorf("clear renamed path bookkeeping for %s: %w", ch.OldPath, err)
+		}
 		if newIsLFS {
-			if err := moveFileBestEffort(oldPathFile, newPathFile); err != nil && !os.IsNotExist(err) {
-				return fmt.Errorf("rename migrate path entry: %w", err)
-			}
-
 			if err := precommit_cache.WritePathEntry(cache, precommit_cache.PathEntry{
 				Path:      ch.NewPath,
 				LFSOID:    newOID,
@@ -94,10 +90,6 @@ func run(ctx context.Context) error {
 
 			if err := precommit_cache.UpsertOIDPath(cache, newOID, ch.OldPath, ch.NewPath, "", now, false); err != nil {
 				return err
-			}
-		} else {
-			if err := removeIfExists(oldPathFile); err != nil {
-				return fmt.Errorf("remove stale path entry for %s: %w", ch.OldPath, err)
 			}
 		}
 	}

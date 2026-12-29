@@ -302,15 +302,35 @@ func replaceCheckoutFile(ctx context.Context, dstPath string, src io.ReadCloser,
 			_ = src.Close()
 		}
 	}()
-	stage, err := os.CreateTemp(filepath.Dir(dstPath), ".git-drs-checkout-*")
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return filter.IndexRefreshReceipt{}, false, err
 	}
-	stagePath := stage.Name()
-	defer os.Remove(stagePath)
+	dir := filepath.Dir(dstPath)
 	hasher := sha256.New()
-	writer := &checkoutProgressWriter{ctx: ctx, dst: io.MultiWriter(stage, hasher), onProgress: onProgress}
-	copied, err := io.Copy(writer, src)
+	var stage *os.File
+	var cleanup func()
+	if file, ok := src.(*os.File); ok {
+		if offset, err := file.Seek(0, io.SeekCurrent); err == nil && offset == 0 {
+			stage, cleanup = cache.TryCloneTemp(file, dir)
+		}
+	}
+	var read io.Reader = src
+	var write io.Writer = hasher
+	if stage != nil {
+		defer cleanup()
+		read = stage
+	} else {
+		var err error
+		stage, err = os.CreateTemp(dir, ".git-drs-checkout-*")
+		if err != nil {
+			return filter.IndexRefreshReceipt{}, false, err
+		}
+		defer os.Remove(stage.Name())
+		write = io.MultiWriter(stage, hasher)
+	}
+	stagePath := stage.Name()
+	writer := &checkoutProgressWriter{ctx: ctx, dst: write, onProgress: onProgress}
+	copied, err := io.Copy(writer, read)
 	if err != nil {
 		stage.Close()
 		return filter.IndexRefreshReceipt{}, false, err

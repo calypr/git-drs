@@ -491,7 +491,6 @@ Remote behavior on push:
 
 - `git drs push` removes the pointer from the Git tip but does not delete the DRS record or payload
 - historical DRS objects remain available while their pointers are reachable from Git history
-- use the explicit `git drs delete` command when destructive DRS deletion is intended
 
 ### `git drs copy-records [source-remote] <target-remote> <organization/project>`
 

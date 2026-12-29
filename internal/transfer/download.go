@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/calypr/git-drs/internal/lookup"
 	"github.com/calypr/git-drs/internal/remoteruntime"
 	drsapi "github.com/calypr/syfon/apigen/drs"
+	"github.com/calypr/syfon/client/apierror"
 	sycommon "github.com/calypr/syfon/client/common"
 	"github.com/calypr/syfon/client/hash"
 	"github.com/calypr/syfon/client/request"
@@ -260,7 +262,33 @@ func DownloadResolvedToPathWithAccess(ctx context.Context, drsCtx *remoteruntime
 			return callback(event)
 		})
 	}
-	err := sydownload.DownloadToPathWithOptions(ctx, backend, oid, dstPath, opts)
+	var err error
+	if isResumableDownload(ctx) {
+		retryStrategy := opts.RetryStrategy
+		if retryStrategy == nil {
+			retryStrategy = sytransfer.DefaultBackoff()
+		}
+		backend = resumableRetryBoundarySource{ReadBackend: backend, expectedSize: obj.Size}
+		err = sytransfer.RetryAction(ctx, backend.Logger(), retryStrategy, sycommon.MaxRetryCount, func() error {
+			if err := ctx.Err(); err != nil {
+				return sytransfer.NonRetryable(err)
+			}
+			err := sydownload.DownloadToPathWithOptions(ctx, backend, oid, dstPath, opts)
+			if err == nil {
+				return nil
+			}
+			var sourceFailure *resumableSourceFailure
+			if errors.As(err, &sourceFailure) {
+				if sourceFailure.retryable {
+					return sourceFailure
+				}
+				return sytransfer.NonRetryable(sourceFailure.err)
+			}
+			return sytransfer.NonRetryable(err)
+		})
+	} else {
+		err = sydownload.DownloadToPathWithOptions(ctx, backend, oid, dstPath, opts)
+	}
 	if err != nil && !hadDestination && !isResumableDownload(ctx) {
 		// The transfer engine creates its resume checkpoint before the first
 		// request. Do not leave a failed new download looking resumable to a
@@ -269,6 +297,91 @@ func DownloadResolvedToPathWithAccess(ctx context.Context, drsCtx *remoteruntime
 		_ = os.Remove(dstPath + ".syfon-download.json")
 	}
 	return err
+}
+
+// resumableRetryBoundarySource stops syfon's inner retry loop after a source
+// error. The outer retry re-enters syfon with its checkpoint and partial file,
+// allowing downloadSingle to request the range beginning at the saved offset.
+type resumableRetryBoundarySource struct {
+	sytransfer.ReadBackend
+	expectedSize int64
+}
+
+func (s resumableRetryBoundarySource) GetReader(ctx context.Context, guid string) (io.ReadCloser, error) {
+	body, err := s.ReadBackend.GetReader(ctx, guid)
+	if err != nil {
+		return nil, wrapResumableSourceFailure(err)
+	}
+	return &resumableRetryBoundaryBody{ReadCloser: body, remaining: s.expectedSize}, nil
+}
+
+func (s resumableRetryBoundarySource) GetRangeReader(ctx context.Context, guid string, offset, length int64) (io.ReadCloser, error) {
+	body, err := s.ReadBackend.GetRangeReader(ctx, guid, offset, length)
+	if err != nil {
+		if errors.Is(err, sytransfer.ErrRangeIgnored) {
+			return body, err
+		}
+		return nil, wrapResumableSourceFailure(err)
+	}
+	remaining := length
+	if remaining <= 0 {
+		remaining = s.expectedSize
+	}
+	return &resumableRetryBoundaryBody{ReadCloser: body, remaining: remaining}, nil
+}
+
+type resumableRetryBoundaryBody struct {
+	io.ReadCloser
+	remaining int64
+}
+
+func (b *resumableRetryBoundaryBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if b.remaining > 0 && n > 0 {
+		b.remaining -= int64(n)
+		if b.remaining < 0 {
+			b.remaining = 0
+		}
+	}
+	if errors.Is(err, io.EOF) && b.remaining > 0 {
+		err = io.ErrUnexpectedEOF
+	}
+	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, sytransfer.ErrRangeIgnored) {
+		return n, err
+	}
+	return n, wrapResumableSourceFailure(err)
+}
+
+func (b *resumableRetryBoundaryBody) Close() error {
+	if err := b.ReadCloser.Close(); err != nil {
+		return wrapResumableSourceFailure(err)
+	}
+	return nil
+}
+
+type resumableSourceFailure struct {
+	err       error
+	retryable bool
+}
+
+func (e *resumableSourceFailure) Error() string { return e.err.Error() }
+
+func (e *resumableSourceFailure) Unwrap() error { return e.err }
+
+func wrapResumableSourceFailure(err error) error {
+	if err == nil || errors.Is(err, sytransfer.ErrRangeIgnored) {
+		return err
+	}
+	retryable := !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+	var callbackErr progressCallbackFailure
+	if errors.As(err, &callbackErr) {
+		retryable = false
+	}
+	var responseErr *apierror.APIError
+	if errors.As(err, &responseErr) && permanentDownloadStatus(responseErr.Status) {
+		retryable = false
+	}
+	return sytransfer.NonRetryable(&resumableSourceFailure{err: err, retryable: retryable})
 }
 
 func resolvedCacheRoots(drsCtx *remoteruntime.GitContext, roots []string) []string {

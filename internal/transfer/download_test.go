@@ -99,6 +99,75 @@ func TestResumableDownloadPreservesPartialAndUsesRangeOnRetry(t *testing.T) {
 	}
 }
 
+func TestResumableDownloadRetriesMidStreamFailureAtSavedOffset(t *testing.T) {
+	const payloadSize = 8 << 20
+	const interruptedAt = 4 << 20
+	payload := bytes.Repeat([]byte("a"), payloadSize)
+	digest := sha256.Sum256(payload)
+	oid := hex.EncodeToString(digest[:])
+	var fullRequests, rangeRequests int
+	httpClient := &http.Client{Transport: downloadRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var body io.ReadCloser
+		status := http.StatusOK
+		switch r.Header.Get("Range") {
+		case "":
+			fullRequests++
+			// A clean EOF before the advertised object size must be treated as a
+			// retryable interrupted response, then resumed from the saved offset.
+			body = io.NopCloser(io.MultiReader(bytes.NewReader(payload[:interruptedAt]), strings.NewReader("")))
+		case fmt.Sprintf("bytes=%d-%d", interruptedAt, payloadSize-1):
+			rangeRequests++
+			status = http.StatusPartialContent
+			body = io.NopCloser(bytes.NewReader(payload[interruptedAt:]))
+		default:
+			return nil, fmt.Errorf("unexpected range %q", r.Header.Get("Range"))
+		}
+		return &http.Response{StatusCode: status, Body: body, Header: make(http.Header), Request: r}, nil
+	})}
+	client, err := syclient.New("http://example.test", syclient.WithHTTPClient(httpClient))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "object")
+	object := &drsapi.DrsObject{Id: "object", Size: payloadSize, Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: oid}}}
+	access := ResolvedAccess{AccessURL: drsapi.AccessURL{Url: "https://signed.example/object"}}
+	var progress []int64
+	ctx := sycommon.WithProgress(WithResumableDownload(context.Background()), func(event sycommon.ProgressEvent) error {
+		if event.Event == "progress" {
+			progress = append(progress, event.BytesSoFar)
+		}
+		return nil
+	})
+	err = DownloadResolvedToPathWithAccess(ctx, &remoteruntime.GitContext{Client: client}, oid, path, object, access,
+		sydownload.DownloadOptions{MultipartThreshold: 1, Concurrency: 2, RetryStrategy: immediateDownloadRetry{}})
+	if err != nil {
+		t.Fatalf("download with in-command resume: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("resumed payload mismatch: bytes=%d err=%v", len(got), err)
+	}
+	if fullRequests != 1 || rangeRequests != 1 {
+		t.Fatalf("requests: full=%d range=%d; want one full and one range request", fullRequests, rangeRequests)
+	}
+	reachedInterruptedOffset := false
+	for i, value := range progress {
+		if value == interruptedAt {
+			reachedInterruptedOffset = true
+		}
+		if i > 0 && value < progress[i-1] {
+			t.Fatalf("resume progress moved backwards: %v", progress)
+		}
+	}
+	if !reachedInterruptedOffset || len(progress) == 0 || progress[len(progress)-1] != payloadSize {
+		t.Fatalf("resume progress = %v, want interrupted offset %d and final %d", progress, interruptedAt, payloadSize)
+	}
+	checkpointData, err := os.ReadFile(path + ".syfon-download.json")
+	if err != nil || !strings.Contains(string(checkpointData), `"complete":true`) {
+		t.Fatalf("completed checkpoint missing: %s, %v", checkpointData, err)
+	}
+}
+
 func TestResumableDownloadRestartsPreallocatedIncompleteFile(t *testing.T) {
 	const payload = "abcdefghij"
 	digest := sha256.Sum256([]byte(payload))

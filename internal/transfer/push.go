@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -28,16 +29,17 @@ import (
 )
 
 type batchSyncSession struct {
-	ctx            context.Context
-	rt             *pushRuntime
-	reporter       UploadProgressReporter
-	filesByOID     map[string]lfs.LfsFileInfo
-	oids           []string
-	drsObjByOID    map[string]*drsapi.DrsObject
-	existingByHash map[string][]drsapi.DrsObject
-	presentInScope map[string]bool
-	uploadRequired map[string]bool
-	unavailable    []string
+	ctx                context.Context
+	rt                 *pushRuntime
+	reporter           UploadProgressReporter
+	filesByOID         map[string]lfs.LfsFileInfo
+	worktreePathsByOID map[string][]string
+	oids               []string
+	drsObjByOID        map[string]*drsapi.DrsObject
+	existingByHash     map[string][]drsapi.DrsObject
+	presentInScope     map[string]bool
+	uploadRequired     map[string]bool
+	unavailable        []string
 }
 
 func (s *batchSyncSession) debug(message string, args ...any) {
@@ -183,7 +185,14 @@ func (s *batchSyncSession) syncObjects(oids []string, scopedPresence map[string]
 
 func (s *batchSyncSession) normalizeFiles(files map[string]lfs.LfsFileInfo) {
 	s.filesByOID = make(map[string]lfs.LfsFileInfo, len(files))
-	for _, f := range files {
+	s.worktreePathsByOID = make(map[string][]string, len(files))
+	paths := make([]string, 0, len(files))
+	for path := range files {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	for _, path := range paths {
+		f := files[path]
 		oid := localdrsobject.NormalizeOid(f.Oid)
 		if oid == "" {
 			continue
@@ -196,12 +205,18 @@ func (s *batchSyncSession) normalizeFiles(files map[string]lfs.LfsFileInfo) {
 			s.debug("skipping DRS URI pointer during checksum push synchronization", "oid", oid)
 			continue
 		}
-		if _, exists := s.filesByOID[oid]; exists {
-			continue
+		if f.Name == "" {
+			f.Name = path
 		}
-		f.Oid = oid
-		s.filesByOID[oid] = f
-		s.oids = append(s.oids, oid)
+		if _, exists := s.filesByOID[oid]; !exists {
+			f.Oid = oid
+			s.filesByOID[oid] = f
+			s.oids = append(s.oids, oid)
+		}
+		candidatePath := f.Name
+		if candidatePath != "" && !slices.Contains(s.worktreePathsByOID[oid], candidatePath) {
+			s.worktreePathsByOID[oid] = append(s.worktreePathsByOID[oid], candidatePath)
+		}
 	}
 	sort.Strings(s.oids)
 }
@@ -728,7 +743,11 @@ func (s *batchSyncSession) identifyUploadCandidates() ([]uploadCandidate, error)
 		}
 
 		file := s.filesByOID[oid]
-		srcPath, canUpload, err := resolveUploadSourcePathAt(s.ctx, s.rt.ObjectsRoot, oid, file.Name, file.IsPointer)
+		worktreePaths := s.worktreePathsByOID[oid]
+		if len(worktreePaths) == 0 {
+			worktreePaths = []string{file.Name}
+		}
+		srcPath, canUpload, err := resolveUploadSourcePathsAt(s.ctx, s.rt.ObjectsRoot, oid, worktreePaths, file.IsPointer)
 		if ctxErr := s.ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}

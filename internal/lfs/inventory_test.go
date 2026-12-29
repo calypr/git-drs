@@ -2,6 +2,7 @@ package lfs
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -273,6 +274,84 @@ func TestGetTrackedLfsFileAtReadsHydratedLiteralPath(t *testing.T) {
 	}
 	if found {
 		t.Fatalf("missing path unexpectedly returned %+v", info)
+	}
+}
+
+func TestTrackedLfsInventoryBatchesHydratedIndexMissesAndPreservesPaths(t *testing.T) {
+	repo := t.TempDir()
+	gitTestCommand(t, repo, "init", "-q")
+	if err := os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("*.bin filter=drs\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{"data/file[1].bin", "data/file1.bin", "data/line\nbreak.bin", "data/ leading.bin"}
+	for i := 0; i < 96; i++ {
+		paths = append(paths, fmt.Sprintf("data/regular-%03d.bin", i))
+	}
+	wantOIDs := make(map[string]string, len(paths))
+	for i, path := range paths {
+		oid := fmt.Sprintf("%064x", i+1)
+		writePointerFile(t, filepath.Join(repo, filepath.FromSlash(path)), oid, "7")
+		gitTestCommand(t, repo, "add", "--", path)
+		if err := os.WriteFile(filepath.Join(repo, filepath.FromSlash(path)), []byte("hydrated payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		wantOIDs[path] = oid
+	}
+	tracePath := filepath.Join(t.TempDir(), "git-trace.log")
+	t.Setenv("GIT_TRACE", tracePath)
+
+	files, err := GetTrackedLfsFilesInDirectory(context.Background(), repo, "data", true)
+	if err != nil {
+		t.Fatalf("GetTrackedLfsFilesInDirectory: %v", err)
+	}
+	if len(files) != len(paths) {
+		t.Fatalf("inventory contains %d files, want %d", len(files), len(paths))
+	}
+	for path, oid := range wantOIDs {
+		if info, ok := files[path]; !ok || info.Oid != oid || info.IsPointer {
+			t.Fatalf("hydrated path %q missing or incorrect: %+v", path, info)
+		}
+	}
+	trace, err := os.ReadFile(tracePath)
+	if err != nil {
+		t.Fatalf("read git trace: %v", err)
+	}
+	if strings.Contains(string(trace), "built-in: git show :") {
+		t.Fatalf("bulk inventory forked git show per index miss:\n%s", trace)
+	}
+	if got := strings.Count(string(trace), "built-in: git cat-file"); got != 2 {
+		t.Fatalf("index pointer reads used %d cat-file processes, want 2 batched processes", got)
+	}
+}
+
+func TestReadIndexPointerInfosIgnoresUnmergedStages(t *testing.T) {
+	repo := t.TempDir()
+	gitTestCommand(t, repo, "init", "-q")
+	content := []byte("version https://git-lfs.github.com/spec/v1\noid sha256:" + strings.Repeat("a", 64) + "\nsize 7\n")
+	hashCommand := exec.Command("git", "hash-object", "-w", "--stdin")
+	hashCommand.Dir = repo
+	hashCommand.Stdin = strings.NewReader(string(content))
+	blobOID, err := hashCommand.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var indexInput strings.Builder
+	for stage := 1; stage <= 3; stage++ {
+		fmt.Fprintf(&indexInput, "100644 %s %d\tconflict.bin\n", strings.TrimSpace(string(blobOID)), stage)
+	}
+	updateIndex := exec.Command("git", "update-index", "--index-info")
+	updateIndex.Dir = repo
+	updateIndex.Stdin = strings.NewReader(indexInput.String())
+	if output, err := updateIndex.CombinedOutput(); err != nil {
+		t.Fatalf("git update-index --index-info: %v\n%s", err, output)
+	}
+
+	files, err := ReadIndexPointerInfos(context.Background(), repo, []string{"conflict.bin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 0 {
+		t.Fatalf("unmerged index stages produced pointer inventory: %+v", files)
 	}
 }
 

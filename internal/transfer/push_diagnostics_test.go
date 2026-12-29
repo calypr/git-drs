@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,6 +34,29 @@ func TestResolvePointerSourceReturnsWorktreeValidationError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), oid) {
 		t.Fatalf("source error omitted oid %s: %v", oid, err)
+	}
+}
+
+func TestResolvePointerSourceFindsVerifiedHydratedAlias(t *testing.T) {
+	const payload = "verified payload available through an alias"
+	sum := sha256.Sum256([]byte(payload))
+	oid := hex.EncodeToString(sum[:])
+	root := t.TempDir()
+	pointerPath := filepath.Join(root, "a.bin")
+	aliasPath := filepath.Join(root, "nested", "b.bin")
+	if err := os.WriteFile(pointerPath, []byte("version https://git-lfs.github.com/spec/v1\noid sha256:"+oid+"\nsize "+fmt.Sprint(len(payload))+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(aliasPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(aliasPath, []byte(payload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	path, available, err := resolveUploadSourcePathsAt(context.Background(), filepath.Join(root, "lfs", "objects"), oid, []string{pointerPath, aliasPath}, true)
+	if err != nil || !available || path != aliasPath {
+		t.Fatalf("source = %q, available=%v, err=%v; want verified alias %q", path, available, err, aliasPath)
 	}
 }
 

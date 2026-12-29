@@ -545,3 +545,211 @@ func TestBulkResolvedAccessFallsBackOnDuplicateMethodResults(t *testing.T) {
 		t.Fatalf("duplicate bulk result did not fall back deterministically: requests=%d result=%+v", individualRequests, got["obj-1"])
 	}
 }
+
+func TestBulkResolvedAccessSkipsDuplicateMethodResultsAndPreservesPolicyOrder(t *testing.T) {
+	preferredID, secondaryID := "preferred", "secondary"
+	methods := []drsapi.AccessMethod{
+		{Type: drsapi.AccessMethodTypeHttps, AccessId: &preferredID},
+		{Type: drsapi.AccessMethodTypeHttps, AccessId: &secondaryID},
+	}
+	individualRequests := 0
+	httpClient := &http.Client{Transport: downloadRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body := ""
+		switch r.URL.Path {
+		case "/ga4gh/drs/v1/objects/access":
+			body = `{"resolved_drs_object_access_urls":[` +
+				`{"drs_object_id":"obj-1","drs_access_id":"secondary","url":"https://secondary-one.example/object"},` +
+				`{"drs_object_id":"obj-1","drs_access_id":"secondary","url":"https://secondary-two.example/object"},` +
+				`{"drs_object_id":"obj-1","drs_access_id":"preferred","url":"https://preferred.example/object"}` +
+				`]}`
+		default:
+			return nil, fmt.Errorf("unexpected request path %s", r.URL.Path)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}
+	client, err := syclient.New("http://example.test", syclient.WithHTTPClient(httpClient))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := BulkResolvedAccessURLsForObjects(t.Context(), &remoteruntime.GitContext{Client: client}, []drsapi.DrsObject{{Id: "obj-1", AccessMethods: &methods}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if individualRequests != 0 || got["obj-1"].AccessID != preferredID || got["obj-1"].AccessURL.Url != "https://preferred.example/object" {
+		t.Fatalf("duplicate lower-ranked result changed preferred selection: requests=%d result=%+v", individualRequests, got["obj-1"])
+	}
+}
+
+func TestBulkResolvedAccessRetriesTransientReadErrors(t *testing.T) {
+	accessID := "https-id"
+	methods := []drsapi.AccessMethod{{Type: drsapi.AccessMethodTypeHttps, AccessId: &accessID}}
+	requests := 0
+	httpClient := &http.Client{Transport: downloadRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requests++
+		if r.URL.Path != "/ga4gh/drs/v1/objects/access" {
+			return nil, fmt.Errorf("unexpected request path %s", r.URL.Path)
+		}
+		if requests == 1 {
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"message":"temporary failure"}`)), Request: r}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"resolved_drs_object_access_urls":[{"drs_object_id":"obj-1","drs_access_id":"https-id","url":"https://signed.example/object"}]}`)), Request: r}, nil
+	})}
+	client, err := syclient.New("http://example.test", syclient.WithHTTPClient(httpClient))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := BulkResolvedAccessURLsForObjects(t.Context(), &remoteruntime.GitContext{Client: client}, []drsapi.DrsObject{{Id: "obj-1", AccessMethods: &methods}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requests != 2 || got["obj-1"].AccessURL.Url != "https://signed.example/object" {
+		t.Fatalf("bulk retry used %d requests and resolved %+v", requests, got["obj-1"])
+	}
+}
+
+func TestBulkResolvedAccessSurfacesAuthorizationAndPermanentErrors(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusBadRequest} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			accessID := "https-id"
+			methods := []drsapi.AccessMethod{{Type: drsapi.AccessMethodTypeHttps, AccessId: &accessID}}
+			requests := 0
+			httpClient := &http.Client{Transport: downloadRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				requests++
+				if r.URL.Path != "/ga4gh/drs/v1/objects/access" {
+					return nil, fmt.Errorf("bulk failure fell back to individual request %s", r.URL.Path)
+				}
+				return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"message":"fixture failure"}`)), Request: r}, nil
+			})}
+			client, err := syclient.New("http://example.test", syclient.WithHTTPClient(httpClient))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = BulkResolvedAccessURLsForObjects(t.Context(), &remoteruntime.GitContext{Client: client}, []drsapi.DrsObject{{Id: "obj-1", AccessMethods: &methods}})
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("status %d", status)) || requests != 1 {
+				t.Fatalf("bulk status %d produced error %v after %d requests", status, err, requests)
+			}
+		})
+	}
+}
+
+func TestBulkResolvedAccessFallsBackWhenEndpointIsUnsupported(t *testing.T) {
+	accessID := "https-id"
+	methods := []drsapi.AccessMethod{{Type: drsapi.AccessMethodTypeHttps, AccessId: &accessID}}
+	requests := 0
+	httpClient := &http.Client{Transport: downloadRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requests++
+		if r.URL.Path == "/ga4gh/drs/v1/objects/access" {
+			return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"message":"unknown endpoint"}`)), Request: r}, nil
+		}
+		if r.URL.Path != "/ga4gh/drs/v1/objects/obj-1/access/https-id" {
+			return nil, fmt.Errorf("unexpected request path %s", r.URL.Path)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"url":"https://signed.example/object"}`)), Request: r}, nil
+	})}
+	client, err := syclient.New("http://example.test", syclient.WithHTTPClient(httpClient))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := BulkResolvedAccessURLsForObjects(t.Context(), &remoteruntime.GitContext{Client: client}, []drsapi.DrsObject{{Id: "obj-1", AccessMethods: &methods}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requests != 2 || got["obj-1"].AccessURL.Url != "https://signed.example/object" {
+		t.Fatalf("unsupported endpoint fallback used %d requests and resolved %+v", requests, got["obj-1"])
+	}
+}
+
+func TestBulkResolvedAccessSplits413ByAccessID(t *testing.T) {
+	methods := make([]drsapi.AccessMethod, 6)
+	for i := range methods {
+		accessID := fmt.Sprintf("https-%d", i)
+		methods[i] = drsapi.AccessMethod{Type: drsapi.AccessMethodTypeHttps, AccessId: &accessID}
+	}
+	requests := 0
+	var completedAccessIDs []string
+	httpClient := &http.Client{Transport: downloadRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requests++
+		if r.URL.Path != "/ga4gh/drs/v1/objects/access" {
+			return nil, fmt.Errorf("unexpected individual request %s", r.URL.Path)
+		}
+		var request drsapi.BulkObjectAccessId
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			return nil, err
+		}
+		if request.BulkObjectAccessIds == nil {
+			return nil, fmt.Errorf("bulk request omitted object rows")
+		}
+		accessCount := 0
+		for _, item := range *request.BulkObjectAccessIds {
+			if item.BulkAccessIds != nil {
+				accessCount += len(*item.BulkAccessIds)
+			}
+		}
+		if accessCount > 2 {
+			return &http.Response{StatusCode: http.StatusRequestEntityTooLarge, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"message":"too many access IDs"}`)), Request: r}, nil
+		}
+		var results []string
+		for _, item := range *request.BulkObjectAccessIds {
+			if item.BulkObjectId == nil || item.BulkAccessIds == nil {
+				return nil, fmt.Errorf("bulk request row omitted object or access IDs: %+v", item)
+			}
+			for _, id := range *item.BulkAccessIds {
+				completedAccessIDs = append(completedAccessIDs, id)
+				results = append(results, fmt.Sprintf(`{"drs_object_id":%q,"drs_access_id":%q,"url":%q}`, *item.BulkObjectId, id, "https://signed.example/"+id))
+			}
+		}
+		body := `{"resolved_drs_object_access_urls":[` + strings.Join(results, ",") + `]}`
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}
+	client, err := syclient.New("http://example.test", syclient.WithHTTPClient(httpClient))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := BulkResolvedAccessURLsForObjects(t.Context(), &remoteruntime.GitContext{Client: client}, []drsapi.DrsObject{{Id: "obj-1", AccessMethods: &methods}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if requests < 3 || len(completedAccessIDs) != len(methods) || got["obj-1"].AccessID != "https-0" {
+		t.Fatalf("413 split used %d requests, completed IDs %v, resolved %+v", requests, completedAccessIDs, got["obj-1"])
+	}
+	seen := make(map[string]bool, len(completedAccessIDs))
+	for _, id := range completedAccessIDs {
+		if seen[id] {
+			t.Fatalf("access ID %q appeared in multiple accepted chunks", id)
+		}
+		seen[id] = true
+	}
+}
+
+func TestBulkResolvedAccessFallsBackOnPartialResponse(t *testing.T) {
+	objects := make([]drsapi.DrsObject, 2)
+	for i := range objects {
+		id := fmt.Sprintf("object-%d", i)
+		accessID := "https-" + id
+		methods := []drsapi.AccessMethod{{Type: drsapi.AccessMethodTypeHttps, AccessId: &accessID}}
+		objects[i] = drsapi.DrsObject{Id: id, AccessMethods: &methods}
+	}
+	individualRequests := 0
+	httpClient := &http.Client{Transport: downloadRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body := `{"resolved_drs_object_access_urls":[{"drs_object_id":"object-0","drs_access_id":"https-object-0","url":"https://signed.example/object-0"}]}`
+		if r.URL.Path != "/ga4gh/drs/v1/objects/access" {
+			individualRequests++
+			if r.URL.Path != "/ga4gh/drs/v1/objects/object-1/access/https-object-1" {
+				return nil, fmt.Errorf("unexpected fallback path %s", r.URL.Path)
+			}
+			body = `{"url":"https://signed.example/object-1"}`
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}
+	client, err := syclient.New("http://example.test", syclient.WithHTTPClient(httpClient))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := BulkResolvedAccessURLsForObjects(t.Context(), &remoteruntime.GitContext{Client: client}, objects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if individualRequests != 1 || len(got) != len(objects) || got["object-1"].AccessURL.Url != "https://signed.example/object-1" {
+		t.Fatalf("partial bulk response fallback used %d requests and resolved %+v", individualRequests, got)
+	}
+}

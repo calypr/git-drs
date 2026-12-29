@@ -16,6 +16,12 @@ const streamingProgressInterval = 500 * time.Millisecond
 
 type byteRange struct{ start, end int64 }
 
+type progressCallbackFailure struct{ err error }
+
+func (e progressCallbackFailure) Error() string { return e.err.Error() }
+
+func (e progressCallbackFailure) Unwrap() error { return e.err }
+
 // streamingProgressSource reports bytes as response bodies are read. The syfon
 // downloader buffers its own progress until a transfer finishes.
 type streamingProgressSource struct {
@@ -42,7 +48,7 @@ func (s *streamingProgressSource) GetReader(ctx context.Context, guid string) (i
 	}
 	if err := s.callback(sycommon.ProgressEvent{Event: "transfer-start", Oid: s.oid}); err != nil {
 		_ = body.Close()
-		return nil, err
+		return nil, progressCallbackFailure{err: err}
 	}
 	return &progressBody{ReadCloser: body, source: s}, nil
 }
@@ -61,7 +67,7 @@ func (s *streamingProgressSource) GetRangeReader(ctx context.Context, guid strin
 	}
 	if err := s.callback(sycommon.ProgressEvent{Event: "transfer-start", Oid: s.oid}); err != nil {
 		_ = body.Close()
-		return nil, err
+		return nil, progressCallbackFailure{err: err}
 	}
 	return &progressBody{ReadCloser: body, source: s, offset: offset}, nil
 }
@@ -125,7 +131,7 @@ func (s *streamingProgressSource) add(start, end int64, flush bool) error {
 		return nil
 	}
 	if err := s.callback(sycommon.ProgressEvent{Event: "progress", Oid: s.oid, BytesSoFar: current, BytesSinceLast: delta}); err != nil {
-		return err
+		return progressCallbackFailure{err: err}
 	}
 	s.reported = current
 	s.last = time.Now()

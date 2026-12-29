@@ -242,6 +242,10 @@ func resolveUploadSourcePath(oid string, worktreePath string, isPointer bool) (s
 }
 
 func resolveUploadSourcePathAt(ctx context.Context, objectsRoot string, oid string, worktreePath string, isPointer bool) (string, bool, error) {
+	return resolveUploadSourcePathsAt(ctx, objectsRoot, oid, []string{worktreePath}, isPointer)
+}
+
+func resolveUploadSourcePathsAt(ctx context.Context, objectsRoot string, oid string, worktreePaths []string, isPointer bool) (string, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
@@ -269,15 +273,19 @@ func resolveUploadSourcePathAt(ctx context.Context, objectsRoot string, oid stri
 			sourceErrors = append(sourceErrors, cacheErr)
 		}
 		// Historical inventory identifies the committed pointer blob, but the
-		// current worktree may already be hydrated with the payload. Verify the
-		// hydrated file instead of assuming every pointer path is pointer-form
-		// in the worktree.
-		st, statErr := os.Stat(worktreePath)
-		if statErr != nil {
-			sourceErrors = append(sourceErrors, fmt.Errorf("stat worktree path %s: %w", worktreePath, statErr))
-		} else if st.IsDir() {
-			sourceErrors = append(sourceErrors, fmt.Errorf("worktree path %s is a directory", worktreePath))
-		} else {
+		// current worktree may already be hydrated with the payload. Try every
+		// historical path for this checksum because one alias can be hydrated
+		// while another still contains its pointer file.
+		for _, worktreePath := range worktreePaths {
+			st, statErr := os.Stat(worktreePath)
+			if statErr != nil {
+				sourceErrors = append(sourceErrors, fmt.Errorf("stat worktree path %s: %w", worktreePath, statErr))
+				continue
+			}
+			if st.IsDir() {
+				sourceErrors = append(sourceErrors, fmt.Errorf("worktree path %s is a directory", worktreePath))
+				continue
+			}
 			matches, hashErr := lfs.FileMatchesSHA256Context(ctx, worktreePath, oid)
 			if err := ctx.Err(); err != nil {
 				return "", false, err
@@ -293,6 +301,10 @@ func resolveUploadSourcePathAt(ctx context.Context, objectsRoot string, oid stri
 		return "", false, fmt.Errorf("no valid local payload for oid %s: %w", oid, errors.Join(sourceErrors...))
 	}
 
+	worktreePath := ""
+	if len(worktreePaths) > 0 {
+		worktreePath = worktreePaths[0]
+	}
 	st, statErr := os.Stat(worktreePath)
 	if statErr != nil {
 		return "", false, fmt.Errorf("stat worktree path %s: %w", worktreePath, statErr)

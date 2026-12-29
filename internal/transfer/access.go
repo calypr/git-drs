@@ -16,6 +16,7 @@ import (
 	"github.com/calypr/git-drs/internal/drsobject"
 	"github.com/calypr/git-drs/internal/globusauth"
 	"github.com/calypr/git-drs/internal/remoteruntime"
+	"github.com/calypr/git-drs/internal/retry"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/calypr/syfon/client/apierror"
 )
@@ -42,9 +43,13 @@ func BulkResolvedAccessURLsForObjects(ctx context.Context, drsCtx *remoteruntime
 	bulkPlans, ok := bulkAccessRequest(drsCtx, objects)
 	if ok {
 		if api := drsCtx.Client.DRSAPI(); api != nil {
-			if resp, err := api.GetBulkAccessURLWithResponse(ctx, bulkPlans.request, setUserProjectHeader); err == nil && resp.JSON200 != nil && resp.JSON200.ResolvedDrsObjectAccessUrls != nil {
+			resolvedURLs, err := getBulkAccessURLs(ctx, api, bulkPlans.request)
+			if err != nil && !bulkAccessUnsupported(err) {
+				return nil, fmt.Errorf("bulk DRS access URL request failed: %w", err)
+			}
+			if err == nil {
 				candidates := make(map[string]map[string][]ResolvedAccess)
-				for _, resolved := range *resp.JSON200.ResolvedDrsObjectAccessUrls {
+				for _, resolved := range resolvedURLs {
 					if resolved.DrsObjectId == nil || resolved.DrsAccessId == nil || strings.TrimSpace(*resolved.DrsObjectId) == "" || strings.TrimSpace(*resolved.DrsAccessId) == "" || strings.TrimSpace(resolved.Url) == "" {
 						continue
 					}
@@ -68,9 +73,8 @@ func BulkResolvedAccessURLsForObjects(ctx context.Context, drsCtx *remoteruntime
 				}
 				for objectID, byAccessID := range candidates {
 					for accessID, matches := range byAccessID {
-						// A duplicate result for one requested method is ambiguous.
-						// Fall back to the ordinary per-object planner instead of
-						// allowing server response order to select the URL.
+						// Ignore duplicate results for one method. The ordinary planner
+						// resolves the object if no unique bulk result remains.
 						if len(matches) != 1 {
 							continue
 						}
@@ -96,6 +100,91 @@ func BulkResolvedAccessURLsForObjects(ctx context.Context, drsCtx *remoteruntime
 		out[strings.TrimSpace(obj.Id)] = resolvedAccess
 	}
 	return out, errors.Join(diagnostics...)
+}
+
+// getBulkAccessURLs retries transient bulk reads and recursively divides
+// oversized requests. Some servers count access IDs, rather than object rows,
+// when enforcing their request limit, so a single object's IDs can be split.
+func getBulkAccessURLs(ctx context.Context, api *drsapi.ClientWithResponses, request drsapi.BulkObjectAccessId) ([]drsapi.BulkAccessURL, error) {
+	resolved, err := retry.Read(ctx, func() ([]drsapi.BulkAccessURL, error) {
+		resp, err := api.GetBulkAccessURLWithResponse(ctx, request, setUserProjectHeader)
+		if err != nil {
+			return nil, err
+		}
+		if resp == nil {
+			return nil, fmt.Errorf("DRS bulk access URL request returned no response")
+		}
+		if resp.JSON200 == nil {
+			return nil, apierror.FromResponse(resp.HTTPResponse, resp.Body)
+		}
+		if resp.JSON200.ResolvedDrsObjectAccessUrls == nil {
+			return nil, nil
+		}
+		return *resp.JSON200.ResolvedDrsObjectAccessUrls, nil
+	})
+	if err == nil {
+		return resolved, nil
+	}
+	var apiErr *apierror.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusRequestEntityTooLarge {
+		return nil, err
+	}
+
+	left, right, ok := splitBulkAccessRequest(request)
+	if !ok {
+		return nil, err
+	}
+	leftURLs, err := getBulkAccessURLs(ctx, api, left)
+	if err != nil {
+		return nil, err
+	}
+	rightURLs, err := getBulkAccessURLs(ctx, api, right)
+	if err != nil {
+		return nil, err
+	}
+	return append(leftURLs, rightURLs...), nil
+}
+
+func bulkAccessUnsupported(err error) bool {
+	var apiErr *apierror.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	switch apiErr.Status {
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented:
+		return true
+	default:
+		return false
+	}
+}
+
+func splitBulkAccessRequest(request drsapi.BulkObjectAccessId) (drsapi.BulkObjectAccessId, drsapi.BulkObjectAccessId, bool) {
+	type requestItem = struct {
+		BulkAccessIds *[]string `json:"bulk_access_ids,omitempty"`
+		BulkObjectId  *string   `json:"bulk_object_id,omitempty"`
+	}
+	if request.BulkObjectAccessIds == nil {
+		return drsapi.BulkObjectAccessId{}, drsapi.BulkObjectAccessId{}, false
+	}
+	items := *request.BulkObjectAccessIds
+	if len(items) > 1 {
+		middle := len(items) / 2
+		leftItems := items[:middle]
+		rightItems := items[middle:]
+		return drsapi.BulkObjectAccessId{BulkObjectAccessIds: &leftItems, Passports: request.Passports},
+			drsapi.BulkObjectAccessId{BulkObjectAccessIds: &rightItems, Passports: request.Passports}, true
+	}
+	if len(items) != 1 || items[0].BulkObjectId == nil || items[0].BulkAccessIds == nil || len(*items[0].BulkAccessIds) < 2 {
+		return drsapi.BulkObjectAccessId{}, drsapi.BulkObjectAccessId{}, false
+	}
+	accessIDs := *items[0].BulkAccessIds
+	middle := len(accessIDs) / 2
+	leftIDs := accessIDs[:middle]
+	rightIDs := accessIDs[middle:]
+	leftItems := []requestItem{{BulkObjectId: items[0].BulkObjectId, BulkAccessIds: &leftIDs}}
+	rightItems := []requestItem{{BulkObjectId: items[0].BulkObjectId, BulkAccessIds: &rightIDs}}
+	return drsapi.BulkObjectAccessId{BulkObjectAccessIds: &leftItems, Passports: request.Passports},
+		drsapi.BulkObjectAccessId{BulkObjectAccessIds: &rightItems, Passports: request.Passports}, true
 }
 
 // BulkAccessURLsForObjects is retained as a leaf compatibility adapter. New

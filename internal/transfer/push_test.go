@@ -48,6 +48,9 @@ func TestBatchSyncSessionNormalizeFilesDeduplicatesByOID(t *testing.T) {
 	if _, ok := session.filesByOID[oid]; !ok {
 		t.Fatalf("missing normalized oid %s in %+v", oid, session.filesByOID)
 	}
+	if got := session.worktreePathsByOID[oid]; !reflect.DeepEqual(got, []string{"data/a.dat", "data/b.dat"}) {
+		t.Fatalf("worktree aliases for oid %s = %v", oid, got)
+	}
 }
 
 func TestBatchSyncSessionNormalizeFilesExcludesDRSURIReferences(t *testing.T) {

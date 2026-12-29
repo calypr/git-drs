@@ -187,16 +187,169 @@ func trackedLfsFilesFromPaths(ctx context.Context, repoDir string, paths []strin
 		return nil, err
 	}
 	files := make(map[string]LfsFileInfo, len(tracked))
+	indexMisses := make([]string, 0, len(tracked))
 	for _, path := range tracked {
 		if info, ok := readWorktreePointerInfo(repoDir, path); ok {
 			files[path] = info
 			continue
 		}
-		if info, ok := readIndexPointerInfo(ctx, repoDir, path); ok {
-			files[path] = info
+		indexMisses = append(indexMisses, path)
+	}
+	indexFiles, err := ReadIndexPointerInfos(ctx, repoDir, indexMisses)
+	if err != nil {
+		return nil, err
+	}
+	for path, info := range indexFiles {
+		files[path] = info
+	}
+	return files, nil
+}
+
+// ReadIndexPointerInfos returns pointer metadata for exact paths whose index
+// entries are stage-zero regular files. Paths are matched as raw Git path
+// bytes and never passed as command-line arguments.
+func ReadIndexPointerInfos(ctx context.Context, repoDir string, paths []string) (map[string]LfsFileInfo, error) {
+	files := make(map[string]LfsFileInfo, len(paths))
+	if len(paths) == 0 {
+		return files, nil
+	}
+
+	wanted := make(map[string]struct{}, len(paths))
+	for _, path := range paths {
+		wanted[filepath.ToSlash(path)] = struct{}{}
+	}
+	index, err := runGitCommand(ctx, repoDir, "ls-files", "--stage", "-z")
+	if err != nil {
+		return nil, fmt.Errorf("git ls-files --stage failed: %w", err)
+	}
+
+	pathOIDs := make(map[string]string, len(paths))
+	for _, entry := range strings.Split(index, "\x00") {
+		metadata, path, ok := strings.Cut(entry, "\t")
+		if !ok {
+			continue
+		}
+		if _, ok := wanted[path]; !ok {
+			continue
+		}
+		fields := strings.Fields(metadata)
+		if len(fields) != 3 || fields[2] != "0" || (fields[0] != "100644" && fields[0] != "100755") {
+			continue
+		}
+		pathOIDs[path] = fields[1]
+	}
+	if len(pathOIDs) == 0 {
+		return files, nil
+	}
+
+	pathsByOID := make(map[string][]string, len(pathOIDs))
+	objectIDs := make([]string, 0, len(pathOIDs))
+	seenOIDs := make(map[string]struct{}, len(pathOIDs))
+	for path, oid := range pathOIDs {
+		pathsByOID[oid] = append(pathsByOID[oid], path)
+		if _, ok := seenOIDs[oid]; !ok {
+			seenOIDs[oid] = struct{}{}
+			objectIDs = append(objectIDs, oid)
+		}
+	}
+
+	blobs, err := readGitBlobsBatch(ctx, repoDir, objectIDs)
+	if err != nil {
+		return nil, err
+	}
+	for oid, blob := range blobs {
+		pointer, ok := parseLFSPointer(blob)
+		if !ok {
+			continue
+		}
+		for _, path := range pathsByOID[oid] {
+			files[path] = LfsFileInfo{
+				Name:        path,
+				Size:        pointer.Size,
+				IsPointer:   false,
+				OidType:     pointer.OidType,
+				Oid:         pointer.Oid,
+				Version:     pointer.Version,
+				SHA256:      pointer.SHA256,
+				Placeholder: pointer.Placeholder,
+			}
 		}
 	}
 	return files, nil
+}
+
+func readGitBlobsBatch(ctx context.Context, repoDir string, objectIDs []string) (map[string]string, error) {
+	blobs := make(map[string]string, len(objectIDs))
+	if len(objectIDs) == 0 {
+		return blobs, nil
+	}
+	checkOutput, err := runGitBatchCommand(ctx, repoDir, "--batch-check", objectIDs)
+	if err != nil {
+		return nil, err
+	}
+	smallObjectIDs := make([]string, 0, len(objectIDs))
+	for _, line := range strings.Split(checkOutput, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 3 || fields[1] != "blob" {
+			continue
+		}
+		size, err := strconv.ParseInt(fields[2], 10, 64)
+		if err == nil && size >= 0 && size <= MaxPointerFileBytes {
+			smallObjectIDs = append(smallObjectIDs, fields[0])
+		}
+	}
+	if len(smallObjectIDs) == 0 {
+		return blobs, nil
+	}
+	output, err := runGitBatchCommand(ctx, repoDir, "--batch", smallObjectIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	reader := bytes.NewReader([]byte(output))
+	for _, oid := range smallObjectIDs {
+		header, err := readBatchHeader(reader)
+		if err != nil {
+			return nil, fmt.Errorf("read git cat-file header for %s: %w", oid, err)
+		}
+		if strings.HasSuffix(header, " missing") {
+			continue
+		}
+		fields := strings.Fields(header)
+		if len(fields) < 3 || fields[1] != "blob" {
+			continue
+		}
+		size, err := strconv.Atoi(fields[2])
+		if err != nil || size < 0 || int64(size) > MaxPointerFileBytes {
+			return nil, fmt.Errorf("unexpected git cat-file object size in header %q", header)
+		}
+		payload := make([]byte, size)
+		if _, err := io.ReadFull(reader, payload); err != nil {
+			return nil, fmt.Errorf("read git blob %s: %w", oid, err)
+		}
+		if err := consumeBatchSeparator(reader); err != nil {
+			return nil, fmt.Errorf("read git blob separator %s: %w", oid, err)
+		}
+		blobs[oid] = string(payload)
+	}
+	return blobs, nil
+}
+
+func runGitBatchCommand(ctx context.Context, repoDir, batchMode string, objectIDs []string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", "cat-file", batchMode)
+	cmd.Dir = repoDir
+	cmd.Stdin = strings.NewReader(strings.Join(objectIDs, "\n") + "\n")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("git cat-file %s failed: %s", batchMode, msg)
+	}
+	return stdout.String(), nil
 }
 
 // GetTrackedLfsFileAt reads one exact repository-relative path from the

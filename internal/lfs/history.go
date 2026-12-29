@@ -62,30 +62,34 @@ func PointerInventoryForObjects(ctx context.Context, targets, exclusions []strin
 	}
 	files := make(map[string]LfsFileInfo, len(pointers))
 	for _, pointer := range pointers {
-		path := pathsByOID[pointer.blobOID]
-		if path == "" {
-			path = pointer.oid
+		paths := pathsByOID[pointer.blobOID]
+		if len(paths) == 0 {
+			paths = []string{pointer.oid}
 		}
-		if _, exists := files[path]; exists {
-			path = pointer.oid
-		}
-		files[path] = LfsFileInfo{
-			Name:        path,
-			Size:        pointer.size,
-			IsPointer:   true,
-			OidType:     pointer.oidType,
-			Oid:         pointer.oid,
-			Placeholder: pointer.placeholder,
+		for _, path := range paths {
+			key := path
+			if _, exists := files[key]; exists {
+				key = pointer.oid
+			}
+			files[key] = LfsFileInfo{
+				Name:        path,
+				Size:        pointer.size,
+				IsPointer:   true,
+				OidType:     pointer.oidType,
+				Oid:         pointer.oid,
+				Placeholder: pointer.placeholder,
+			}
 		}
 	}
 	return files, nil
 }
 
-func pathsForHistoricalPointers(ctx context.Context, targets, exclusions []string, pointers []pointerBlob) (map[string]string, error) {
-	paths := make(map[string]string, len(pointers))
+func pathsForHistoricalPointers(ctx context.Context, targets, exclusions []string, pointers []pointerBlob) (map[string][]string, error) {
+	paths := make(map[string][]string, len(pointers))
 	if len(pointers) == 0 {
 		return paths, nil
 	}
+	seenPaths := make(map[string]map[string]struct{}, len(pointers))
 	wanted := make(map[string]struct{}, len(pointers))
 	for _, pointer := range pointers {
 		wanted[pointer.blobOID] = struct{}{}
@@ -112,9 +116,17 @@ func pathsForHistoricalPointers(ctx context.Context, targets, exclusions []strin
 		}
 		path := string(records[i+1])
 		for _, oid := range []string{fields[2], fields[3]} {
-			if _, ok := wanted[oid]; ok && paths[oid] == "" {
-				paths[oid] = path
+			if _, ok := wanted[oid]; !ok {
+				continue
 			}
+			if seenPaths[oid] == nil {
+				seenPaths[oid] = make(map[string]struct{})
+			}
+			if _, exists := seenPaths[oid][path]; exists {
+				continue
+			}
+			seenPaths[oid][path] = struct{}{}
+			paths[oid] = append(paths[oid], path)
 		}
 	}
 	return paths, nil

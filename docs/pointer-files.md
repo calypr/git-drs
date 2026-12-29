@@ -62,15 +62,15 @@ the committed pointer even when the working tree contains the payload.
 
 ## Deduplicate an existing checkout
 
-Run the migration once from the Git DRS source checkout.
+`git drs dedup` runs the installed `git lfs dedup` command. It recreates
+working files as copy-on-write clones of their LFS cache objects. Run it
+from a clean checkout on a filesystem that supports cloning. Git LFS exits
+with an error if its support check fails or Git LFS extensions are configured.
+[Git LFS dedup documentation](https://github.com/git-lfs/git-lfs/blob/main/docs/man/git-lfs-dedup.adoc)
 
 ```bash
-go run ./scripts/dedup-lfs /path/to/data-repo
+git drs dedup --test
+git drs dedup
 ```
 
-The script scans the target repository's index. It verifies the working file
-and its existing LFS cache object against the pointer's SHA-256, then replaces
-the cache object with a copy-on-write clone of the working file. It leaves
-working files in place and skips files that cannot be cloned, including files
-on filesystems without cloning support. Each cache object is cloned at most
-once, even if several tracked paths use it.
+Use `--test` or `-t` to check support without deduplicating working files.

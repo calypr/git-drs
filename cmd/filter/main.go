@@ -26,7 +26,7 @@ import (
 	"github.com/calypr/git-drs/internal/lfs"
 	"github.com/calypr/git-drs/internal/remoteruntime"
 	"github.com/calypr/git-drs/internal/resolver"
-	internaltransfer "github.com/calypr/git-drs/internal/transfer"
+	"github.com/calypr/git-drs/internal/transfer/download"
 	"github.com/spf13/cobra"
 )
 
@@ -126,7 +126,7 @@ func makeSmudgeHandlerWithRoot(drsCtx *remoteruntime.GitContext, terraResolver r
 				if terraResolver != nil {
 					return resolver.DownloadToCache(callCtx, terraResolver, lfs.NormalizeDRSURI(oid), cachePath)
 				}
-				return internaltransfer.DownloadToCachePath(internaltransfer.WithResumableDownload(callCtx), drsCtx, oid, cachePath)
+				return download.ToCache(download.WithResumableDownload(callCtx), drsCtx, oid, cachePath)
 			}
 		}
 		return internalfilter.SmudgeContentWithObjectsRoot(ctx, objectsRoot, req.Pathname, ptr, dst, logger, downloadFn)

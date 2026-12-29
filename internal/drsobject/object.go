@@ -59,6 +59,19 @@ func IsPlaceholderChecksumValue(value, oid string) bool {
 		strings.EqualFold(strings.TrimSpace(value), PlaceholderChecksumValue(normalized))
 }
 
+// HasPlaceholderChecksum reports whether the record carries the synthetic OID.
+func HasPlaceholderChecksum(obj *drsapi.DrsObject, oid string) bool {
+	if obj == nil {
+		return false
+	}
+	for _, checksum := range obj.Checksums {
+		if strings.EqualFold(strings.TrimSpace(checksum.Type), "git-drs-placeholder") && IsPlaceholderChecksumValue(checksum.Checksum, oid) {
+			return true
+		}
+	}
+	return false
+}
+
 type Builder struct {
 	Bucket        string
 	Project       string

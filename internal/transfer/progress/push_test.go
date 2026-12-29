@@ -1,4 +1,4 @@
-package transfer
+package progress
 
 import (
 	"bytes"
@@ -10,7 +10,7 @@ import (
 
 func TestUploadProgressRendererTTY(t *testing.T) {
 	var out bytes.Buffer
-	r := NewUploadProgressRenderer(&out)
+	r := NewUpload(&out)
 	r.base.SetTTY(true)
 
 	r.OnUploadPlan(UploadPlanSummary{
@@ -45,7 +45,7 @@ func TestUploadProgressRendererTTY(t *testing.T) {
 
 func TestUploadProgressRendererNonTTYThrottles(t *testing.T) {
 	var out bytes.Buffer
-	r := NewUploadProgressRenderer(&out)
+	r := NewUpload(&out)
 	r.base.SetTTY(false)
 	now := time.Unix(0, 0)
 	r.base.SetClock(func() time.Time { return now })
@@ -75,7 +75,7 @@ func TestUploadProgressRendererNonTTYThrottles(t *testing.T) {
 
 func TestUploadProgressRendererMetadataOnly(t *testing.T) {
 	var out bytes.Buffer
-	r := NewUploadProgressRenderer(&out)
+	r := NewUpload(&out)
 	r.base.SetTTY(true)
 
 	r.OnMetadataPlan(MetadataPlanSummary{TotalObjects: 3})
@@ -94,7 +94,7 @@ func TestUploadProgressRendererMetadataOnly(t *testing.T) {
 
 func TestUploadProgressRendererConcurrentProgress(t *testing.T) {
 	var out bytes.Buffer
-	r := NewUploadProgressRenderer(&out)
+	r := NewUpload(&out)
 	r.base.SetTTY(false)
 
 	r.OnUploadPlan(UploadPlanSummary{

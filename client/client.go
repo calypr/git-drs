@@ -18,7 +18,7 @@ import (
 	"github.com/calypr/git-drs/internal/drslog"
 	"github.com/calypr/git-drs/internal/lookup"
 	"github.com/calypr/git-drs/internal/remoteruntime"
-	internaltransfer "github.com/calypr/git-drs/internal/transfer"
+	"github.com/calypr/git-drs/internal/transfer/download"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	syclient "github.com/calypr/syfon/client"
 	sydownload "github.com/calypr/syfon/client/transfer/download"
@@ -183,10 +183,10 @@ func (c *Client) downloadFile(ctx context.Context, oid, dst string) error {
 	objects, err := lookup.ObjectsByHashForScope(ctx, c.runtime, oid)
 	if err == nil && len(objects) > 0 {
 		object := objects[0]
-		accessURLs, bulkErr := internaltransfer.BulkResolvedAccessURLsForObjects(ctx, c.runtime, []drsapi.DrsObject{object})
+		accessURLs, bulkErr := download.BulkResolvedAccessURLsForObjects(ctx, c.runtime, []drsapi.DrsObject{object})
 		if bulkErr == nil {
 			if access, ok := accessURLs[object.Id]; ok {
-				return internaltransfer.DownloadResolvedToPath(ctx, c.runtime, oid, dst, &object, access, sydownload.DownloadOptions{
+				return download.ResolvedToPath(ctx, c.runtime, oid, dst, &object, access, sydownload.DownloadOptions{
 					MultipartThreshold: 5 * 1024 * 1024,
 					Concurrency:        2,
 					ChunkSize:          64 * 1024 * 1024,
@@ -195,7 +195,7 @@ func (c *Client) downloadFile(ctx context.Context, oid, dst string) error {
 		}
 	}
 
-	return internaltransfer.DownloadToPath(ctx, c.runtime, oid, dst)
+	return download.ToPath(ctx, c.runtime, oid, dst)
 }
 
 func safeRelativePath(path string) (string, error) {

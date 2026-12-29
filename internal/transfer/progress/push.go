@@ -1,4 +1,4 @@
-package transfer
+package progress
 
 import (
 	"fmt"
@@ -33,7 +33,7 @@ type UploadProgressRenderer struct {
 	fileOrder  []string
 }
 
-func NewUploadProgressRenderer(out io.Writer) *UploadProgressRenderer {
+func NewUpload(out io.Writer) *UploadProgressRenderer {
 	return &UploadProgressRenderer{
 		base:  NewRenderer(out),
 		files: make(map[string]*uploadFileProgress),

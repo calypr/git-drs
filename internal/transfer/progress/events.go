@@ -1,4 +1,4 @@
-package transfer
+package progress
 
 type UploadProgressPhase string
 
@@ -43,17 +43,4 @@ type UploadProgressEvent struct {
 	BytesSinceLast int64
 	TotalBytes     int64
 	Phase          UploadProgressPhase
-}
-
-type UploadProgressReporter interface {
-	OnMetadataPlan(MetadataPlanSummary)
-	OnMetadataProgress(MetadataProgressEvent)
-	OnUploadPlan(UploadPlanSummary)
-	OnUploadProgress(UploadProgressEvent)
-}
-
-type PullFile struct {
-	Name string
-	Oid  string
-	Size int64
 }

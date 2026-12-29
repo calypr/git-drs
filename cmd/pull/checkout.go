@@ -15,11 +15,12 @@ import (
 	internalfilter "github.com/calypr/git-drs/internal/filter"
 	"github.com/calypr/git-drs/internal/gitrepo"
 	"github.com/calypr/git-drs/internal/lfs"
-	internaltransfer "github.com/calypr/git-drs/internal/transfer"
+	"github.com/calypr/git-drs/internal/transfer/download"
+	transferprogress "github.com/calypr/git-drs/internal/transfer/progress"
 	"github.com/calypr/syfon/client/hash"
 )
 
-func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress *internaltransfer.PullProgressRenderer, readOnly bool, objectsRoot string, downloads map[string]pullDownloadResult) ([]internalfilter.IndexRefreshReceipt, error) {
+func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress *transferprogress.PullProgressRenderer, readOnly bool, objectsRoot string, downloads map[string]pullDownloadResult) ([]internalfilter.IndexRefreshReceipt, error) {
 	worktreeRoot, err := gitrepo.GitTopLevel()
 	hasGitRoot := err == nil
 	if err != nil {
@@ -60,7 +61,7 @@ func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress 
 			if err != nil {
 				return nil, fmt.Errorf("stat downloaded cache object for %s: %w", f.Oid, err)
 			}
-			if !info.Mode().IsRegular() || info.Size() != f.Size || internaltransfer.IncompleteDownloadCheckpoint(srcPath, f.Size) {
+			if !info.Mode().IsRegular() || info.Size() != f.Size || download.IncompleteDownloadCheckpoint(srcPath, f.Size) {
 				return nil, fmt.Errorf("downloaded cache object for %s is incomplete", f.Oid)
 			}
 			state = cachedObjectState{exists: true, info: info}

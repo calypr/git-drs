@@ -13,7 +13,7 @@ import (
 	"github.com/calypr/git-drs/internal/lfs"
 	"github.com/calypr/git-drs/internal/remoteruntime"
 	"github.com/calypr/git-drs/internal/resolver"
-	internaltransfer "github.com/calypr/git-drs/internal/transfer"
+	"github.com/calypr/git-drs/internal/transfer/download"
 	"github.com/spf13/cobra"
 )
 
@@ -95,7 +95,7 @@ func runSmudge(cmd *cobra.Command, args []string) error {
 				}
 				return resolver.DownloadToCache(callCtx, terraResolver, oid, cachePath)
 			}
-			return internaltransfer.DownloadToCachePath(internaltransfer.WithResumableDownload(callCtx), drsCtx, oid, cachePath)
+			return download.ToCache(download.WithResumableDownload(callCtx), drsCtx, oid, cachePath)
 		}
 	}
 

@@ -1,4 +1,4 @@
-package transfer
+package download
 
 import (
 	"context"
@@ -11,32 +11,32 @@ import (
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
 
-type DownloadRequest struct {
+type Request struct {
 	OID         string
 	CachePath   string
 	Placeholder bool
 }
 
-type DownloadResult struct {
+type Result struct {
 	Object *drsapi.DrsObject
 	Globus bool
 }
 
 type resolvedDownload struct {
-	request DownloadRequest
+	request Request
 	object  *drsapi.DrsObject
 	access  ResolvedAccess
 }
 
-// DownloadBatch resolves access and downloads one bounded batch. Results follow
+// Batch resolves access and downloads one bounded batch. Results follow
 // request order, regardless of which transport serves an object.
-func DownloadBatch(ctx context.Context, remote *remoteruntime.GitContext, anvil resolver.Resolver, requests []DownloadRequest, preferSingleLookup bool, onStage func(string), onStart func(int, bool) (context.Context, error)) ([]DownloadResult, error) {
+func Batch(ctx context.Context, remote *remoteruntime.GitContext, anvil resolver.Resolver, requests []Request, preferSingleLookup bool, onStage func(string), onStart func(int, bool) (context.Context, error)) ([]Result, error) {
 	plans, err := resolveDownloadBatch(ctx, remote, anvil, requests, preferSingleLookup, onStage)
 	if err != nil {
 		return nil, err
 	}
 	onStage("Waiting for download")
-	results := make([]DownloadResult, len(plans))
+	results := make([]Result, len(plans))
 	var globus []GlobusDownload
 	for i, plan := range plans {
 		results[i].Object = plan.object
@@ -70,25 +70,18 @@ func DownloadBatch(ctx context.Context, remote *remoteruntime.GitContext, anvil 
 			if err := resolver.DownloadToCache(downloadCtx, anvil, lfs.NormalizeDRSURI(request.OID), request.CachePath); err != nil {
 				return nil, fmt.Errorf("download DRS URI %s to %s: %w", request.OID, request.CachePath, err)
 			}
-		} else if err := DownloadResolvedToCachePath(downloadCtx, remote, request.OID, request.CachePath, plan.object, plan.access); err != nil {
+		} else if err := resolvedToCache(downloadCtx, remote, request.OID, request.CachePath, plan.object, plan.access); err != nil {
 			return nil, fmt.Errorf("download OID %s (DRS record %s) to %s: %w", request.OID, plan.object.Id, request.CachePath, err)
 		}
 	}
 	return results, nil
 }
 
-func resolveDownloadBatch(ctx context.Context, remote *remoteruntime.GitContext, anvil resolver.Resolver, requests []DownloadRequest, preferSingleLookup bool, onStage func(string)) ([]resolvedDownload, error) {
+func resolveDownloadBatch(ctx context.Context, remote *remoteruntime.GitContext, anvil resolver.Resolver, requests []Request, preferSingleLookup bool, onStage func(string)) ([]resolvedDownload, error) {
 	if len(requests) == 1 && preferSingleLookup && anvil == nil {
 		request := requests[0]
 		onStage("Resolving DRS record and download access")
-		var access ResolvedAccess
-		var obj *drsapi.DrsObject
-		var err error
-		if lfs.IsDRSURI(request.OID) {
-			access, obj, err = ResolvedAccessURLForDRSURI(ctx, remote, request.OID)
-		} else {
-			access, obj, err = ResolvedAccessURLForHashScope(ctx, remote, request.OID)
-		}
+		access, obj, err := resolveObjectAccess(ctx, remote, request.OID)
 		if err != nil {
 			return nil, fmt.Errorf("resolve DRS record and download access for %s: %w", request.OID, err)
 		}
@@ -107,7 +100,7 @@ func resolveDownloadBatch(ctx context.Context, remote *remoteruntime.GitContext,
 			continue
 		}
 		if anvil == nil {
-			obj, err := GetObjectForDRSURI(ctx, remote, lfs.NormalizeDRSURI(request.OID))
+			obj, err := getObjectByURI(ctx, remote, lfs.NormalizeDRSURI(request.OID))
 			if err != nil {
 				return nil, fmt.Errorf("look up DRS record %s: %w", request.OID, err)
 			}

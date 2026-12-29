@@ -1,4 +1,4 @@
-package transfer
+package upload
 
 import (
 	"context"
@@ -20,6 +20,7 @@ import (
 	"github.com/calypr/git-drs/internal/lfs"
 	"github.com/calypr/git-drs/internal/lookup"
 	"github.com/calypr/git-drs/internal/remoteruntime"
+	"github.com/calypr/git-drs/internal/transfer/progress"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
 	sycommon "github.com/calypr/syfon/client/common"
@@ -27,6 +28,13 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/sync/errgroup"
 )
+
+type UploadProgressReporter interface {
+	OnMetadataPlan(progress.MetadataPlanSummary)
+	OnMetadataProgress(progress.MetadataProgressEvent)
+	OnUploadPlan(progress.UploadPlanSummary)
+	OnUploadProgress(progress.UploadProgressEvent)
+}
 
 type batchSyncSession struct {
 	ctx            context.Context
@@ -72,7 +80,7 @@ const metadataLookupBatchSize = 500
 const metadataExistenceBatchSize = 10000
 const metadataRegisterBatchSize = 250
 
-func BatchSyncForPush(cl *remoteruntime.GitContext, ctx context.Context, files map[string]lfs.LfsFileInfo, reporter UploadProgressReporter) error {
+func Sync(cl *remoteruntime.GitContext, ctx context.Context, files map[string]lfs.LfsFileInfo, reporter UploadProgressReporter) error {
 	session := &batchSyncSession{
 		ctx:            ctx,
 		rt:             newPushRuntime(cl),
@@ -435,7 +443,7 @@ func (s *batchSyncSession) planMetadataRegistration() ([]pushRegistration, error
 			if readErr == nil && localObj != nil {
 				localURL = firstAccessURL(localObj)
 			}
-			placeholderRegistered := !s.filesByOID[oid].info.Placeholder || hasPlaceholderChecksum(match, oid)
+			placeholderRegistered := !s.filesByOID[oid].info.Placeholder || localdrsobject.HasPlaceholderChecksum(match, oid)
 			remoteSHA256 := objectSHA256(match)
 			if localSHA256 != "" && remoteSHA256 != "" && !strings.EqualFold(localSHA256, remoteSHA256) {
 				return nil, fmt.Errorf("local sha256 %s conflicts with remote sha256 %s for placeholder oid %s", localSHA256, remoteSHA256, oid)
@@ -480,11 +488,11 @@ func (s *batchSyncSession) registerMetadata(registrations []pushRegistration) er
 	}
 
 	if s.reporter != nil {
-		s.reporter.OnMetadataPlan(MetadataPlanSummary{TotalObjects: len(toRegister)})
-		s.reporter.OnMetadataProgress(MetadataProgressEvent{
+		s.reporter.OnMetadataPlan(progress.MetadataPlanSummary{TotalObjects: len(toRegister)})
+		s.reporter.OnMetadataProgress(progress.MetadataProgressEvent{
 			Completed: 0,
 			Total:     len(toRegister),
-			Phase:     MetadataProgressRegistering,
+			Phase:     progress.MetadataProgressRegistering,
 		})
 	}
 
@@ -521,18 +529,18 @@ func (s *batchSyncSession) registerMetadata(registrations []pushRegistration) er
 			}
 		}
 		if s.reporter != nil {
-			s.reporter.OnMetadataProgress(MetadataProgressEvent{
+			s.reporter.OnMetadataProgress(progress.MetadataProgressEvent{
 				Completed: end,
 				Total:     len(toRegister),
-				Phase:     MetadataProgressRegistering,
+				Phase:     progress.MetadataProgressRegistering,
 			})
 		}
 	}
 	if s.reporter != nil {
-		s.reporter.OnMetadataProgress(MetadataProgressEvent{
+		s.reporter.OnMetadataProgress(progress.MetadataProgressEvent{
 			Completed: len(toRegister),
 			Total:     len(toRegister),
-			Phase:     MetadataProgressCompleted,
+			Phase:     progress.MetadataProgressCompleted,
 		})
 	}
 	return nil
@@ -925,18 +933,18 @@ func (s *batchSyncSession) uploadCandidate(ctx context.Context, c uploadCandidat
 	return nil
 }
 
-func buildUploadPlanSummary(candidates []uploadCandidate) UploadPlanSummary {
-	files := make([]UploadPlanFile, 0, len(candidates))
+func buildUploadPlanSummary(candidates []uploadCandidate) progress.UploadPlanSummary {
+	files := make([]progress.UploadPlanFile, 0, len(candidates))
 	var totalBytes int64
 	for _, c := range candidates {
-		files = append(files, UploadPlanFile{
+		files = append(files, progress.UploadPlanFile{
 			OID:   c.oid,
 			Path:  c.file.Name,
 			Bytes: c.size,
 		})
 		totalBytes += c.size
 	}
-	return UploadPlanSummary{
+	return progress.UploadPlanSummary{
 		Files:      files,
 		TotalFiles: len(files),
 		TotalBytes: totalBytes,
@@ -951,13 +959,13 @@ func (s *batchSyncSession) progressContextForCandidate(ctx context.Context, c up
 		}
 		logProgress(ev)
 		if s.reporter != nil {
-			s.reporter.OnUploadProgress(UploadProgressEvent{
+			s.reporter.OnUploadProgress(progress.UploadProgressEvent{
 				OID:            c.oid,
 				Path:           c.file.Name,
 				BytesSoFar:     ev.BytesSoFar,
 				BytesSinceLast: ev.BytesSinceLast,
 				TotalBytes:     c.size,
-				Phase:          UploadProgressUploading,
+				Phase:          progress.UploadProgressUploading,
 			})
 		}
 		return nil
@@ -968,12 +976,12 @@ func (s *batchSyncSession) reportUploadStarted(c uploadCandidate) {
 	if s.reporter == nil {
 		return
 	}
-	s.reporter.OnUploadProgress(UploadProgressEvent{
+	s.reporter.OnUploadProgress(progress.UploadProgressEvent{
 		OID:        c.oid,
 		Path:       c.file.Name,
 		BytesSoFar: 0,
 		TotalBytes: c.size,
-		Phase:      UploadProgressUploading,
+		Phase:      progress.UploadProgressUploading,
 	})
 }
 
@@ -981,12 +989,12 @@ func (s *batchSyncSession) reportUploadCompleted(c uploadCandidate) {
 	if s.reporter == nil {
 		return
 	}
-	s.reporter.OnUploadProgress(UploadProgressEvent{
+	s.reporter.OnUploadProgress(progress.UploadProgressEvent{
 		OID:        c.oid,
 		Path:       c.file.Name,
 		BytesSoFar: c.size,
 		TotalBytes: c.size,
-		Phase:      UploadProgressCompleted,
+		Phase:      progress.UploadProgressCompleted,
 	})
 }
 

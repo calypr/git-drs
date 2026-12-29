@@ -1,4 +1,4 @@
-package transfer
+package upload
 
 import (
 	"encoding/json"
@@ -185,7 +185,7 @@ func TestPushChecksAlreadyRegisteredObjectsInOneRequestAcrossUploadBatches(t *te
 	}
 	var requests []string
 	client, err := syclient.New("http://example.test", syclient.WithHTTPClient(&http.Client{
-		Transport: downloadRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		Transport: pushRetryRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 			requests = append(requests, r.URL.Path)
 			response := httptest.NewRecorder()
 			response.Header().Set("Content-Type", "application/json")
@@ -205,7 +205,7 @@ func TestPushChecksAlreadyRegisteredObjectsInOneRequestAcrossUploadBatches(t *te
 		t.Fatal(err)
 	}
 	drs := &remoteruntime.GitContext{Client: client, Organization: "org", ProjectId: "target", BucketName: "bucket", Logger: drslog.NewNoOpLogger()}
-	if err := BatchSyncForPush(drs, t.Context(), files, nil); err != nil {
+	if err := Sync(drs, t.Context(), files, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(requests, []string{"/index/bulk/sha256/missing"}) {
@@ -256,7 +256,7 @@ func TestPushLookupFindsReusableRecordOutsideTargetScope(t *testing.T) {
 		}
 	})
 
-	httpClient := &http.Client{Transport: downloadRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+	httpClient := &http.Client{Transport: pushRetryRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, r)
 		return response.Result(), nil
@@ -313,7 +313,7 @@ func TestForceUploadKeepsExistingScopedDID(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	httpClient := &http.Client{Transport: downloadRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+	httpClient := &http.Client{Transport: pushRetryRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, r)
 		return response.Result(), nil

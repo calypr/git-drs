@@ -1,4 +1,4 @@
-package transfer
+package download
 
 import (
 	"bytes"

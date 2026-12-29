@@ -238,8 +238,9 @@ with repository helpers; provider clients handle remote APIs.
 | [`../internal/filter`](../internal/filter/) | Clean, smudge, and filter-process protocol |
 | [`../internal/lfs`](../internal/lfs/) | Pointer parsing, cache paths, and Git-history inventory |
 | [`../internal/drsobject`](../internal/drsobject/) | Local DRS metadata persistence |
-| [`../cmd/push`](../cmd/push/) / [`../internal/transfer`](../internal/transfer/) | Managed synchronization, transfer, and progress |
-| [`../cmd/pull`](../cmd/pull/) | Hydration orchestration |
+| [`../cmd/push`](../cmd/push/) / [`../internal/transfer/upload`](../internal/transfer/upload/) | Managed synchronization and uploads |
+| [`../cmd/pull`](../cmd/pull/) / [`../internal/transfer/download`](../internal/transfer/download/) | Hydration orchestration and downloads |
+| [`../internal/transfer/progress`](../internal/transfer/progress/) | Pull and push progress events and terminal output |
 | [`../cmd/addref`](../cmd/addref/) / [`../cmd/addurl`](../cmd/addurl/) | Reference creation and provider import |
 | [`../internal/resolver`](../internal/resolver/) / [`../internal/lookup`](../internal/lookup/) | Source resolution and scoped object lookup |
 | [`../internal/globusauth`](../internal/globusauth/) | Globus authorization and token refresh |

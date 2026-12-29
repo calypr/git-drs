@@ -15,7 +15,8 @@ import (
 	"github.com/calypr/git-drs/internal/drslog"
 	"github.com/calypr/git-drs/internal/lfs"
 	"github.com/calypr/git-drs/internal/remoteruntime"
-	internaltransfer "github.com/calypr/git-drs/internal/transfer"
+	transferprogress "github.com/calypr/git-drs/internal/transfer/progress"
+	"github.com/calypr/git-drs/internal/transfer/upload"
 	"github.com/calypr/syfon/client/signedurl"
 	"github.com/spf13/cobra"
 )
@@ -123,11 +124,11 @@ var Cmd = &cobra.Command{
 		} else {
 			fmt.Fprintf(os.Stdout, "DRS: checking %d new reachable pointer(s) (%d unique object(s)) since synchronization %s\n", len(lfsFiles), uniqueOIDs, state.AckOID[:12])
 		}
-		progress := internaltransfer.NewUploadProgressRenderer(os.Stderr)
+		progress := transferprogress.NewUpload(os.Stderr)
 		stage = "synchronize DRS objects"
 		log.InfoContext(ctx, "synchronizing DRS objects", "pointers", len(lfsFiles), "objects", uniqueOIDs)
 		ctx = drslog.WithHTTPLogger(ctx, log)
-		if err := internaltransfer.BatchSyncForPush(drsClient, ctx, lfsFiles, progress); err != nil {
+		if err := upload.Sync(drsClient, ctx, lfsFiles, progress); err != nil {
 			if finishErr := progress.Finish(); finishErr != nil {
 				return fmt.Errorf("failed batch register/upload workflow: %w (progress finalize error: %v)", err, finishErr)
 			}

@@ -25,7 +25,8 @@ import (
 	"github.com/calypr/git-drs/internal/pathspec"
 	"github.com/calypr/git-drs/internal/remoteruntime"
 	"github.com/calypr/git-drs/internal/resolver"
-	internaltransfer "github.com/calypr/git-drs/internal/transfer"
+	"github.com/calypr/git-drs/internal/transfer/download"
+	transferprogress "github.com/calypr/git-drs/internal/transfer/progress"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	sycommon "github.com/calypr/syfon/client/common"
 	"github.com/calypr/syfon/client/hash"
@@ -178,7 +179,7 @@ var Cmd = &cobra.Command{
 			}
 		}
 
-		progress := internaltransfer.NewPullProgressRenderer(os.Stderr)
+		progress := transferprogress.NewPull(os.Stderr)
 		progress.OnPlan(toPullFiles(pointers))
 		progress.StartHeartbeat()
 		defer func() {
@@ -386,7 +387,7 @@ func exactIncludePath(patterns []string) (string, bool) {
 }
 
 func inspectCachedPointer(path string, file pointerFile) (cachedObjectState, error) {
-	if internaltransfer.IncompleteDownloadCheckpoint(path, file.Size) {
+	if download.IncompleteDownloadCheckpoint(path, file.Size) {
 		info, err := os.Stat(path)
 		if os.IsNotExist(err) {
 			return cachedObjectState{}, nil
@@ -454,8 +455,8 @@ func verifyPointerAtPathWithProgress(path string, file pointerFile, onProgress f
 	return nil
 }
 
-func progressContextForPointer(ctx context.Context, progress *internaltransfer.PullProgressRenderer, file pointerFile) context.Context {
-	ctx = internaltransfer.WithResumableDownload(ctx)
+func progressContextForPointer(ctx context.Context, progress *transferprogress.PullProgressRenderer, file pointerFile) context.Context {
+	ctx = download.WithResumableDownload(ctx)
 	ctx = sycommon.WithOid(ctx, file.Name)
 	return sycommon.WithProgress(ctx, func(ev sycommon.ProgressEvent) error {
 		if ev.Event != "progress" {
@@ -474,16 +475,16 @@ func progressContextForPointer(ctx context.Context, progress *internaltransfer.P
 	})
 }
 
-func toPullFiles(files []pointerFile) []internaltransfer.PullFile {
-	out := make([]internaltransfer.PullFile, 0, len(files))
+func toPullFiles(files []pointerFile) []transferprogress.PullFile {
+	out := make([]transferprogress.PullFile, 0, len(files))
 	for _, file := range files {
 		out = append(out, toPullFile(file))
 	}
 	return out
 }
 
-func toPullFile(file pointerFile) internaltransfer.PullFile {
-	return internaltransfer.PullFile{Name: file.Name, Oid: file.Oid, Size: file.Size}
+func toPullFile(file pointerFile) transferprogress.PullFile {
+	return transferprogress.PullFile{Name: file.Name, Oid: file.Oid, Size: file.Size}
 }
 
 type cachedObjectState struct {

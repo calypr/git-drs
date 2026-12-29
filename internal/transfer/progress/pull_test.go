@@ -1,4 +1,4 @@
-package transfer
+package progress
 
 import (
 	"bytes"
@@ -9,7 +9,7 @@ import (
 
 func TestPullProgressRendererTTY(t *testing.T) {
 	var out bytes.Buffer
-	r := NewPullProgressRenderer(&out)
+	r := NewPull(&out)
 	r.base.SetTTY(true)
 	r.base.SetClock(func() time.Time { return time.Unix(0, 0) })
 
@@ -33,7 +33,7 @@ func TestPullProgressRendererTTY(t *testing.T) {
 func TestPullProgressRendererNonTTYThrottles(t *testing.T) {
 	var out bytes.Buffer
 	now := time.Unix(0, 0)
-	r := NewPullProgressRenderer(&out)
+	r := NewPull(&out)
 	r.base.SetTTY(false)
 	r.base.SetClock(func() time.Time { return now })
 
@@ -60,7 +60,7 @@ func TestPullProgressRendererNonTTYThrottles(t *testing.T) {
 
 func TestPullProgressRendererFinishesOnceAfterIndexRefresh(t *testing.T) {
 	var out bytes.Buffer
-	r := NewPullProgressRenderer(&out)
+	r := NewPull(&out)
 	r.base.SetTTY(false)
 	file := PullFile{Name: "large.bin", Size: 100}
 	r.OnPlan([]PullFile{file})
@@ -78,7 +78,7 @@ func TestPullProgressRendererFinishesOnceAfterIndexRefresh(t *testing.T) {
 
 func TestPullProgressRendererShowsExistingFileVerification(t *testing.T) {
 	var out bytes.Buffer
-	r := NewPullProgressRenderer(&out)
+	r := NewPull(&out)
 	r.base.SetTTY(true)
 	file := PullFile{Name: "large.bin", Size: 100}
 	r.OnPlan([]PullFile{file})
@@ -91,7 +91,7 @@ func TestPullProgressRendererShowsExistingFileVerification(t *testing.T) {
 
 func TestPullProgressRendererShowsWorkAfterBytesArrive(t *testing.T) {
 	var out bytes.Buffer
-	r := NewPullProgressRenderer(&out)
+	r := NewPull(&out)
 	r.base.SetTTY(true)
 	file := PullFile{Name: "large.bin", Oid: "oid-1", Size: 100}
 	r.OnPlan([]PullFile{file})
@@ -138,7 +138,7 @@ func TestPullProgressRendererShowsWorkAfterBytesArrive(t *testing.T) {
 
 func TestPullProgressRendererHeartbeatDuringZeroByteWait(t *testing.T) {
 	var out bytes.Buffer
-	r := NewPullProgressRenderer(&out)
+	r := NewPull(&out)
 	r.base.SetTTY(true)
 	r.heartbeatInterval = 10 * time.Millisecond
 	file := PullFile{Name: "large.bin", Size: 100}
@@ -157,7 +157,7 @@ func TestPullProgressRendererHeartbeatDuringZeroByteWait(t *testing.T) {
 
 func TestPullProgressRendererOnlyShowsBarAfterBytesArrive(t *testing.T) {
 	var out bytes.Buffer
-	r := NewPullProgressRenderer(&out)
+	r := NewPull(&out)
 	r.base.SetTTY(true)
 	file := PullFile{Name: "large.bin", Size: 100}
 	r.OnPlan([]PullFile{file})

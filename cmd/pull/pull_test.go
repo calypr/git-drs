@@ -38,7 +38,7 @@ import (
 	"github.com/calypr/git-drs/internal/lfs"
 	"github.com/calypr/git-drs/internal/remoteruntime"
 	"github.com/calypr/git-drs/internal/resolver"
-	internaltransfer "github.com/calypr/git-drs/internal/transfer"
+	transferprogress "github.com/calypr/git-drs/internal/transfer/progress"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	syclient "github.com/calypr/syfon/client"
 )
@@ -1133,7 +1133,7 @@ func TestCheckoutDownloadedFilesRejectsInvalidCachedObject(t *testing.T) {
 		t.Fatalf("write corrupt cache: %v", err)
 	}
 
-	progress := internaltransfer.NewPullProgressRenderer(io.Discard)
+	progress := transferprogress.NewPull(io.Discard)
 	files := []pointerFile{{Name: "data/file.bin", Oid: oid, Size: 100}}
 	progress.OnPlan(toPullFiles(files))
 
@@ -1174,7 +1174,7 @@ func TestCheckoutDownloadedFilesReusesVerifiedWorktreeFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	progress := internaltransfer.NewPullProgressRenderer(io.Discard)
+	progress := transferprogress.NewPull(io.Discard)
 	progress.OnPlan(toPullFiles([]pointerFile{file}))
 	if _, err := checkoutDownloadedFiles(context.Background(), []pointerFile{file}, progress, false, cacheRoot, nil); err != nil {
 		t.Fatal(err)
@@ -1226,7 +1226,7 @@ func TestFreshDownloadIsVerifiedDuringAtomicCheckout(t *testing.T) {
 			if err := os.WriteFile(file.Name, pointer, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			progress := internaltransfer.NewPullProgressRenderer(io.Discard)
+			progress := transferprogress.NewPull(io.Discard)
 			progress.OnPlan(toPullFiles([]pointerFile{file}))
 			unverified := map[string]pullDownloadResult{file.Oid: {verifyOnCheckout: true}}
 			_, err = checkoutDownloadedFiles(t.Context(), []pointerFile{file}, progress, false, cacheRoot, unverified)
@@ -1272,7 +1272,7 @@ func TestCheckoutDownloadedFilesRejectsNonmatchingPointer(t *testing.T) {
 	if err := os.WriteFile(file.Name, wrongPointer, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	progress := internaltransfer.NewPullProgressRenderer(io.Discard)
+	progress := transferprogress.NewPull(io.Discard)
 	progress.OnPlan(toPullFiles([]pointerFile{file}))
 	if _, err := checkoutDownloadedFiles(context.Background(), []pointerFile{file}, progress, false, cacheRoot, nil); err == nil {
 		t.Fatal("nonmatching pointer was overwritten")
@@ -1320,7 +1320,7 @@ func TestCheckoutDownloadedFilesRejectsPointerChangedFromIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := pointerFile{Name: "data/file.bin", Oid: worktreeOID, Size: int64(len(worktreePayload))}
-	progress := internaltransfer.NewPullProgressRenderer(io.Discard)
+	progress := transferprogress.NewPull(io.Discard)
 	progress.OnPlan(toPullFiles([]pointerFile{file}))
 	if _, err := checkoutDownloadedFiles(context.Background(), []pointerFile{file}, progress, false, cacheRoot, nil); err == nil || !strings.Contains(err.Error(), "indexed pointer differs") {
 		t.Fatalf("edited indexed pointer checkout error = %v", err)
@@ -1355,7 +1355,7 @@ func TestCheckoutDownloadedFilesRejectsEscapingAndSymlinkPaths(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("sentinel"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	progress := internaltransfer.NewPullProgressRenderer(io.Discard)
+	progress := transferprogress.NewPull(io.Discard)
 	for _, name := range []string{"../outside.txt", "link/outside.txt"} {
 		if name == "link/outside.txt" {
 			if err := os.Symlink(filepath.Dir(outside), filepath.Join(repo, "link")); err != nil {
@@ -1411,7 +1411,7 @@ func TestCheckedOutContentCleansBackToPointer(t *testing.T) {
 	writePointerFile(t, filepath.Join(repo, "data", "file.bin"), oid, strconv.Itoa(len(payload)))
 	runGitCmdTest(t, repo, "add", "data/file.bin")
 
-	progress := internaltransfer.NewPullProgressRenderer(io.Discard)
+	progress := transferprogress.NewPull(io.Discard)
 	files := []pointerFile{{Name: "data/file.bin", Oid: oid, Size: int64(len(payload))}}
 	progress.OnPlan(toPullFiles(files))
 	if _, err := checkoutDownloadedFiles(context.Background(), files, progress, false, gitrepo.LFSObjectsPath, nil); err != nil {
@@ -1467,7 +1467,7 @@ func TestCheckoutDownloadedFilesFromReadOnlyRemoteSetsReadOnlyPermission(t *test
 	}
 
 	files := []pointerFile{{Name: "data/file.bin", Oid: oid, Size: int64(len(payload))}}
-	progress := internaltransfer.NewPullProgressRenderer(io.Discard)
+	progress := transferprogress.NewPull(io.Discard)
 	progress.OnPlan(toPullFiles(files))
 	if _, err := checkoutDownloadedFiles(context.Background(), files, progress, true, gitrepo.LFSObjectsPath, nil); err != nil {
 		t.Fatalf("checkoutDownloadedFiles: %v", err)
@@ -1541,7 +1541,7 @@ func TestRefreshGitIndexForHydratedFilesClearsDirtyStatus(t *testing.T) {
 	})
 
 	files := []pointerFile{{Name: "sample.bin", Oid: oid, Size: int64(len(payload))}}
-	progress := internaltransfer.NewPullProgressRenderer(io.Discard)
+	progress := transferprogress.NewPull(io.Discard)
 	progress.OnPlan(toPullFiles(files))
 	receipts, err := checkoutDownloadedFiles(context.Background(), files, progress, false, repoLFSRoot, nil)
 	if err != nil {

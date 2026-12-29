@@ -1,4 +1,4 @@
-package transfer
+package progress
 
 import (
 	"fmt"
@@ -6,6 +6,12 @@ import (
 	"sync"
 	"time"
 )
+
+type PullFile struct {
+	Name string
+	Oid  string
+	Size int64
+}
 
 const pullHeartbeatInterval = 2 * time.Second
 
@@ -51,7 +57,7 @@ type PullProgressRenderer struct {
 	stage             string
 }
 
-func NewPullProgressRenderer(out io.Writer) *PullProgressRenderer {
+func NewPull(out io.Writer) *PullProgressRenderer {
 	return &PullProgressRenderer{
 		base:              NewRenderer(out),
 		files:             make(map[string]*pullFileProgress),

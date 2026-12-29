@@ -25,9 +25,12 @@ The current codebase is organized around a few clear owners:
 - `cmd/...`
   - CLI entrypoints and command-local workflow
   - commands may still own substantial logic when that logic is specific to one command
-- `internal/transfer`
-  - upload/download execution
-  - pull/push progress rendering
+- `internal/transfer/download`
+  - access signing, provider routing, and resumable downloads
+- `internal/transfer/upload`
+  - upload planning, payload transfer, and Syfon registration
+- `internal/transfer/progress`
+  - transfer progress events and terminal renderers
 - `internal/filter`
   - clean/smudge logic
   - long-running Git filter-process protocol handling
@@ -145,7 +148,7 @@ Git clean/smudge/filter-process integration is handled by the current filter sta
 - `git-drs smudge`
 - `git-drs filter`
 
-These commands use `internal/filter` plus `internal/transfer` rather than an old custom transfer-agent model.
+These commands use `internal/filter` for Git integration and `internal/transfer/download` to acquire missing payloads.
 
 ## Pre-Commit Ownership
 

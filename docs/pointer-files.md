@@ -59,3 +59,18 @@ the current download and leaves the committed pointer identity intact.
 A hydrated working-tree file contains the real payload. A cached payload can
 be reused by checkout or pull. Use `git show HEAD:data/sample.bam` to inspect
 the committed pointer even when the working tree contains the payload.
+
+## Deduplicate an existing checkout
+
+Run the migration once from the Git DRS source checkout.
+
+```bash
+go run ./scripts/dedup-lfs /path/to/data-repo
+```
+
+The script scans the target repository's index. It verifies the working file
+and its existing LFS cache object against the pointer's SHA-256, then replaces
+the cache object with a copy-on-write clone of the working file. It leaves
+working files in place and skips files that cannot be cloned, including files
+on filesystems without cloning support. Each cache object is cloned at most
+once, even if several tracked paths use it.

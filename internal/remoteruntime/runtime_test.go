@@ -1,6 +1,7 @@
 package remoteruntime
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/calypr/git-drs/internal/config"
@@ -65,6 +67,51 @@ func setupTestRepo(t *testing.T) string {
 	}
 	t.Cleanup(func() { _ = os.Chdir(cwd) })
 	return tmpDir
+}
+
+func TestGen3RuntimeRefreshesRejectedAccessToken(t *testing.T) {
+	setupTestRepo(t)
+	const apiKey = "test-api-key"
+	var refreshes atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/user/credentials/api/access_token":
+			var request struct {
+				APIKey string `json:"api_key"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.APIKey != apiKey {
+				http.Error(w, "invalid test credential", http.StatusBadRequest)
+				return
+			}
+			refreshes.Add(1)
+			_, _ = w.Write([]byte(`{"access_token":"refreshed-token"}`))
+		case "/data/buckets":
+			if r.Header.Get("Authorization") != "Bearer refreshed-token" {
+				http.Error(w, "expired", http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	runtime, err := newGitContext(
+		syconf.Credential{APIEndpoint: server.URL, AccessToken: "expired-token", APIKey: apiKey},
+		config.Gen3Remote{Endpoint: server.URL, ProjectID: "project", Bucket: "bucket"},
+		drslog.GetLogger(),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtime.Client.Buckets().List(t.Context()); err != nil {
+		t.Fatalf("list after token refresh: %v", err)
+	}
+	if count := refreshes.Load(); count != 1 {
+		t.Fatalf("got %d token refreshes, want 1", count)
+	}
 }
 
 func TestNewRequiresTrustForAuthenticatedCommittedEndpoint(t *testing.T) {

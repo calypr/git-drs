@@ -16,6 +16,7 @@ import (
 	"github.com/calypr/git-drs/internal/gitrepo"
 	syclient "github.com/calypr/syfon/client"
 	syconf "github.com/calypr/syfon/client/config"
+	syrequest "github.com/calypr/syfon/client/request"
 )
 
 const credentialHelpSuffix = "Refresh credentials with `git drs remote add gen3 <remote-name> <organization/project> --cred <path>` or `--token <token>`. See docs/getting-started.md."
@@ -307,6 +308,13 @@ func newGitContext(profileConfig syconf.Credential, remote config.Gen3Remote, lo
 	client, err := syclient.New(profileConfig.APIEndpoint, syclient.WithBearerToken(profileConfig.AccessToken))
 	if err != nil {
 		return nil, err
+	}
+	if profileConfig.APIKey != "" {
+		auth, ok := client.HTTPClient().Transport.(*syrequest.AuthTransport)
+		if !ok || auth.Cred == nil {
+			return nil, fmt.Errorf("Gen3 HTTP transport does not support credential refresh")
+		}
+		auth.Cred.APIKey = profileConfig.APIKey
 	}
 	drslog.ObserveHTTPClient(client.HTTPClient())
 

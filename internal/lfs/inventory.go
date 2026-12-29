@@ -1,6 +1,7 @@
 package lfs
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -258,14 +259,14 @@ func ReadIndexPointers(ctx context.Context, repoDir string, paths []string) (map
 		}
 	}
 
-	blobs, err := readGitBlobsBatch(ctx, repoDir, objectIDs)
-	if err != nil {
-		return nil, err
-	}
-	for oid, blob := range blobs {
+	err = scanSmallGitBlobs(ctx, repoDir, objectIDs, func(oid string, payload []byte) {
+		if !bytes.Contains(payload, []byte("version ")) {
+			return
+		}
+		blob := string(payload)
 		pointer, ok := parseLFSPointer(blob)
 		if !ok {
-			continue
+			return
 		}
 		for _, path := range pathsByOID[oid] {
 			files[path] = IndexPointer{Content: blob, Info: LfsFileInfo{
@@ -279,18 +280,20 @@ func ReadIndexPointers(ctx context.Context, repoDir string, paths []string) (map
 				Placeholder: pointer.Placeholder,
 			}}
 		}
+	})
+	if err != nil {
+		return nil, err
 	}
 	return files, nil
 }
 
-func readGitBlobsBatch(ctx context.Context, repoDir string, objectIDs []string) (map[string]string, error) {
-	blobs := make(map[string]string, len(objectIDs))
+func scanSmallGitBlobs(ctx context.Context, repoDir string, objectIDs []string, visit func(string, []byte)) (retErr error) {
 	if len(objectIDs) == 0 {
-		return blobs, nil
+		return nil
 	}
 	checkOutput, err := runGitBatchCommand(ctx, repoDir, "--batch-check", objectIDs)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	smallObjectIDs := make([]string, 0, len(objectIDs))
 	for _, line := range strings.Split(checkOutput, "\n") {
@@ -304,40 +307,61 @@ func readGitBlobsBatch(ctx context.Context, repoDir string, objectIDs []string) 
 		}
 	}
 	if len(smallObjectIDs) == 0 {
-		return blobs, nil
-	}
-	output, err := runGitBatchCommand(ctx, repoDir, "--batch", smallObjectIDs)
-	if err != nil {
-		return nil, err
+		return nil
 	}
 
-	reader := bytes.NewReader([]byte(output))
+	cmd := exec.CommandContext(ctx, "git", "cat-file", "--batch")
+	cmd.Dir = repoDir
+	cmd.Stdin = strings.NewReader(strings.Join(smallObjectIDs, "\n") + "\n")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		_ = stdout.Close()
+		return err
+	}
+	defer func() {
+		if retErr != nil {
+			_ = cmd.Process.Kill()
+			_ = stdout.Close()
+		}
+		if err := cmd.Wait(); err != nil && retErr == nil {
+			retErr = fmt.Errorf("git cat-file --batch: %w: %s", err, strings.TrimSpace(stderr.String()))
+		}
+	}()
+
+	reader := bufio.NewReader(stdout)
+	buffer := make([]byte, MaxPointerFileBytes)
 	for _, oid := range smallObjectIDs {
 		header, err := readBatchHeader(reader)
 		if err != nil {
-			return nil, fmt.Errorf("read git cat-file header for %s: %w", oid, err)
+			return fmt.Errorf("read git cat-file header for %s: %w", oid, err)
 		}
 		if strings.HasSuffix(header, " missing") {
 			continue
 		}
 		fields := strings.Fields(header)
-		if len(fields) < 3 || fields[1] != "blob" {
-			continue
+		if len(fields) != 3 || fields[0] != oid || fields[1] != "blob" {
+			return fmt.Errorf("unexpected git cat-file blob header %q for %s", header, oid)
 		}
 		size, err := strconv.Atoi(fields[2])
 		if err != nil || size < 0 || int64(size) > MaxPointerFileBytes {
-			return nil, fmt.Errorf("unexpected git cat-file object size in header %q", header)
+			return fmt.Errorf("unexpected git cat-file object size in header %q", header)
 		}
-		payload := make([]byte, size)
+		payload := buffer[:size]
 		if _, err := io.ReadFull(reader, payload); err != nil {
-			return nil, fmt.Errorf("read git blob %s: %w", oid, err)
+			return fmt.Errorf("read git blob %s: %w", oid, err)
 		}
 		if err := consumeBatchSeparator(reader); err != nil {
-			return nil, fmt.Errorf("read git blob separator %s: %w", oid, err)
+			return fmt.Errorf("read git blob separator %s: %w", oid, err)
 		}
-		blobs[oid] = string(payload)
+		visit(oid, payload)
 	}
-	return blobs, nil
+	_, err = io.Copy(io.Discard, reader)
+	return err
 }
 
 func runGitBatchCommand(ctx context.Context, repoDir, batchMode string, objectIDs []string) (string, error) {
@@ -542,7 +566,7 @@ func readRefBlobsBatch(ctx context.Context, repoDir, ref string, paths []string)
 	return blobs, nil
 }
 
-func readBatchHeader(r *bytes.Reader) (string, error) {
+func readBatchHeader(r io.ByteReader) (string, error) {
 	var line []byte
 	for {
 		b, err := r.ReadByte()
@@ -568,7 +592,7 @@ func parseBatchHeaderSize(header string) (int, error) {
 	return size, nil
 }
 
-func consumeBatchSeparator(r *bytes.Reader) error {
+func consumeBatchSeparator(r io.ByteReader) error {
 	b, err := r.ReadByte()
 	if err != nil {
 		return err

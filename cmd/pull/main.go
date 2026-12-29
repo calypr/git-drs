@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -15,10 +16,12 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/calypr/git-drs/internal/config"
 	"github.com/calypr/git-drs/internal/drslog"
 	localdrsobject "github.com/calypr/git-drs/internal/drsobject"
+	internalfilter "github.com/calypr/git-drs/internal/filter"
 	"github.com/calypr/git-drs/internal/gitrepo"
 	"github.com/calypr/git-drs/internal/lfs"
 	"github.com/calypr/git-drs/internal/lookup"
@@ -38,7 +41,10 @@ var dryRun bool
 var recursive bool
 var accessMethod string
 
-const pullDownloadBatchSize = 16
+const (
+	pullDownloadBatchSize     = 16
+	pullIndexRefreshFileLimit = 512
+)
 
 var (
 	loadCfg         = config.LoadConfig
@@ -51,6 +57,9 @@ var (
 	}
 	newHubResolver = func(ctx context.Context, endpoint, drsEndpoint string) (resolver.Resolver, error) {
 		return resolver.NewTerraHub(ctx, endpoint, drsEndpoint)
+	}
+	runPullDownloadBatch = func(ctx context.Context, session *pullDownloadSession, batch []pendingPullDownload, single bool) error {
+		return session.downloadBatch(ctx, batch, single)
 	}
 	loadWorktreeInventory = lfs.GetTrackedLfsFilesAt
 	loadWorktreeFile      = lfs.GetTrackedLfsFileAt
@@ -139,115 +148,169 @@ var Cmd = &cobra.Command{
 			return nil
 		}
 
-		cfg, err := loadCfg()
-		if err != nil {
-			return fmt.Errorf("error loading config: %v", err)
-		}
-
-		var remote config.Remote
-		if len(args) > 0 {
-			remote = config.Remote(args[0])
-		} else {
-			remote, err = resolveRemote(cfg, "")
-			if err != nil {
-				logg.Error(fmt.Sprintf("Error getting remote: %v", err))
-				return err
-			}
-		}
-
-		drsCtx, err := newRemoteClient(cfg, remote, logg)
-		if err != nil {
-			logg.Error(fmt.Sprintf("error creating DRS client: %s", err))
-			return err
-		}
-		drsCtx.CommandAccessMethod = accessMethod
-		var anvil resolver.Resolver
-		if !drsCtx.CanDownload() || !drsCtx.CanResolve() {
-			return fmt.Errorf("remote %q does not support resolving and downloading DRS objects", remote)
-		}
-		if drsCtx.IsReadOnly() {
-			if drsCtx.HubEndpoint != "" {
-				anvil, err = newHubResolver(ctx, drsCtx.HubEndpoint, drsCtx.Endpoint)
-			} else {
-				anvil, err = newAnVILResolver(ctx, drsCtx.Endpoint)
-			}
-			if err != nil {
-				return err
-			}
-			if method, ok := strictAccessMethod(accessMethod, drsCtx.AccessMethodPolicy); ok {
-				return fmt.Errorf("access-method requirement %q cannot be enforced for read-only AnVIL remotes", method)
-			}
-		}
-
-		progress := transferprogress.NewPull(os.Stderr)
-		progress.OnPlan(toPullFiles(pointers))
-		progress.StartHeartbeat()
-		defer func() {
-			if finishErr := progress.Finish(); retErr == nil && finishErr != nil {
-				retErr = fmt.Errorf("finalize pull progress: %w", finishErr)
-			}
-		}()
-
 		objectsRoot, err := lfs.ResolveObjectsRoot(ctx)
 		if err != nil {
 			return fmt.Errorf("failed to resolve LFS objects root: %w", err)
 		}
 		worktreeRoot := inventoryRoot
-		drsCtx.LFSObjectsRoot = objectsRoot
-		drsCtx.RepositoryRoot = worktreeRoot
-		pendingDownloads := make([]pendingPullDownload, 0, len(pointers))
-		seenMissing := make(map[string]struct{}, len(pointers))
-		for _, f := range pointers {
-			if _, seen := seenMissing[f.Oid]; seen {
-				continue
+		progress := transferprogress.NewPull(os.Stderr)
+		progress.OnPlan(toPullFiles(pointers))
+		progress.StartHeartbeat()
+		progress.OnStage("Checking local object cache")
+		defer func() {
+			if finishErr := progress.Finish(); retErr == nil && finishErr != nil {
+				retErr = fmt.Errorf("finalize pull progress: %w", finishErr)
 			}
-			cachePath, err := lfs.ObjectPath(objectsRoot, f.Oid)
-			if err != nil {
-				return fmt.Errorf("failed to resolve LFS object path for %s: %w", f.Oid, err)
-			}
-			if _, err := os.Stat(cachePath); err == nil {
-				progress.OnStage("Verifying cached file")
-			}
-			state, err := inspectCachedPointer(cachePath, f)
-			if err == nil && state.complete {
-				continue
-			} else if err != nil {
-				return fmt.Errorf("failed to stat cached object for %s: %w", f.Oid, err)
-			}
-			seenMissing[f.Oid] = struct{}{}
-			pendingDownloads = append(pendingDownloads, pendingPullDownload{file: f, cachePath: cachePath, initial: state})
+		}()
+		plan, err := planPullSources(ctx, worktreeRoot, objectsRoot, pointers)
+		if err != nil {
+			return err
 		}
+		if len(plan.pendingDownloads) == 0 && !hasPlaceholderPointer(plan.cachedFiles) && alreadyHydratedInGit(ctx, pointers, worktreeRoot) {
+			for _, file := range pointers {
+				progress.OnCompleted(toPullFile(file))
+			}
+			return nil
+		}
+		var pendingIndexFiles []pointerFile
+		var pendingIndexReceipts []internalfilter.IndexRefreshReceipt
+		flushPendingIndex := func(flushCtx context.Context) error {
+			if len(pendingIndexFiles) == 0 {
+				return nil
+			}
+			progress.OnIndexRefreshStart()
+			if err := refreshPullFiles(flushCtx, worktreeRoot, pendingIndexFiles, pendingIndexReceipts); err != nil {
+				return err
+			}
+			pendingIndexFiles = nil
+			pendingIndexReceipts = nil
+			return nil
+		}
+		defer func() {
+			if len(pendingIndexFiles) == 0 {
+				return
+			}
+			flushCtx := ctx
+			var cancel context.CancelFunc
+			if ctx.Err() != nil {
+				flushCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+			}
+			if err := flushPendingIndex(flushCtx); err != nil {
+				refreshErr := fmt.Errorf("refresh Git index for completed pull batches: %w", err)
+				if retErr == nil {
+					retErr = refreshErr
+				} else {
+					retErr = errors.Join(retErr, refreshErr)
+				}
+			}
+		}()
+
+		var drsCtx *remoteruntime.GitContext
+		var anvil resolver.Resolver
+		// Cached payloads still need the remote's checkout mode (for example,
+		// AnVIL files must remain read-only). Only an all-worktree reuse can
+		// safely finish without constructing the configured remote.
+		needsRemote := len(plan.pendingDownloads) > 0 || len(plan.cachedFiles) > 0
+		if needsRemote {
+			cfg, err := loadCfg()
+			if err != nil {
+				return fmt.Errorf("error loading config: %v", err)
+			}
+			var remote config.Remote
+			if len(args) > 0 {
+				remote = config.Remote(args[0])
+			} else {
+				remote, err = resolveRemote(cfg, "")
+				if err != nil {
+					logg.Error(fmt.Sprintf("Error getting remote: %v", err))
+					return err
+				}
+			}
+			drsCtx, err = newRemoteClient(cfg, remote, logg)
+			if err != nil {
+				logg.Error(fmt.Sprintf("error creating DRS client: %s", err))
+				return err
+			}
+			drsCtx.CommandAccessMethod = accessMethod
+			if !drsCtx.CanDownload() || !drsCtx.CanResolve() {
+				return fmt.Errorf("remote %q does not support resolving and downloading DRS objects", remote)
+			}
+			if drsCtx.IsReadOnly() {
+				if drsCtx.HubEndpoint != "" {
+					anvil, err = newHubResolver(ctx, drsCtx.HubEndpoint, drsCtx.Endpoint)
+				} else {
+					anvil, err = newAnVILResolver(ctx, drsCtx.Endpoint)
+				}
+				if err != nil {
+					return err
+				}
+				if method, ok := strictAccessMethod(accessMethod, drsCtx.AccessMethodPolicy); ok {
+					return fmt.Errorf("access-method requirement %q cannot be enforced for read-only AnVIL remotes", method)
+				}
+			}
+			drsCtx.LFSObjectsRoot = objectsRoot
+			drsCtx.RepositoryRoot = worktreeRoot
+		}
+
 		session := pullDownloadSession{
 			drs: drsCtx, anvil: anvil, progress: progress,
 			results: make(map[string]pullDownloadResult),
 		}
-		single := len(pendingDownloads) == 1
-		for batch := range slices.Chunk(pendingDownloads, pullDownloadBatchSize) {
-			if err := session.downloadBatch(ctx, batch, single); err != nil {
-				return err
+		readOnly := drsCtx != nil && drsCtx.IsReadOnly()
+		if len(plan.pendingDownloads) == 0 && alreadyHydratedInGit(ctx, pointers, worktreeRoot) {
+			if hasPlaceholderPointer(plan.cachedFiles) {
+				if err := savePlaceholderChecksums(ctx, drsCtx, plan.cachedFiles, session.results, objectsRoot, gitPaths.DRSObjectsDir()); err != nil {
+					return err
+				}
 			}
-		}
-		if err := savePlaceholderChecksums(ctx, drsCtx, pointers, session.results, objectsRoot, gitPaths.DRSObjectsDir()); err != nil {
-			return err
-		}
-		if !session.needsCheckoutVerification() && alreadyHydratedInGit(ctx, pointers, worktreeRoot) {
-			for _, f := range pointers {
-				progress.OnCompleted(toPullFile(f))
+			for _, file := range pointers {
+				progress.OnCompleted(toPullFile(file))
 			}
 			return nil
 		}
-
-		readOnly := drsCtx.IsReadOnly()
-		receipts, err := checkoutDownloadedFiles(ctx, pointers, progress, readOnly, objectsRoot, session.results)
-		if err != nil {
-			return err
+		if len(plan.cachedFiles) > 0 {
+			if err := finishCachedPullFiles(ctx, drsCtx, plan.cachedFiles, &session, objectsRoot, gitPaths.DRSObjectsDir(), worktreeRoot, readOnly); err != nil {
+				return err
+			}
 		}
-		progress.OnIndexRefreshStart()
-		if err := refreshGitIndexForHydratedFiles(ctx, worktreeRoot, pointers, receipts); err != nil {
-			return err
+		if len(plan.worktreeFiles) > 0 {
+			progress.OnIndexRefreshStart()
+			if err := refreshPullFiles(ctx, worktreeRoot, plan.worktreeFiles, plan.worktreeReceipts); err != nil {
+				return err
+			}
+			for _, file := range plan.worktreeFiles {
+				progress.OnCompleted(toPullFile(file))
+			}
 		}
-		for _, f := range pointers {
-			progress.OnCompleted(toPullFile(f))
+		single := len(plan.pendingDownloads) == 1
+		pointersByOID := groupPullPointersByOID(pointers)
+		verifiedWorktreePaths := make(map[string]struct{}, len(plan.worktreeFiles))
+		for _, file := range plan.worktreeFiles {
+			verifiedWorktreePaths[file.Name] = struct{}{}
+		}
+		for batch := range slices.Chunk(plan.pendingDownloads, pullDownloadBatchSize) {
+			if err := runPullDownloadBatch(ctx, &session, batch, single); err != nil {
+				return err
+			}
+			batchFiles := filesForPendingPulls(pointersByOID, batch, verifiedWorktreePaths)
+			receipts, err := hydrateCachedPullFiles(ctx, drsCtx, batchFiles, &session, objectsRoot, gitPaths.DRSObjectsDir(), readOnly)
+			if err != nil {
+				return err
+			}
+			pendingIndexFiles = append(pendingIndexFiles, batchFiles...)
+			pendingIndexReceipts = append(pendingIndexReceipts, receipts...)
+			for _, file := range batchFiles {
+				progress.OnCompleted(toPullFile(file))
+			}
+			if len(pendingIndexFiles) >= pullIndexRefreshFileLimit {
+				if err := flushPendingIndex(ctx); err != nil {
+					return err
+				}
+			}
+		}
+		if err := flushPendingIndex(ctx); err != nil {
+			return err
 		}
 
 		return nil
@@ -278,6 +341,123 @@ type pointerFile struct {
 	Size        int64
 	SHA256      string
 	Placeholder bool
+}
+
+type pullSourcePlan struct {
+	cachedFiles      []pointerFile
+	worktreeFiles    []pointerFile
+	worktreeReceipts []internalfilter.IndexRefreshReceipt
+	pendingDownloads []pendingPullDownload
+}
+
+func planPullSources(ctx context.Context, worktreeRoot, objectsRoot string, pointers []pointerFile) (pullSourcePlan, error) {
+	plan := pullSourcePlan{}
+	uncached := make([]pendingPullDownload, 0, len(pointers))
+	for _, file := range pointers {
+		cachePath, err := lfs.ObjectPath(objectsRoot, file.Oid)
+		if err != nil {
+			return plan, fmt.Errorf("failed to resolve LFS object path for %s: %w", file.Oid, err)
+		}
+		state, err := inspectCachedPointer(cachePath, file)
+		if err != nil {
+			return plan, fmt.Errorf("failed to inspect cached object for %s: %w", file.Oid, err)
+		}
+		if state.complete {
+			plan.cachedFiles = append(plan.cachedFiles, file)
+			continue
+		}
+		uncached = append(uncached, pendingPullDownload{file: file, cachePath: cachePath, initial: state})
+	}
+
+	uncachedFiles := make([]pointerFile, 0, len(uncached))
+	for _, pending := range uncached {
+		uncachedFiles = append(uncachedFiles, pending.file)
+	}
+	worktreeReceipts, err := verifiedHydratedWorktreeReceipts(ctx, worktreeRoot, uncachedFiles)
+	if err != nil {
+		return plan, err
+	}
+	seenPending := make(map[string]struct{}, len(uncached))
+	for _, pending := range uncached {
+		if receipt, ok := worktreeReceipts[pending.file.Name]; ok {
+			plan.worktreeFiles = append(plan.worktreeFiles, pending.file)
+			plan.worktreeReceipts = append(plan.worktreeReceipts, receipt)
+			continue
+		}
+		if _, seen := seenPending[pending.file.Oid]; seen {
+			continue
+		}
+		seenPending[pending.file.Oid] = struct{}{}
+		plan.pendingDownloads = append(plan.pendingDownloads, pending)
+	}
+	return plan, nil
+}
+
+func hasPlaceholderPointer(files []pointerFile) bool {
+	for _, file := range files {
+		if file.Placeholder {
+			return true
+		}
+	}
+	return false
+}
+
+func groupPullPointersByOID(files []pointerFile) map[string][]pointerFile {
+	byOID := make(map[string][]pointerFile, len(files))
+	for _, file := range files {
+		byOID[file.Oid] = append(byOID[file.Oid], file)
+	}
+	return byOID
+}
+
+func filesForPendingPulls(byOID map[string][]pointerFile, pending []pendingPullDownload, verifiedWorktreePaths map[string]struct{}) []pointerFile {
+	selected := make([]pointerFile, 0, len(pending))
+	seen := make(map[string]struct{}, len(pending))
+	for _, item := range pending {
+		if _, ok := seen[item.file.Oid]; ok {
+			continue
+		}
+		seen[item.file.Oid] = struct{}{}
+		for _, file := range byOID[item.file.Oid] {
+			if _, alreadyHydrated := verifiedWorktreePaths[file.Name]; !alreadyHydrated {
+				selected = append(selected, file)
+			}
+		}
+	}
+	return selected
+}
+
+func hydrateCachedPullFiles(ctx context.Context, drsCtx *remoteruntime.GitContext, files []pointerFile, session *pullDownloadSession, objectsRoot, drsObjectsRoot string, readOnly bool) ([]internalfilter.IndexRefreshReceipt, error) {
+	if err := savePlaceholderChecksums(ctx, drsCtx, files, session.results, objectsRoot, drsObjectsRoot); err != nil {
+		return nil, err
+	}
+	receipts, err := checkoutDownloadedFiles(ctx, files, session.progress, readOnly, objectsRoot, session.results)
+	if err != nil {
+		return nil, err
+	}
+	return receipts, nil
+}
+
+func finishCachedPullFiles(ctx context.Context, drsCtx *remoteruntime.GitContext, files []pointerFile, session *pullDownloadSession, objectsRoot, drsObjectsRoot, worktreeRoot string, readOnly bool) error {
+	receipts, err := hydrateCachedPullFiles(ctx, drsCtx, files, session, objectsRoot, drsObjectsRoot, readOnly)
+	if err != nil {
+		return err
+	}
+	session.progress.OnIndexRefreshStart()
+	if err := refreshPullFiles(ctx, worktreeRoot, files, receipts); err != nil {
+		return err
+	}
+	for _, file := range files {
+		session.progress.OnCompleted(toPullFile(file))
+	}
+	return nil
+}
+
+func refreshPullFiles(ctx context.Context, worktreeRoot string, files []pointerFile, receipts []internalfilter.IndexRefreshReceipt) error {
+	if len(files) == 0 {
+		return nil
+	}
+	return refreshGitIndexForHydratedFiles(ctx, worktreeRoot, files, receipts)
 }
 
 func collectPointerFiles(inventory map[string]lfs.LfsFileInfo, patterns []string, drsObjectsRoot string) []pointerFile {

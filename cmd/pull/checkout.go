@@ -158,6 +158,58 @@ func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress 
 	return receipts, nil
 }
 
+// verifiedHydratedWorktreeReceipts identifies selected paths that already hold
+// the payload named by their pointer. It only accepts paths with a trusted
+// SHA-256 (from the pointer or its DRS metadata), and it verifies that the
+// indexed pointer still matches before allowing an index refresh.
+func verifiedHydratedWorktreeReceipts(ctx context.Context, worktreeRoot string, files []pointerFile) (map[string]internalfilter.IndexRefreshReceipt, error) {
+	paths := make([]string, 0, len(files))
+	for _, file := range files {
+		if file.Name != "" && expectedPointerSHA256(file) != "" {
+			paths = append(paths, file.Name)
+		}
+	}
+	receipts := make(map[string]internalfilter.IndexRefreshReceipt, len(paths))
+	if len(paths) == 0 {
+		return receipts, nil
+	}
+	indexed, err := lfs.ReadIndexPointers(ctx, worktreeRoot, paths)
+	if err != nil {
+		return nil, fmt.Errorf("failed to inspect indexed checkout pointers: %w", err)
+	}
+	byPath := make(map[string]pointerFile, len(files))
+	for _, file := range files {
+		byPath[file.Name] = file
+	}
+	for _, name := range paths {
+		file := byPath[name]
+		indexPointer, ok := indexed[name]
+		if !ok || !indexedCheckoutPointerMatches(indexPointer.Info, file) {
+			continue
+		}
+		worktreePath, err := gitrepo.SafeWorktreePath(worktreeRoot, name)
+		if err != nil {
+			continue
+		}
+		before, err := os.Lstat(worktreePath)
+		if err != nil || !before.Mode().IsRegular() || before.Size() != file.Size {
+			continue
+		}
+		if err := verifyPointerAtPath(worktreePath, file); err != nil {
+			continue
+		}
+		after, err := os.Lstat(worktreePath)
+		if err != nil || !internalfilter.SameIndexRefreshFile(before, after) {
+			continue
+		}
+		receipt, ok := internalfilter.NewIndexRefreshReceipt(name, file.Oid, expectedPointerSHA256(file), file.Size, after)
+		if ok {
+			receipts[name] = receipt
+		}
+	}
+	return receipts, nil
+}
+
 type checkoutProgressWriter struct {
 	ctx        context.Context
 	dst        io.Writer

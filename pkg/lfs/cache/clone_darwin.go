@@ -22,7 +22,7 @@ func cloneRegularFile(src *os.File, path string, info os.FileInfo) (*os.File, er
 		return nil, unix.ENOTSUP
 	}
 
-	if err := unix.Fclonefileat(fd, unix.AT_FDCWD, path, unix.CLONE_NOOWNERCOPY); err != nil {
+	if err := unix.Fclonefileat(fd, unix.AT_FDCWD, path, unix.CLONE_NOFOLLOW); err != nil {
 		return nil, err
 	}
 	if err := os.Chmod(path, 0o600); err != nil {

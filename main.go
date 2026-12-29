@@ -10,7 +10,6 @@ import (
 
 	"github.com/calypr/git-drs/cmd"
 	"github.com/calypr/git-drs/cmd/credentialhelper"
-	"github.com/calypr/git-drs/cmd/dedup"
 	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
 )
@@ -31,6 +30,22 @@ func run() int {
 	return executeCommand(root)
 }
 
+// exitStatus maps a command error onto a process exit status, translating the
+// exit status of a failed child process. Cobra has already reported the error.
+func exitStatus(err error) int {
+	if err == nil {
+		return 0
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			return 128 + int(status.Signal())
+		}
+		return exitErr.ExitCode()
+	}
+	return 1
+}
+
 func executeCommand(root *cobra.Command) int {
 	defer logger.Close()
 	logStarted := false
@@ -43,7 +58,7 @@ func executeCommand(root *cobra.Command) int {
 		logStarted = true
 	}
 	root.PersistentPreRun = func(command *cobra.Command, _ []string) {
-		if command.Name() != "version" && command != dedup.Cmd {
+		if command.Name() != "version" {
 			startLog(command)
 		}
 	}
@@ -51,16 +66,6 @@ func executeCommand(root *cobra.Command) int {
 	command, err := root.ExecuteC()
 	if err == nil {
 		return 0
-	}
-	if command == dedup.Cmd {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-				return 128 + int(status.Signal())
-			}
-			return exitErr.ExitCode()
-		}
-		return 1
 	}
 	if !logStarted {
 		startLog(command)

@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/calypr/git-drs/internal/gitrepo"
+	"github.com/calypr/git-drs/pkg/gitrepo"
 )
 
 func TestGitPathspecBatchesRespectLimitsAndLiteralPaths(t *testing.T) {

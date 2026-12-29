@@ -638,7 +638,7 @@ func TestSyncObjectsResumesRetargetedUploadFromTargetReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt := &pushRuntime{
-		API:            &remoteruntime.GitContext{Client: client, Endpoint: "http://example.test", Organization: "org", ProjectId: "project"},
+		API:            &remote.GitContext{Client: client, Endpoint: "http://example.test", Organization: "org", ProjectId: "project"},
 		Logger:         drslog.NewNoOpLogger(),
 		Scope:          pushScope{Organization: "org", Project: "project", Bucket: "bucket"},
 		DRSObjectsRoot: objectsRoot,

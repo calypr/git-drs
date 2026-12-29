@@ -3,6 +3,8 @@ package progress
 import (
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"sync"
 
 	"github.com/calypr/git-drs/pkg/transfer/upload"
@@ -12,7 +14,6 @@ type uploadFileProgress struct {
 	path      string
 	total     int64
 	current   int64
-	started   bool
 	completed bool
 }
 
@@ -32,7 +33,8 @@ type UploadProgressRenderer struct {
 	plan       upload.UploadPlanSummary
 	metadata   metadataProgress
 	files      map[string]*uploadFileProgress
-	fileOrder  []string
+	active     map[string]*uploadFileProgress
+	completed  int
 }
 
 func NewUpload(out io.Writer) *UploadProgressRenderer {
@@ -43,21 +45,34 @@ func NewUpload(out io.Writer) *UploadProgressRenderer {
 }
 
 func (r *UploadProgressRenderer) renderLocked(force bool) {
-	if r.err != nil {
-		return
+	if r.err == nil {
+		r.err = r.base.Render(force, r.frame)
 	}
-	lines := make([]string, 0, len(r.fileOrder)+1)
-	if r.metadata.total > 0 {
+}
+
+func (r *UploadProgressRenderer) frame() []string {
+	lines := make([]string, 0, maxActiveRows+4)
+	if r.metadata.total > 0 && !r.metadata.done {
 		lines = append(lines, r.renderMetadataLine())
 	}
-	for idx, oid := range r.fileOrder {
-		file := r.files[oid]
-		if file == nil {
-			continue
-		}
-		lines = append(lines, r.renderLine(idx, len(r.fileOrder), file))
+	ids := slices.Sorted(maps.Keys(r.active))
+	for _, id := range ids[:min(len(ids), maxActiveRows)] {
+		lines = append(lines, r.renderLine(r.active[id]))
 	}
-	r.err = r.base.Render(force, lines)
+	if hidden := len(ids) - maxActiveRows; hidden > 0 {
+		lines = append(lines, fmt.Sprintf("%d more active", hidden))
+	}
+	if queued := len(r.files) - len(r.active) - r.completed; queued > 0 {
+		lines = append(lines, fmt.Sprintf("%s queued for upload", fileCount(queued)))
+	}
+	if r.completed > 0 {
+		lines = append(lines, r.summary())
+	}
+	return lines
+}
+
+func (r *UploadProgressRenderer) summary() string {
+	return fmt.Sprintf("Push · %d/%d files uploaded", r.completed, len(r.files))
 }
 
 func (r *UploadProgressRenderer) OnMetadataPlan(plan upload.MetadataPlanSummary) {
@@ -107,13 +122,13 @@ func (r *UploadProgressRenderer) OnUploadPlan(plan upload.UploadPlanSummary) {
 	r.planned = plan.TotalFiles > 0
 	r.hadUploads = r.hadUploads || r.planned
 	r.files = make(map[string]*uploadFileProgress, len(plan.Files))
-	r.fileOrder = r.fileOrder[:0]
+	r.active = make(map[string]*uploadFileProgress)
+	r.completed = 0
 	for _, file := range plan.Files {
 		r.files[file.OID] = &uploadFileProgress{
 			path:  file.Path,
 			total: file.Bytes,
 		}
-		r.fileOrder = append(r.fileOrder, file.OID)
 	}
 	if r.planned {
 		r.renderLocked(true)
@@ -140,11 +155,12 @@ func (r *UploadProgressRenderer) OnUploadProgress(ev upload.UploadProgressEvent)
 	if ev.BytesSoFar > file.current {
 		file.current = ev.BytesSoFar
 	}
-	if ev.Phase == upload.UploadProgressUploading {
-		file.started = true
+	if ev.Phase == upload.UploadProgressUploading && !file.completed {
+		r.active[ev.OID] = file
 	}
 	if ev.Phase == upload.UploadProgressCompleted && !file.completed {
-		file.started = true
+		delete(r.active, ev.OID)
+		r.completed++
 		file.completed = true
 		if file.total > 0 {
 			file.current = file.total
@@ -160,16 +176,12 @@ func (r *UploadProgressRenderer) Finish() error {
 	if !r.planned && r.metadata.total == 0 {
 		return r.err
 	}
-	lines := make([]string, 0, len(r.fileOrder))
+	var lines []string
 	if r.metadata.total > 0 {
-		lines = append(lines, r.renderMetadataLine())
+		lines = append(lines, fmt.Sprintf("Push · %d/%d metadata records registered", r.metadata.completed, r.metadata.total))
 	}
-	for idx, oid := range r.fileOrder {
-		file := r.files[oid]
-		if file == nil {
-			continue
-		}
-		lines = append(lines, r.renderLine(idx, len(r.fileOrder), file))
+	if r.planned {
+		lines = append(lines, r.summary())
 	}
 	if r.err == nil {
 		r.err = r.base.Finish(lines)
@@ -191,33 +203,16 @@ func (r *UploadProgressRenderer) Err() error {
 	return r.err
 }
 
-func (r *UploadProgressRenderer) renderLine(_ int, _ int, file *uploadFileProgress) string {
+func (r *UploadProgressRenderer) renderLine(file *uploadFileProgress) string {
 	label := "preparing upload"
-	if file != nil && file.path != "" {
-		label = TrimLabel(file.path, 48)
+	if file.path != "" {
+		label = TrimLabel(file.path, 40)
 	}
-	prefix := ""
-	if file != nil {
-		switch {
-		case file.started && !file.completed:
-			prefix = r.base.Spinner() + " "
-		}
-	}
-
-	current := int64(0)
-	totalBytes := int64(0)
-	completed := false
-	if file != nil {
-		current = file.current
-		totalBytes = file.total
-		completed = file.completed
-	}
-	displayCurrent := VisibleProgressBytes(current, totalBytes, completed)
-	bar := RenderProgressBar(displayCurrent, totalBytes, 24)
-	pct := RenderPercentCapped(displayCurrent, totalBytes, completed)
-	bytesLabel := RenderByteProgress(displayCurrent, totalBytes, completed)
-
-	return fmt.Sprintf("%s%s %s %s %s", prefix, label, bar, pct, bytesLabel)
+	current := VisibleProgressBytes(file.current, file.total, false)
+	bar := RenderProgressBar(current, file.total, 24)
+	pct := RenderPercentCapped(current, file.total, false)
+	bytesLabel := RenderByteProgress(current, file.total, false)
+	return fmt.Sprintf("%s%s %s %s %s", r.base.Spinner(), label, bar, pct, bytesLabel)
 }
 
 func (r *UploadProgressRenderer) renderMetadataLine() string {
@@ -231,7 +226,7 @@ func (r *UploadProgressRenderer) renderMetadataLine() string {
 	}
 	prefix := ""
 	if r.metadata.active && !r.metadata.done {
-		prefix = r.base.Spinner() + " "
+		prefix = r.base.Spinner()
 	}
 	bar := RenderProgressBar(int64(completed), int64(total), 24)
 	pct := RenderPercent(int64(completed), int64(total))

@@ -3,6 +3,8 @@ package progress
 import (
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 )
@@ -28,8 +30,9 @@ const (
 	pullProgressVerifying           pullProgressPhase = "verifying"
 	pullProgressExisting            pullProgressPhase = "existing"
 	pullProgressCheckingOut         pullProgressPhase = "checking_out"
-	pullProgressIndexing            pullProgressPhase = "indexing"
+	pullProgressCheckedOut          pullProgressPhase = "checked_out"
 	pullProgressCompleted           pullProgressPhase = "completed"
+	pullProgressFailed              pullProgressPhase = "failed"
 )
 
 type pullFileProgress struct {
@@ -48,13 +51,19 @@ type PullProgressRenderer struct {
 	err               error
 	planned           bool
 	files             map[string]*pullFileProgress
-	fileOrder         []string
+	active            map[string]*pullFileProgress
+	completed         int
+	failed            int
+	checkedOut        int
+	downloadPlan      bool
+	indexing          bool
 	mu                sync.Mutex
 	stopHeartbeat     chan struct{}
 	heartbeatDone     chan struct{}
 	now               func() time.Time
 	heartbeatInterval time.Duration
 	stage             string
+	stageSince        time.Time
 }
 
 func NewPull(out io.Writer) *PullProgressRenderer {
@@ -94,35 +103,70 @@ func (r *PullProgressRenderer) StartHeartbeat() {
 }
 
 func (r *PullProgressRenderer) render(force bool) {
-	if r.err != nil {
-		return
+	if r.err == nil {
+		r.err = r.base.Render(force, r.frame)
 	}
-	lines := make([]string, 0, len(r.fileOrder))
-	for _, id := range r.fileOrder {
-		item := r.files[id]
-		if item == nil {
-			continue
+}
+
+func (r *PullProgressRenderer) frame() []string {
+	lines := make([]string, 0, maxActiveRows+4)
+	names := slices.Sorted(maps.Keys(r.active))
+	for _, name := range names[:min(len(names), maxActiveRows)] {
+		lines = append(lines, r.renderLine(r.active[name]))
+	}
+	if hidden := len(names) - maxActiveRows; hidden > 0 {
+		lines = append(lines, fmt.Sprintf("%d more active", hidden))
+	}
+	pending := len(r.files) - len(r.active) - r.completed - r.failed - r.checkedOut
+	switch {
+	case r.indexing:
+		lines = append(lines, r.base.Spinner()+"Refreshing Git index")
+	case r.stage != "" && pending > 0:
+		stage := fmt.Sprintf("%s%s (%s)", r.base.Spinner(), r.stage, r.elapsed(r.stageSince))
+		if !r.downloadPlan {
+			stage += " · " + fileCount(pending)
 		}
-		lines = append(lines, r.renderLine(item))
+		lines = append(lines, stage)
 	}
-	r.err = r.base.Render(force, lines)
+	if r.downloadPlan && pending > 0 {
+		lines = append(lines, fmt.Sprintf("%s queued for download", fileCount(pending)))
+	}
+	if r.completed > 0 || r.failed > 0 || r.checkedOut > 0 {
+		summary := r.summary()
+		if r.checkedOut > 0 {
+			summary += fmt.Sprintf(" · %d checked out", r.checkedOut)
+		}
+		lines = append(lines, summary)
+	}
+	return lines
+}
+
+func fileCount(n int) string {
+	if n == 1 {
+		return "1 file"
+	}
+	return fmt.Sprintf("%d files", n)
+}
+
+func (r *PullProgressRenderer) summary() string {
+	summary := fmt.Sprintf("Pull · %d/%d files complete", r.completed, len(r.files))
+	if r.failed > 0 {
+		summary += fmt.Sprintf(" · %d failed", r.failed)
+	}
+	return summary
 }
 
 func (r *PullProgressRenderer) OnPlan(files []PullFile) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.planned = len(files) > 0
-	r.stage = "Checking local object cache"
+	r.stage, r.stageSince = "Checking local object cache", r.now()
 	r.files = make(map[string]*pullFileProgress, len(files))
-	r.fileOrder = r.fileOrder[:0]
+	r.active = make(map[string]*pullFileProgress)
+	r.completed, r.failed, r.checkedOut = 0, 0, 0
+	r.downloadPlan, r.indexing = false, false
 	for _, file := range files {
-		r.files[file.Name] = &pullFileProgress{
-			path:       file.Name,
-			total:      file.Size,
-			phase:      pullProgressPending,
-			phaseSince: r.now(),
-		}
-		r.fileOrder = append(r.fileOrder, file.Name)
+		r.files[file.Name] = &pullFileProgress{path: file.Name, total: file.Size, phase: pullProgressPending}
 	}
 	if r.planned {
 		r.render(true)
@@ -132,13 +176,21 @@ func (r *PullProgressRenderer) OnPlan(files []PullFile) {
 func (r *PullProgressRenderer) OnStage(stage string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.stage = stage
-	for _, item := range r.files {
-		if item.phase == pullProgressPending {
-			item.phaseSince = r.now()
-		}
-	}
+	r.stage, r.stageSince = stage, r.now()
 	r.render(false)
+}
+
+func (r *PullProgressRenderer) OnDownloadPlan() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.downloadPlan = true
+	r.stage = ""
+	r.render(false)
+}
+
+func (r *PullProgressRenderer) activate(item *pullFileProgress, phase pullProgressPhase) {
+	r.active[item.path] = item
+	item.phase, item.phaseSince = phase, r.now()
 }
 
 func (r *PullProgressRenderer) OnDownloadStart(file PullFile) {
@@ -155,9 +207,8 @@ func (r *PullProgressRenderer) OnDownloadStart(file PullFile) {
 	if file.Size > 0 {
 		item.total = file.Size
 	}
-	item.phase = pullProgressResolving
+	r.activate(item, pullProgressResolving)
 	item.verified = 0
-	item.phaseSince = r.now()
 	item.lastBytes = time.Time{}
 	r.render(false)
 }
@@ -208,8 +259,7 @@ func (r *PullProgressRenderer) OnExternalTransferStart(file PullFile) {
 	if item == nil || !r.planned {
 		return
 	}
-	item.phase = pullProgressExternal
-	item.phaseSince = r.now()
+	r.activate(item, pullProgressExternal)
 	r.render(false)
 }
 
@@ -230,6 +280,7 @@ func (r *PullProgressRenderer) OnDownloadProgress(id string, bytesSoFar int64, t
 		item.current = bytesSoFar
 		item.lastBytes = r.now()
 	}
+	r.active[id] = item
 	item.phase = pullProgressDownloading
 	if item.total > 0 && item.current >= item.total {
 		item.phase = pullProgressVerificationPending
@@ -247,8 +298,7 @@ func (r *PullProgressRenderer) OnVerificationProgress(id string, bytesSoFar int6
 		return
 	}
 	if item.phase != pullProgressVerifying {
-		item.phase = pullProgressVerifying
-		item.phaseSince = r.now()
+		r.activate(item, pullProgressVerifying)
 	}
 	item.verified = bytesSoFar
 	r.render(false)
@@ -264,8 +314,7 @@ func (r *PullProgressRenderer) OnCheckoutStart(file PullFile) {
 	if !ok {
 		return
 	}
-	item.phase = pullProgressCheckingOut
-	item.phaseSince = r.now()
+	r.activate(item, pullProgressCheckingOut)
 	item.checkedOut = 0
 	if item.total == 0 && file.Size > 0 {
 		item.total = file.Size
@@ -280,10 +329,9 @@ func (r *PullProgressRenderer) OnExistingFileVerificationStart(file PullFile) {
 	if item == nil || !r.planned {
 		return
 	}
-	item.phase = pullProgressExisting
-	item.phaseSince = r.now()
+	r.activate(item, pullProgressExisting)
 	item.verified = 0
-	r.render(true)
+	r.render(false)
 }
 
 func (r *PullProgressRenderer) OnExistingFileProgress(id string, bytesSoFar int64) {
@@ -308,42 +356,57 @@ func (r *PullProgressRenderer) OnCheckoutProgress(id string, bytesSoFar int64) {
 	r.render(false)
 }
 
+func (r *PullProgressRenderer) OnCheckoutFinished(file PullFile) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if item := r.files[file.Name]; item != nil && item.phase != pullProgressCheckedOut {
+		delete(r.active, file.Name)
+		item.phase = pullProgressCheckedOut
+		r.checkedOut++
+	}
+}
+
 func (r *PullProgressRenderer) OnIndexRefreshStart() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, item := range r.files {
-		item.phase = pullProgressIndexing
-		item.phaseSince = r.now()
-	}
-	r.render(true)
+	r.indexing = true
+	r.render(false)
+}
+
+func (r *PullProgressRenderer) OnIndexRefreshEnd() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.indexing = false
 }
 
 func (r *PullProgressRenderer) OnCompleted(file PullFile) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.planned {
-		return
+	if item := r.files[file.Name]; item != nil && item.phase != pullProgressCompleted {
+		r.settle(item, pullProgressCompleted)
+		r.completed++
+		r.render(false)
 	}
-	item, ok := r.files[file.Name]
-	if !ok {
-		return
-	}
-	if item.total == 0 && file.Size > 0 {
-		item.total = file.Size
-	}
-	if item.total > 0 {
-		item.current = item.total
-	}
-	item.phase = pullProgressCompleted
-	item.phaseSince = r.now()
-	allComplete := true
-	for _, file := range r.files {
-		if file.phase != pullProgressCompleted {
-			allComplete = false
-			break
+}
+
+func (r *PullProgressRenderer) OnBatchFailed(files []PullFile) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, file := range files {
+		if item := r.files[file.Name]; item != nil && item.phase != pullProgressCompleted && item.phase != pullProgressFailed {
+			r.settle(item, pullProgressFailed)
+			r.failed++
 		}
 	}
-	r.render(allComplete)
+	r.render(false)
+}
+
+func (r *PullProgressRenderer) settle(item *pullFileProgress, phase pullProgressPhase) {
+	delete(r.active, item.path)
+	if item.phase == pullProgressCheckedOut {
+		r.checkedOut--
+	}
+	item.phase = phase
 }
 
 func (r *PullProgressRenderer) Finish() error {
@@ -360,27 +423,12 @@ func (r *PullProgressRenderer) Finish() error {
 	if !r.planned {
 		return r.err
 	}
-	lines := make([]string, 0, len(r.fileOrder))
-	for _, id := range r.fileOrder {
-		item := r.files[id]
-		if item == nil {
-			continue
-		}
-		lines = append(lines, r.renderLine(item))
-	}
-	allComplete := true
-	for _, item := range r.files {
-		if item.phase != pullProgressCompleted {
-			allComplete = false
-			break
-		}
-	}
 	if r.err == nil {
-		if allComplete {
-			r.err = r.base.Finish(nil)
-		} else {
-			r.err = r.base.Finish(lines)
+		summary := r.summary()
+		if unfinished := len(r.files) - r.completed - r.failed; unfinished > 0 {
+			summary += fmt.Sprintf(" · %d unfinished", unfinished)
 		}
+		r.err = r.base.Finish([]string{summary})
 	}
 	r.planned = false
 	return r.err
@@ -390,14 +438,9 @@ func (r *PullProgressRenderer) renderLine(file *pullFileProgress) string {
 	if file == nil {
 		return ""
 	}
-	label := TrimLabel(file.path, 48)
-	if file.phase == pullProgressCompleted {
-		return label + ": complete"
-	}
-	prefix := r.base.Spinner() + " "
+	label := TrimLabel(file.path, 40)
+	prefix := r.base.Spinner()
 	switch file.phase {
-	case pullProgressPending:
-		return fmt.Sprintf("%s%s: %s (%s)", prefix, label, r.stage, r.elapsed(file.phaseSince))
 	case pullProgressResolving:
 		return fmt.Sprintf("%s%s: Resolving download source (%s)", prefix, label, r.elapsed(file.phaseSince))
 	case pullProgressConnecting:
@@ -414,8 +457,6 @@ func (r *PullProgressRenderer) renderLine(file *pullFileProgress) string {
 		return fmt.Sprintf("%s%s %s %s %s checking existing file (%s)", prefix, label, RenderProgressBar(file.verified, file.total, 24), RenderPercent(file.verified, file.total), RenderByteProgress(file.verified, file.total, false), r.elapsed(file.phaseSince))
 	case pullProgressCheckingOut:
 		return fmt.Sprintf("%s%s %s %s %s checking out file (%s)", prefix, label, RenderProgressBar(file.checkedOut, file.total, 24), RenderPercent(file.checkedOut, file.total), RenderByteProgress(file.checkedOut, file.total, false), r.elapsed(file.phaseSince))
-	case pullProgressIndexing:
-		return fmt.Sprintf("%s%s: Refreshing Git index; rereading checked-out file (%s)", prefix, label, r.elapsed(file.phaseSince))
 	case pullProgressDownloading:
 		status := "downloading"
 		if !file.lastBytes.IsZero() && r.now().Sub(file.lastBytes) >= 5*time.Second {

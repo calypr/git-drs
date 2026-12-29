@@ -11,7 +11,6 @@ import (
 )
 
 func main() {
-
 	// Version only reads build metadata and needs no repository log.
 	if len(os.Args) < 2 || os.Args[1] != "version" {
 		if _, err := logger.NewLogger("", true); err != nil {

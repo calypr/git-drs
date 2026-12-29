@@ -117,7 +117,7 @@ over metadata resolution and pointer creation. It requires `drs_uri` and
 pointers or `.gitattributes`. The batch write phase is not transactional: an
 I/O error after validation can leave earlier rows written. Both modes save resolved records in the local DRS metadata directory.
 
-The separate `scripts/anvil-add-ref-commands.sh` helper consumes the AnVIL
+The separate `tests/scripts/anvil-add-ref-commands.sh` helper consumes the AnVIL
 export columns `files.drs_uri` and `files.file_name` and prints shell-escaped
 single-item `add-ref` commands. It does not execute them.
 

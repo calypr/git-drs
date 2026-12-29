@@ -1,6 +1,6 @@
 # Terra pull through DRS Hub and TDR
 
-The `Resolve through DRS Hub and TDR` CI job starts pinned public TDR and DRS Hub source revisions and runs the real `git-drs` CLI binary against them. The fixture has three DRS objects: the original test ID and two IDs used by the public [AnVIL GREGoR reference repository](https://github.com/EllrottLab/AnVIL_GREGoR_R05_GRU). All payloads are tiny synthetic text, with truthful fixture sizes and checksums; this test does not download controlled genomic data. Hub expands `drs.anv0`, selects its Terra provider, and calls TDR's DRS API. TDR's controller and `DrsService` resolve the PostgreSQL DRS-to-snapshot mapping, snapshot metadata, and Firestore file metadata, then return Google Cloud Storage access URLs.
+This opt-in harness starts pinned public TDR and DRS Hub source revisions and runs the real `git-drs` CLI binary against them. The fixture has three DRS objects: the original test ID and two IDs used by the public [AnVIL GREGoR reference repository](https://github.com/EllrottLab/AnVIL_GREGoR_R05_GRU). All payloads are tiny synthetic text, with truthful fixture sizes and checksums; this test does not download controlled genomic data. Hub expands `drs.anv0`, selects its Terra provider, and calls TDR's DRS API. TDR's controller and `DrsService` resolve the PostgreSQL DRS-to-snapshot mapping, snapshot metadata, and Firestore file metadata, then return Google Cloud Storage access URLs.
 
 The test uses a generated service-account ADC JSON key and a local OAuth token endpoint. The token endpoint validates the signed JWT grant before returning a fixture bearer token. Hub's initial unauthenticated `OPTIONS` probe reaches TDR, followed by authenticated metadata and access requests. The test checks the request methods, statuses, and bearer token. TDR authorization and some snapshot/provider dependencies remain fixture-backed; Google credentials and external Sam are not needed.
 
@@ -10,7 +10,17 @@ The runner builds a Linux `git-drs` binary for the host architecture and runs it
 
 This job covers billing-project propagation, reference authoring, successful hydration, and a TDR rejection of a fixture token. It does not exercise production Google/Sam authorization, actual requester-pays charges, a real GCS bucket, large transfers, or interrupted resume. Terra remotes are read-only; uploading and deleting Terra objects are not supported operations to test here.
 
-Run locally using the pinned TDR and DRS Hub revisions in `.github/workflows/pr-checks.yaml`:
+## Run locally
+
+Use Go 1.26.6, Java 17, Docker, and disposable checkouts at the revisions below.
+The runner copies fixture code and configuration into both checkouts.
+
+| Repository | Revision |
+| --- | --- |
+| [Terra Data Repository](https://github.com/DataBiosphere/jade-data-repo) | `6433cb4ea296edf873daa30f1da29e7caf848b8b` |
+| [Terra DRS Hub](https://github.com/DataBiosphere/terra-drs-hub) | `618348c2efeb61d3fb50fd75c447d6ebf3f4192d` |
+
+Run from the git-drs repository root.
 
 ```sh
 tests/terra-drs-hub/run.sh /path/to/jade-data-repo /path/to/terra-drs-hub

@@ -33,9 +33,8 @@ This suite is env-first, same as other e2e scripts:
 - `TEST_GITHUB_TOKEN` (recommended for private GitHub repos)
   - When `MONO_REMOTE_URL` is a GitHub URL and repo does not exist, the runner will attempt to create it (private) using this token.
 
-Auth:
-- Use `TEST_GEN3_TOKEN`, or
-- set `GEN3_PROFILE` / `TEST_GEN3_PROFILE` and a valid `~/.gen3/gen3_client_config.ini`.
+Set `GEN3_PROFILE` or `TEST_GEN3_PROFILE` to a configured Gen3 profile in
+`~/.gen3/gen3_client_config.ini`.
 
 ## Common optional env vars
 
@@ -50,7 +49,7 @@ Auth:
 - `MONO_WORK_ROOT` (temp dir default)
 - `MONO_MULTIPART_THRESHOLD_MB` (default `64`; keeps generated ~20MB files single-part)
 - `MONO_RUN_MULTIPART_SMOKE` (default `true`; runs one forced multipart upload)
-- `MONO_MULTIPART_SMOKE_MB` (default `96`; size of multipart smoke file)
+- `MONO_MULTIPART_SMOKE_MB` (default `96`; size of the generated multipart fixture in MiB)
 - `MONO_TRANSFERS` (transfer concurrency)
 - `TEST_PARALLEL_WORKERS` (alias for `MONO_TRANSFERS`)
 - `TEST_CREATE_BUCKET_BEFORE_TEST` (`false` default)
@@ -59,9 +58,9 @@ Auth:
 
 ## Example
 
-```bash
-cd /Users/peterkor/Desktop/BMEG/drs-server-complex/git-drs
+Run from the repository root against a test project and Git remote.
 
+```bash
 TEST_DRS_URL="https://<drs-host>" \
 TEST_SERVER_MODE="remote" \
 GEN3_PROFILE="<profile_name>" \
@@ -81,8 +80,6 @@ bash tests/monorepos/e2e-monorepo-remote.sh
 ## Local mode example
 
 ```bash
-cd /Users/peterkor/Desktop/BMEG/drs-server-complex/git-drs
-
 TEST_DRS_URL="http://localhost:8080" \
 TEST_SERVER_MODE="local" \
 TEST_ORGANIZATION="<organization>" \

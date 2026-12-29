@@ -325,7 +325,7 @@ git drs remote add anvil terra
 
 &#35; Download the TSV from AnVIL Data Explorer first.
 manifest=/tmp/anvil-manifest-38dc7537.tsv
-scripts/anvil-add-ref-commands.sh "$manifest" \
+tests/scripts/anvil-add-ref-commands.sh "$manifest" \
   &gt; /tmp/add-anvil-refs.sh
 cat /tmp/add-anvil-refs.sh
 bash /tmp/add-anvil-refs.sh

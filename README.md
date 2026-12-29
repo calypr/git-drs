@@ -1,45 +1,22 @@
-# Git DRS
+# git-drs
 
----
-# NOTICE
+Version large datasets with Git and a Data Repository Service (DRS). Git stores
+small pointer files, while payloads stay in provider storage. `git drs push`
+uploads required payloads, registers their DRS records, and publishes Git refs.
+`git drs pull` hydrates pointer files in your checkout.
 
-`git-drs` is not a pure GA4GH DRS client. It targets Syfon/Gen3-style DRS workflows and uses extensions where repo-scale behavior requires them.
+Track local files with Git LFS-compatible pointers, reference existing DRS
+objects, or index objects already stored in S3. The client supports multiple
+remotes and Globus-backed downloads.
 
----
+> Built for Syfon/Gen3 deployments. Managed uploads and record registration use extensions to GA4GH DRS.
 
 [![Tests](https://github.com/calypr/git-drs/actions/workflows/test.yaml/badge.svg)](https://github.com/calypr/git-drs/actions/workflows/test.yaml)
 
-**Git/DRS orchestration with Git-compatible pointer workflows**
-
-`git-drs` manages:
-
-- remote Gen3/Syfon configuration
-- local DRS metadata
-- pointer-aware push/pull orchestration
-- bucket-scoped object reference workflows
-
-## Key Features
-
-- unified Git/data workflow around DRS-backed pointers
-- Gen3/Syfon integration
-- multiple remotes in one repository
-- explicit file tracking and hydration
-- metadata-only reference support for existing bucket objects
-
-## How It Works
-
-At a high level:
-
-1. configure a remote for one `organization/project`
-2. let `remote add` bootstrap repo-local `git-drs` state if needed
-3. track file patterns with `git drs track`
-4. add and commit with normal Git
-5. run `git drs push` to upload payloads, register their records, and publish the Git branch
-6. hydrate pointer files later with `git drs pull`
-
 ## Quick start
 
-Run these commands from a checkout with a Git remote named `origin`.
+[Install git-drs](docs/installation.md), then run these commands from a
+checkout with a Git remote named `origin`.
 
 ```bash
 git drs install

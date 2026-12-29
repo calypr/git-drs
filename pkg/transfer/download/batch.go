@@ -7,7 +7,8 @@ import (
 	"github.com/calypr/git-drs/pkg/drs/connection"
 	"github.com/calypr/git-drs/pkg/drs/lookup"
 	"github.com/calypr/git-drs/pkg/drs/terra"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	gitpointer "github.com/calypr/git-drs/pkg/gitrepo/pointer"
+
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
 
@@ -66,7 +67,7 @@ func Batch(ctx context.Context, remote *connection.Connection, options Options, 
 			return nil, err
 		}
 		if plan.object == nil {
-			if err := TerraToCache(downloadCtx, anvil, lfs.NormalizeDRSURI(request.OID), request.CachePath); err != nil {
+			if err := TerraToCache(downloadCtx, anvil, gitpointer.NormalizeDRSURI(request.OID), request.CachePath); err != nil {
 				return nil, fmt.Errorf("download DRS URI %s to %s: %w", request.OID, request.CachePath, err)
 			}
 		} else if err := resolvedToCache(downloadCtx, remote, options, request.OID, request.CachePath, plan.object, plan.access); err != nil {
@@ -95,7 +96,7 @@ func resolveDownloadBatch(ctx context.Context, remote *connection.Connection, op
 	checksums := make([]string, 0, len(requests))
 	for i, request := range requests {
 		plans[i].request = request
-		if !lfs.IsDRSURI(request.OID) {
+		if !gitpointer.IsDRSURI(request.OID) {
 			if anvil != nil {
 				return nil, fmt.Errorf("read-only DRS remote can only hydrate DRS URI pointers; %s is a SHA-256 pointer", request.OID)
 			}
@@ -103,7 +104,7 @@ func resolveDownloadBatch(ctx context.Context, remote *connection.Connection, op
 			continue
 		}
 		if anvil == nil {
-			obj, err := getObjectByURI(ctx, remote, lfs.NormalizeDRSURI(request.OID))
+			obj, err := getObjectByURI(ctx, remote, gitpointer.NormalizeDRSURI(request.OID))
 			if err != nil {
 				return nil, fmt.Errorf("look up DRS record %s: %w", request.OID, err)
 			}

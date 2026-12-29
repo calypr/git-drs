@@ -13,8 +13,9 @@ import (
 
 	"github.com/calypr/git-drs/pkg/drs/connection"
 	localdrsobject "github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/gitrepo"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
+	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
+
 	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/calypr/git-drs/tests/testutils"
 	drsapi "github.com/calypr/syfon/apigen/drs"
@@ -26,7 +27,7 @@ func TestBatchSyncSessionNormalizeFilesDeduplicatesByOID(t *testing.T) {
 	session := &batchSyncSession{}
 	oid := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
-	session.normalizeFiles(map[string]lfs.LfsFileInfo{
+	session.normalizeFiles(map[string]gitinventory.LfsFileInfo{
 		"data/a.dat": {
 			Name: "data/a.dat",
 			Oid:  oid,
@@ -59,7 +60,7 @@ func TestBatchSyncSessionNormalizeFilesExcludesDRSURIReferences(t *testing.T) {
 	session := &batchSyncSession{}
 	checksum := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
-	session.normalizeFiles(map[string]lfs.LfsFileInfo{
+	session.normalizeFiles(map[string]gitinventory.LfsFileInfo{
 		"data/checksum.dat": {
 			Name: "data/checksum.dat",
 			Oid:  checksum,
@@ -93,17 +94,17 @@ func TestAddURLObjectDoesNotProduceUploadCandidate(t *testing.T) {
 		Checksums:     []drsapi.Checksum{{Type: "sha256", Checksum: oid}},
 		AccessMethods: &accessMethods,
 	}
-	if err := localdrsobject.WriteObject(gitrepo.DRSObjectsPath, obj, oid); err != nil {
+	if err := localdrsobject.WriteObject(gitpaths.DRSObjectsPath, obj, oid); err != nil {
 		t.Fatalf("write add-url object: %v", err)
 	}
-	if !localObjectHasResolvableAccessMethod(gitrepo.DRSObjectsPath, oid) {
+	if !localObjectHasResolvableAccessMethod(gitpaths.DRSObjectsPath, oid) {
 		t.Fatal("expected local add-url metadata to provide a resolvable external payload")
 	}
 
 	session := &batchSyncSession{
-		rt:             &pushRuntime{DRSObjectsRoot: gitrepo.DRSObjectsPath},
+		rt:             &pushRuntime{DRSObjectsRoot: gitpaths.DRSObjectsPath},
 		oids:           []string{oid},
-		filesByOID:     map[string]pushFile{oid: {info: lfs.LfsFileInfo{Oid: oid, Name: "data/external.dat"}, paths: []string{"data/external.dat"}}},
+		filesByOID:     map[string]pushFile{oid: {info: gitinventory.LfsFileInfo{Oid: oid, Name: "data/external.dat"}, paths: []string{"data/external.dat"}}},
 		uploadRequired: map[string]bool{oid: false},
 	}
 	candidates, err := session.identifyUploadCandidates()
@@ -120,7 +121,7 @@ func TestPlaceholderMetadataUsesTemporaryChecksumType(t *testing.T) {
 	realOID := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	session := &batchSyncSession{
 		rt:         &pushRuntime{Scope: pushScope{Organization: "example", Project: "tutorial"}},
-		filesByOID: map[string]pushFile{oid: {info: lfs.LfsFileInfo{Oid: oid, Placeholder: true}}},
+		filesByOID: map[string]pushFile{oid: {info: gitinventory.LfsFileInfo{Oid: oid, Placeholder: true}}},
 	}
 	obj, err := scopedDRSObjectForPush(session.rt, oid, "data/file.dat", 10, &drsapi.DrsObject{
 		Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: realOID}},
@@ -163,7 +164,7 @@ func TestClonedPlaceholderKeepsRemoteMetadata(t *testing.T) {
 	session := &batchSyncSession{
 		ctx:            t.Context(),
 		rt:             &pushRuntime{Scope: pushScope{Organization: "example", Project: "tutorial", Bucket: "target"}},
-		filesByOID:     map[string]pushFile{oid: {info: lfs.LfsFileInfo{Oid: oid, Name: "data/file.dat", Size: 10, Placeholder: true}, paths: []string{"data/file.dat"}}},
+		filesByOID:     map[string]pushFile{oid: {info: gitinventory.LfsFileInfo{Oid: oid, Name: "data/file.dat", Size: 10, Placeholder: true}, paths: []string{"data/file.dat"}}},
 		oids:           []string{oid},
 		drsObjByOID:    make(map[string]*drsapi.DrsObject),
 		existingByHash: map[string][]drsapi.DrsObject{oid: {match}},
@@ -180,10 +181,10 @@ func TestClonedPlaceholderKeepsRemoteMetadata(t *testing.T) {
 
 func TestPushChecksAlreadyRegisteredObjectsAlongsideUploadBatches(t *testing.T) {
 	testutils.SetupTestGitRepo(t)
-	files := make(map[string]lfs.LfsFileInfo)
+	files := make(map[string]gitinventory.LfsFileInfo)
 	for i := 1; i <= metadataRegisterBatchSize+1; i++ {
 		oid := fmt.Sprintf("%064x", i)
-		files[oid] = lfs.LfsFileInfo{Oid: oid, Name: oid, Size: 1, IsPointer: true}
+		files[oid] = gitinventory.LfsFileInfo{Oid: oid, Name: oid, Size: 1, IsPointer: true}
 	}
 	var requests []string
 	var checkedCounts []int
@@ -209,7 +210,7 @@ func TestPushChecksAlreadyRegisteredObjectsAlongsideUploadBatches(t *testing.T) 
 		t.Fatal(err)
 	}
 	drs := &connection.Connection{Client: client, Organization: "org", ProjectId: "target", BucketName: "bucket", Logger: logger.NewNoOpLogger()}
-	if err := Sync(t.Context(), drs, files, Options{ObjectsRoot: gitrepo.LFSObjectsPath, DRSObjectsRoot: gitrepo.DRSObjectsPath}, nil); err != nil {
+	if err := Sync(t.Context(), drs, files, Options{ObjectsRoot: gitpaths.LFSObjectsPath, DRSObjectsRoot: gitpaths.DRSObjectsPath}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(requests, []string{"/index/bulk/sha256/missing", "/index/bulk/sha256/missing"}) {
@@ -222,10 +223,10 @@ func TestPushChecksAlreadyRegisteredObjectsAlongsideUploadBatches(t *testing.T) 
 
 func TestPushCompletesEarlierBatchBeforeLaterPresenceFailure(t *testing.T) {
 	testutils.SetupTestGitRepo(t)
-	files := make(map[string]lfs.LfsFileInfo)
+	files := make(map[string]gitinventory.LfsFileInfo)
 	for i := 1; i <= metadataRegisterBatchSize+1; i++ {
 		oid := fmt.Sprintf("%064x", i)
-		files[oid] = lfs.LfsFileInfo{Oid: oid, Name: oid, Size: 1, IsPointer: true}
+		files[oid] = gitinventory.LfsFileInfo{Oid: oid, Name: oid, Size: 1, IsPointer: true}
 		if i > metadataRegisterBatchSize {
 			continue
 		}
@@ -235,7 +236,7 @@ func TestPushCompletesEarlierBatchBeforeLaterPresenceFailure(t *testing.T) {
 			Checksums:     []drsapi.Checksum{{Type: "sha256", Checksum: oid}},
 			AccessMethods: &methods,
 		}
-		if err := localdrsobject.WriteObject(gitrepo.DRSObjectsPath, obj, oid); err != nil {
+		if err := localdrsobject.WriteObject(gitpaths.DRSObjectsPath, obj, oid); err != nil {
 			t.Fatalf("write local add-url object: %v", err)
 		}
 	}
@@ -299,7 +300,7 @@ func TestPushCompletesEarlierBatchBeforeLaterPresenceFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	drs := &connection.Connection{Client: client, Organization: "org", ProjectId: "target", BucketName: "bucket", Logger: logger.NewNoOpLogger()}
-	err = Sync(t.Context(), drs, files, Options{ObjectsRoot: gitrepo.LFSObjectsPath, DRSObjectsRoot: gitrepo.DRSObjectsPath}, nil)
+	err = Sync(t.Context(), drs, files, Options{ObjectsRoot: gitpaths.LFSObjectsPath, DRSObjectsRoot: gitpaths.DRSObjectsPath}, nil)
 	if err == nil || !strings.Contains(err.Error(), "batch metadata existence check failed") {
 		t.Fatalf("Sync error = %v, want late presence failure", err)
 	}
@@ -370,7 +371,7 @@ func TestRegistrationResponseMustConfirmRequestedIdentityAndPreservesReceipt(t *
 		ObjectsRoot:    filepath.Join(root, "lfs", "objects"),
 		DRSObjectsRoot: objectsRoot,
 	}
-	file := lfs.LfsFileInfo{Oid: oid, Name: "data/payload.bin", Size: 5, IsPointer: true}
+	file := gitinventory.LfsFileInfo{Oid: oid, Name: "data/payload.bin", Size: 5, IsPointer: true}
 	if err := markPendingPushUpload(rt, oid); err != nil {
 		t.Fatal(err)
 	}
@@ -555,7 +556,7 @@ func TestForceUploadKeepsExistingScopedDID(t *testing.T) {
 			Tuning:         Tuning{ForceUpload: true},
 			DRSObjectsRoot: t.TempDir(),
 		},
-		filesByOID:     map[string]pushFile{oid: {info: lfs.LfsFileInfo{Oid: oid, Name: "data/file.bin", Size: 10}, paths: []string{"data/file.bin"}}},
+		filesByOID:     map[string]pushFile{oid: {info: gitinventory.LfsFileInfo{Oid: oid, Name: "data/file.bin", Size: 10}, paths: []string{"data/file.bin"}}},
 		oids:           []string{oid},
 		drsObjByOID:    make(map[string]*drsapi.DrsObject),
 		uploadRequired: make(map[string]bool),
@@ -588,7 +589,7 @@ func TestForceUploadRejectsMissingScopedRecord(t *testing.T) {
 			Tuning:         Tuning{ForceUpload: true},
 			DRSObjectsRoot: t.TempDir(),
 		},
-		filesByOID:     map[string]pushFile{oid: {info: lfs.LfsFileInfo{Oid: oid, Name: "data/file.bin", Size: 10}, paths: []string{"data/file.bin"}}},
+		filesByOID:     map[string]pushFile{oid: {info: gitinventory.LfsFileInfo{Oid: oid, Name: "data/file.bin", Size: 10}, paths: []string{"data/file.bin"}}},
 		oids:           []string{oid},
 		drsObjByOID:    make(map[string]*drsapi.DrsObject),
 		existingByHash: make(map[string][]drsapi.DrsObject),
@@ -667,7 +668,7 @@ func TestSyncObjectsResumesRetargetedUploadFromTargetReceipt(t *testing.T) {
 		Scope:          pushScope{Organization: "org", Project: "project", Bucket: "bucket"},
 		DRSObjectsRoot: objectsRoot,
 	}
-	file := lfs.LfsFileInfo{Oid: oid, Name: "data/file.bin", Size: int64(len(payload)), IsPointer: true}
+	file := gitinventory.LfsFileInfo{Oid: oid, Name: "data/file.bin", Size: int64(len(payload)), IsPointer: true}
 	if err := markPendingPushUpload(rt, oid); err != nil {
 		t.Fatalf("mark interrupted upload pending: %v", err)
 	}

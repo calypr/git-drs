@@ -10,9 +10,12 @@ import (
 	"testing"
 
 	"github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/gitrepo"
+	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
+	gitconfig "github.com/calypr/git-drs/pkg/gitrepo/config"
+	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
+
 	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+
 	"github.com/calypr/git-drs/pkg/gitrepo/pointer"
 	applog "github.com/calypr/git-drs/pkg/logger"
 	"github.com/calypr/git-drs/tests/testutils"
@@ -118,7 +121,7 @@ func TestInitConfigValues(t *testing.T) {
 
 	// Verify values using gitrepo (which we know works from previous steps)
 	check := func(key, expected string) {
-		val, err := gitrepo.GetGitConfigString(key)
+		val, err := gitconfig.String(key)
 		if err != nil {
 			t.Errorf("error reading %s: %v", key, err)
 		}
@@ -147,17 +150,17 @@ func TestEnsureInitialized(t *testing.T) {
 		t.Fatalf("EnsureInitialized second call error: %v", err)
 	}
 
-	if _, err := os.Stat(gitrepo.DRSDir); err != nil {
-		t.Fatalf("expected %s to exist: %v", gitrepo.DRSDir, err)
+	if _, err := os.Stat(gitpaths.DRSDir); err != nil {
+		t.Fatalf("expected %s to exist: %v", gitpaths.DRSDir, err)
 	}
-	filterProcess, err := gitrepo.GetGitConfigString("filter.drs.process")
+	filterProcess, err := gitconfig.String("filter.drs.process")
 	if err != nil {
 		t.Fatalf("GetGitConfigString(filter.drs.process): %v", err)
 	}
 	if filterProcess != "git-drs filter" {
 		t.Fatalf("unexpected filter.drs.process: %q", filterProcess)
 	}
-	filterClean, err := gitrepo.GetGitConfigString("filter.drs.clean")
+	filterClean, err := gitconfig.String("filter.drs.clean")
 	if err != nil {
 		t.Fatalf("GetGitConfigString(filter.drs.clean): %v", err)
 	}
@@ -247,7 +250,7 @@ func TestInitializeRepoInLinkedWorktree(t *testing.T) {
 		t.Fatalf("shared DRS object directory: %v", err)
 	}
 
-	_, lfsRoot, err := lfs.GetGitRootDirectories(context.Background())
+	_, lfsRoot, err := gitcache.GetGitRootDirectories(context.Background())
 	if err != nil {
 		t.Fatalf("resolve linked-worktree LFS root: %v", err)
 	}
@@ -264,7 +267,7 @@ func TestInitializeRepoInLinkedWorktree(t *testing.T) {
 	if _, err := record.ReadObject(objectsRoot, oid); err != nil {
 		t.Fatalf("read pointer metadata from shared object store: %v", err)
 	}
-	cachePath, err := lfs.ObjectPath(filepath.Join(commonDir, "lfs", "objects"), oid)
+	cachePath, err := gitcache.ObjectPath(filepath.Join(commonDir, "lfs", "objects"), oid)
 	if err != nil {
 		t.Fatal(err)
 	}

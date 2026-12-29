@@ -4,11 +4,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/gitrepo"
+	gitconfig "github.com/calypr/git-drs/pkg/gitrepo/config"
 )
 
 func UpdateRemote(name Remote, remote RemoteSelect) (*Config, error) {
-	repo, err := gitrepo.GetRepo()
+	repo, err := gitconfig.OpenRepository()
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +104,7 @@ func UpdateRemote(name Remote, remote RemoteSelect) (*Config, error) {
 }
 
 func LoadConfig() (*Config, error) {
-	repo, err := gitrepo.GetRepo()
+	repo, err := gitconfig.OpenRepository()
 	if err != nil {
 		return nil, err
 	}
@@ -198,13 +198,13 @@ func CreateEmptyConfig() error {
 	// With go-git, we just verify we are in a repo?
 	// Existing behavior was ensuring file existence.
 	// We can check if we can open the repo.
-	_, err := gitrepo.GetRepo()
+	_, err := gitconfig.OpenRepository()
 	return err
 }
 
 // SaveConfig writes the configuration using go-git
 func SaveConfig(cfg *Config) error {
-	repo, err := gitrepo.GetRepo()
+	repo, err := gitconfig.OpenRepository()
 	if err != nil {
 		return err
 	}
@@ -260,7 +260,7 @@ func RemoveRemote(name Remote) (*Config, error) {
 		fmt.Sprintf("drs.remote.%s.password", name),
 		fmt.Sprintf("remote.%s.lfsurl", name),
 	}
-	if err := gitrepo.UnsetGitConfigOptions(keys); err != nil {
+	if err := gitconfig.Unset(keys); err != nil {
 		return nil, err
 	}
 
@@ -273,7 +273,7 @@ func RemoveRemote(name Remote) (*Config, error) {
 	}
 
 	if cfg.DefaultRemote == "" {
-		if err := gitrepo.UnsetGitConfigOptions([]string{"drs.default-remote"}); err != nil {
+		if err := gitconfig.Unset([]string{"drs.default-remote"}); err != nil {
 			return nil, err
 		}
 	}

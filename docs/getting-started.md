@@ -29,7 +29,7 @@ Then add a named remote from a preset. For example, a scoped Calypr/Gen3
 remote using a credential file is:
 
 ```bash
-git drs remote add production calypr --scope <organization/project> \
+git drs remote add origin calypr --scope example-org/example-project \
   --credential file:~/.gen3/credentials.json
 ```
 
@@ -56,9 +56,9 @@ git drs remote add research https://drs.example.org \
 ### Existing Repository
 
 ```bash
-git clone <repo-url>
-cd <repo-name>
-git drs remote add production calypr --scope <organization/project> \
+git clone 'https://git.example.org/team/data.git'
+cd data
+git drs remote add origin calypr --scope example-org/example-project \
   --credential file:~/.gen3/credentials.json
 git drs pull
 ```
@@ -80,7 +80,8 @@ destination routing and credentials are never read from the committed policy.
 mkdir my-data-repo
 cd my-data-repo
 git init
-git drs remote add production calypr --scope <organization/project> \
+git remote add origin 'https://git.example.org/team/my-data-repo.git'
+git drs remote add origin calypr --scope example-org/example-project \
   --credential file:~/.gen3/credentials.json
 git drs track "*.bam"
 git add .gitattributes
@@ -135,7 +136,9 @@ Most work reduces to this loop:
    git drs push
    ```
 
-`git drs push` handles the DRS upload flow and the Git push flow together.
+`git drs push` uses the selected DRS remote name to find the corresponding Git
+remote. It uploads required batches and registers their records before
+publishing the Git branch.
 
 Use plain `git push` when you only want Git ref updates and do not want the `git-drs` registration/upload stage.
 
@@ -176,8 +179,8 @@ This removes the tracked path from Git. It does not delete the remote DRS record
 ### Change a credential source
 
 ```bash
-git drs remote remove production
-git drs remote add production calypr --scope <organization/project> \
+git drs remote remove origin
+git drs remote add origin calypr --scope example-org/example-project \
   --credential file:/path/to/new-credentials.json
 ```
 

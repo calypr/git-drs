@@ -12,11 +12,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/calypr/git-drs/pkg/gitrepo"
-
 	"github.com/calypr/git-drs/pkg/drs/config"
 	"github.com/calypr/git-drs/pkg/drs/connection"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
+	gitconfig "github.com/calypr/git-drs/pkg/gitrepo/config"
+	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
+	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
+
 	"github.com/calypr/git-drs/pkg/logger"
 	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
 	"github.com/calypr/git-drs/pkg/transfer/upload"
@@ -110,12 +112,12 @@ var Cmd = &cobra.Command{
 		log = log.With("ref", state.RemoteRef, "commit", state.TargetOID)
 		stage = "scan Git pointers"
 		log.InfoContext(ctx, "scanning Git pointers", "previous_sync_commit", state.AckOID)
-		lfsFiles, err := lfs.PointerInventoryForObjects(ctx, []string{state.TargetOID}, exclusions)
+		lfsFiles, err := gitinventory.PointerInventoryForObjects(ctx, []string{state.TargetOID}, exclusions)
 		if err != nil {
 			return fmt.Errorf("failed to discover LFS files to push: %w", err)
 		}
 		if state.AckOID != "" && !pushForceUpload {
-			if err := lfs.AddReachablePlaceholders(ctx, state.TargetOID, lfsFiles); err != nil {
+			if err := gitinventory.AddReachablePlaceholders(ctx, state.TargetOID, lfsFiles); err != nil {
 				return fmt.Errorf("failed to discover placeholder files to push: %w", err)
 			}
 		}
@@ -178,25 +180,25 @@ func (pushReporter) OnStatus(message string) {
 }
 
 func pushUploadOptions(ctx context.Context, kind config.RemoteType, forceUpload bool) (upload.Options, error) {
-	gitCommonDir, lfsRoot, err := lfs.GetGitRootDirectories(ctx)
+	gitCommonDir, lfsRoot, err := gitcache.GetGitRootDirectories(ctx)
 	if err != nil {
 		return upload.Options{}, fmt.Errorf("resolve Git object roots: %w", err)
 	}
-	worktreeRoot, err := gitrepo.WorktreeRoot(ctx)
+	worktreeRoot, err := gitpaths.WorktreeRoot(ctx)
 	if err != nil {
 		return upload.Options{}, fmt.Errorf("resolve upload worktree root: %w", err)
 	}
 	concurrency := 1
 	if kind == config.Gen3ServerType {
-		concurrency = max(1, int(gitrepo.GetGitConfigInt("lfs.concurrenttransfers", 4)))
+		concurrency = max(1, int(gitconfig.Int("lfs.concurrenttransfers", 4)))
 	}
 	return upload.Options{
 		ObjectsRoot:    filepath.Join(lfsRoot, "objects"),
-		DRSObjectsRoot: (gitrepo.RepositoryPaths{CommonDir: gitCommonDir}).DRSObjectsDir(),
+		DRSObjectsRoot: (gitpaths.RepositoryPaths{CommonDir: gitCommonDir}).DRSObjectsDir(),
 		WorktreeRoot:   worktreeRoot,
 		Tuning: upload.Tuning{
 			ForceUpload:        forceUpload,
-			MultiPartThreshold: gitrepo.GetGitConfigInt("drs.multipart-threshold", config.DefaultMultipartThresholdMiB) * 1024 * 1024,
+			MultiPartThreshold: gitconfig.Int("drs.multipart-threshold", config.DefaultMultipartThresholdMiB) * 1024 * 1024,
 			UploadConcurrency:  concurrency,
 		},
 	}, nil
@@ -218,7 +220,7 @@ func redactGitPushOutput(output string) string {
 	return gitPushURLPattern.ReplaceAllStringFunc(output, signedurl.Redact)
 }
 
-func countUniqueOIDs(files map[string]lfs.LfsFileInfo) int {
+func countUniqueOIDs(files map[string]gitinventory.LfsFileInfo) int {
 	seen := make(map[string]struct{}, len(files))
 	for _, info := range files {
 		oid := strings.ToLower(strings.TrimSpace(info.Oid))

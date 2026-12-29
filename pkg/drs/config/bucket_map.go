@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/gitrepo"
+	gitconfig "github.com/calypr/git-drs/pkg/gitrepo/config"
 )
 
 type BucketMapping struct {
@@ -58,11 +58,11 @@ func SetBucketMapping(org, project, bucket, prefix string) error {
 			configs[prefixKey] = prefix
 		}
 	}
-	if err := gitrepo.SetGitConfigOptions(configs); err != nil {
+	if err := gitconfig.Set(configs); err != nil {
 		return err
 	}
 	if prefix == "" && prefixKey != "" {
-		return gitrepo.UnsetGitConfigOptions([]string{prefixKey})
+		return gitconfig.Unset([]string{prefixKey})
 	}
 	return nil
 }
@@ -86,14 +86,14 @@ func GetBucketMapping(org, project string) (BucketMapping, bool, error) {
 	}
 
 	// Fallback: organization-level mapping.
-	bucket, err := gitrepo.GetGitConfigString(orgBucketKey(org, "bucket"))
+	bucket, err := gitconfig.String(orgBucketKey(org, "bucket"))
 	if err != nil {
 		return BucketMapping{}, false, err
 	}
 	if strings.TrimSpace(bucket) == "" {
 		return BucketMapping{}, false, nil
 	}
-	prefix, err := gitrepo.GetGitConfigString(orgBucketKey(org, "prefix"))
+	prefix, err := gitconfig.String(orgBucketKey(org, "prefix"))
 	if err != nil {
 		return BucketMapping{}, false, err
 	}

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/gitrepo"
+	gitconfig "github.com/calypr/git-drs/pkg/gitrepo/config"
 )
 
 type ResolvedBucketScope struct {
@@ -85,14 +85,14 @@ func getExactBucketMapping(org, project string) (BucketMapping, bool, error) {
 	if org == "" || project == "" {
 		return BucketMapping{}, false, nil
 	}
-	bucket, err := gitrepo.GetGitConfigString(projectBucketKey(org, project, "bucket"))
+	bucket, err := gitconfig.String(projectBucketKey(org, project, "bucket"))
 	if err != nil {
 		return BucketMapping{}, false, err
 	}
 	if strings.TrimSpace(bucket) == "" {
 		return BucketMapping{}, false, nil
 	}
-	prefix, err := gitrepo.GetGitConfigString(projectBucketKey(org, project, "prefix"))
+	prefix, err := gitconfig.String(projectBucketKey(org, project, "prefix"))
 	if err != nil {
 		return BucketMapping{}, false, err
 	}

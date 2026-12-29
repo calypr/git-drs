@@ -1,6 +1,9 @@
 package lsfiles
 
 import (
+	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
+	"github.com/calypr/git-drs/pkg/gitrepo/pathspec"
+
 	"context"
 	"fmt"
 	"log/slog"
@@ -13,8 +16,7 @@ import (
 	"github.com/calypr/git-drs/pkg/drs/config"
 	"github.com/calypr/git-drs/pkg/drs/connection"
 	"github.com/calypr/git-drs/pkg/drs/lookup"
-	"github.com/calypr/git-drs/pkg/gitrepo"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+
 	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
@@ -36,11 +38,11 @@ var (
 	newRemoteClient = func(cfg *config.Config, remote config.Remote, logger *slog.Logger) (*connection.Connection, error) {
 		return connection.New(cfg, remote, logger)
 	}
-	loadLFSInventory = func(gitRemoteName, gitRemoteLocation string, branches []string, logger *slog.Logger) (map[string]lfs.LfsFileInfo, error) {
+	loadLFSInventory = func(gitRemoteName, gitRemoteLocation string, branches []string, logger *slog.Logger) (map[string]gitinventory.LfsFileInfo, error) {
 		if len(branches) == 0 {
-			return lfs.GetTrackedLfsFiles(logger)
+			return gitinventory.GetTrackedLfsFiles(logger)
 		}
-		return lfs.GetLfsFilesForRefs(branches, logger)
+		return gitinventory.GetLfsFilesForRefs(branches, logger)
 	}
 	listRemoteRefs           = defaultListRemoteRefs
 	listGitRemotes           = defaultListGitRemotes
@@ -246,7 +248,7 @@ func matchesPointerPath(path string, patterns []string) bool {
 		if pattern == "" {
 			continue
 		}
-		if gitrepo.MatchesPattern(path, pattern) {
+		if pathspec.MatchesPattern(path, pattern) {
 			return true
 		}
 		if strings.ContainsAny(pattern, "*?[") {
@@ -292,7 +294,7 @@ func shortDRSOID(id string) string {
 	return id
 }
 
-func isLocalized(path string, info lfs.LfsFileInfo) bool {
+func isLocalized(path string, info gitinventory.LfsFileInfo) bool {
 	if info.IsPointer {
 		return false
 	}

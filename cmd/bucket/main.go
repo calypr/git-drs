@@ -10,7 +10,8 @@ import (
 
 	"github.com/calypr/git-drs/pkg/drs/config"
 	"github.com/calypr/git-drs/pkg/drs/connection"
-	"github.com/calypr/git-drs/pkg/gitrepo"
+	gitconfig "github.com/calypr/git-drs/pkg/gitrepo/config"
+
 	"github.com/calypr/git-drs/pkg/logger"
 	bucketapi "github.com/calypr/syfon/apigen/bucketapi"
 	syclient "github.com/calypr/syfon/client"
@@ -268,7 +269,7 @@ func resolveEndpointAndToken(remoteName string) (string, string, error) {
 	endpoint := strings.TrimSpace(flagDRSURL)
 	if endpoint == "" {
 		var err error
-		endpoint, err = gitrepo.GetGitConfigString(fmt.Sprintf("drs.remote.%s.endpoint", remoteName))
+		endpoint, err = gitconfig.String(fmt.Sprintf("drs.remote.%s.endpoint", remoteName))
 		if err != nil {
 			return "", "", fmt.Errorf("failed to resolve endpoint from git config: %w", err)
 		}

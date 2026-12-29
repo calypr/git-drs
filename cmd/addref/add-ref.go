@@ -1,6 +1,9 @@
 package addref
 
 import (
+	"github.com/calypr/git-drs/pkg/gitrepo/attributes"
+	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
+
 	"context"
 	"crypto/sha256"
 	"encoding/csv"
@@ -18,8 +21,7 @@ import (
 	"github.com/calypr/git-drs/pkg/drs/lookup"
 	"github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/drs/terra"
-	"github.com/calypr/git-drs/pkg/gitrepo"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+
 	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	syclient "github.com/calypr/syfon/client"
@@ -104,13 +106,13 @@ var Cmd = &cobra.Command{
 			os.MkdirAll(dirPath, os.ModePerm)
 		}
 
-		if err := lfs.CreateDRSPointer(&obj, dstPath, drsUri); err != nil {
+		if err := writeDRSPointer(&obj, dstPath, drsUri); err != nil {
 			return err
 		}
-		if _, err := gitrepo.TrackReadOnly(ctx, args[1]); err != nil {
+		if _, err := attributes.TrackReadOnly(ctx, args[1]); err != nil {
 			return fmt.Errorf("track add-ref destination %s: %w", args[1], err)
 		}
-		paths, err := gitrepo.ResolveRepositoryPaths(ctx)
+		paths, err := gitpaths.ResolveRepositoryPaths(ctx)
 		if err != nil {
 			return fmt.Errorf("resolve local DRS objects: %w", err)
 		}
@@ -129,7 +131,7 @@ func safeDestination(dst string) (string, error) {
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("destination path escapes the repository: %s", dst)
 	}
-	root, err := gitrepo.GitTopLevel()
+	root, err := gitpaths.WorktreeRoot(context.Background())
 	if err != nil {
 		return "", err
 	}
@@ -278,7 +280,7 @@ func runManifest(cmd *cobra.Command, filename string) error {
 	sort.Slice(entries, func(i, j int) bool { return entries[i].path < entries[j].path })
 	objectsRoot := ""
 	if !dryRun {
-		paths, err := gitrepo.ResolveRepositoryPaths(ctx)
+		paths, err := gitpaths.ResolveRepositoryPaths(ctx)
 		if err != nil {
 			return fmt.Errorf("resolve local DRS objects: %w", err)
 		}
@@ -292,11 +294,11 @@ func runManifest(cmd *cobra.Command, filename string) error {
 		if err := os.MkdirAll(filepath.Dir(e.destination), 0o755); err != nil {
 			return err
 		}
-		err = lfs.CreateDRSPointer(&e.object, e.destination, e.uri)
+		err = writeDRSPointer(&e.object, e.destination, e.uri)
 		if err != nil {
 			return err
 		}
-		if _, err := gitrepo.TrackReadOnly(ctx, e.path); err != nil {
+		if _, err := attributes.TrackReadOnly(ctx, e.path); err != nil {
 			return fmt.Errorf("track add-ref destination %s: %w", e.path, err)
 		}
 		if err := persistAddRefObject(objectsRoot, &e.object, e.uri, remoteName); err != nil {

@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
 	"github.com/calypr/git-drs/pkg/logger"
 )
 
@@ -30,7 +30,7 @@ type Options struct {
 // List returns valid SHA-256 LFS pointers from the selected Git ref. It reads
 // Git blobs, not working-tree files, and therefore works with hydrated trees.
 func List(ctx context.Context, options Options) ([]Pointer, error) {
-	files, err := lfs.GetReachablePointerFilesForRefInRepository(ctx, options.RepositoryRoot, options.Ref, logger.NewNoOpLogger())
+	files, err := gitinventory.GetReachablePointerFilesForRefInRepository(ctx, options.RepositoryRoot, options.Ref, logger.NewNoOpLogger())
 	if err != nil {
 		return nil, fmt.Errorf("list Git-DRS pointers: %w", err)
 	}

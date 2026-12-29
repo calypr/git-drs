@@ -1,6 +1,10 @@
 package addref
 
 import (
+	"github.com/calypr/git-drs/pkg/gitrepo/attributes"
+	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
+	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
+
 	"bytes"
 	"context"
 	"net/http"
@@ -15,8 +19,7 @@ import (
 
 	"github.com/calypr/git-drs/pkg/drs/config"
 	"github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/gitrepo"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+
 	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/spf13/cobra"
@@ -142,7 +145,7 @@ func TestRunManifestPersistsResolvedObjectMetadata(t *testing.T) {
 	if err := runManifest(cmd, manifest); err != nil {
 		t.Fatalf("runManifest: %v", err)
 	}
-	obj, err := record.ReadObject(gitrepo.DRSObjectsPath, checksum)
+	obj, err := record.ReadObject(gitpaths.DRSObjectsPath, checksum)
 	if err != nil {
 		t.Fatalf("read persisted manifest object: %v", err)
 	}
@@ -160,7 +163,7 @@ func TestRunManifestPersistsResolvedObjectMetadata(t *testing.T) {
 func TestCreateDRSPointerPreservesSourceURI(t *testing.T) {
 	obj := &drsapi.DrsObject{Size: 42}
 	path := filepath.Join(t.TempDir(), "pointer")
-	if err := lfs.CreateDRSPointer(obj, path, "drs://example.org/object-1"); err != nil {
+	if err := writeDRSPointer(obj, path, "drs://example.org/object-1"); err != nil {
 		t.Fatalf("CreateDRSPointer error: %v", err)
 	}
 	data, err := os.ReadFile(path)
@@ -179,7 +182,7 @@ func TestCreateDRSPointerIncludesSHA256(t *testing.T) {
 		Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: strings.Repeat("a", 64)}},
 	}
 	path := filepath.Join(t.TempDir(), "pointer")
-	if err := lfs.CreateDRSPointer(obj, path, "drs://source.example/object-1"); err != nil {
+	if err := writeDRSPointer(obj, path, "drs://source.example/object-1"); err != nil {
 		t.Fatalf("CreateDRSPointer error: %v", err)
 	}
 	data, err := os.ReadFile(path)
@@ -212,15 +215,15 @@ func TestAddRefTrackingMakesDRSPointerDiscoverable(t *testing.T) {
 
 	const path = "population_descriptor.tsv"
 	obj := &drsapi.DrsObject{Size: 200184}
-	if err := lfs.CreateDRSPointer(obj, path, "drs://drs.anv0:v2_example"); err != nil {
+	if err := writeDRSPointer(obj, path, "drs://drs.anv0:v2_example"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gitrepo.TrackReadOnly(context.Background(), path); err != nil {
+	if _, err := attributes.TrackReadOnly(context.Background(), path); err != nil {
 		t.Fatal(err)
 	}
 	runGitCmd(t, repo, "add", ".gitattributes", path)
 
-	files, err := lfs.GetTrackedLfsFiles(logger.NewNoOpLogger())
+	files, err := gitinventory.GetTrackedLfsFiles(logger.NewNoOpLogger())
 	if err != nil {
 		t.Fatal(err)
 	}

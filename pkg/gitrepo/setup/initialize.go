@@ -12,7 +12,8 @@ import (
 	"time"
 
 	"github.com/calypr/git-drs/pkg/drs/config"
-	"github.com/calypr/git-drs/pkg/gitrepo"
+	gitconfig "github.com/calypr/git-drs/pkg/gitrepo/config"
+	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
 )
 
 // Options controls repo-local filter and transfer defaults installed by Initialize.
@@ -35,7 +36,7 @@ func Initialize(logg *slog.Logger, options Options) error {
 	if logg == nil {
 		logg = slog.Default()
 	}
-	paths, err := gitrepo.ResolveRepositoryPaths(context.Background())
+	paths, err := gitpaths.ResolveRepositoryPaths(context.Background())
 	if err != nil {
 		return fmt.Errorf("error: not in a git repository. Please run this command in the root of your git repository")
 	}
@@ -98,7 +99,7 @@ func EnsureInitialized(logg *slog.Logger) error {
 }
 
 func isInitialized() (bool, error) {
-	paths, err := gitrepo.ResolveRepositoryPaths(context.Background())
+	paths, err := gitpaths.ResolveRepositoryPaths(context.Background())
 	if err != nil {
 		return false, fmt.Errorf("error: not in a git repository. Please run this command in the root of your git repository")
 	}
@@ -110,16 +111,16 @@ func isInitialized() (bool, error) {
 		return false, fmt.Errorf("error checking git-drs directory: %v", err)
 	}
 
-	if val, err := gitrepo.GetGitConfigString("filter.drs.process"); err != nil || strings.TrimSpace(val) != "git-drs filter" {
+	if val, err := gitconfig.String("filter.drs.process"); err != nil || strings.TrimSpace(val) != "git-drs filter" {
 		return false, err
 	}
-	if val, err := gitrepo.GetGitConfigString("filter.drs.clean"); err != nil || strings.TrimSpace(val) != "git-drs clean -- %f" {
+	if val, err := gitconfig.String("filter.drs.clean"); err != nil || strings.TrimSpace(val) != "git-drs clean -- %f" {
 		return false, err
 	}
-	if val, err := gitrepo.GetGitConfigString("filter.drs.smudge"); err != nil || strings.TrimSpace(val) != "git-drs smudge -- %f" {
+	if val, err := gitconfig.String("filter.drs.smudge"); err != nil || strings.TrimSpace(val) != "git-drs smudge -- %f" {
 		return false, err
 	}
-	if val, err := gitrepo.GetGitConfigString("filter.drs.required"); err != nil || strings.TrimSpace(val) != "true" {
+	if val, err := gitconfig.String("filter.drs.required"); err != nil || strings.TrimSpace(val) != "true" {
 		return false, err
 	}
 
@@ -135,7 +136,7 @@ func isInitialized() (bool, error) {
 }
 
 func hookContains(name, marker string) (bool, error) {
-	hooksDir, err := gitrepo.GetGitHooksDir()
+	hooksDir, err := gitpaths.HooksDir(context.Background())
 	if err != nil {
 		return false, fmt.Errorf("unable to get hooks directory: %w", err)
 	}
@@ -171,14 +172,14 @@ func initGitConfig(options Options) error {
 		configs["drs.skipsmudge"] = "false"
 	}
 
-	if err := gitrepo.SetGitConfigOptions(configs); err != nil {
+	if err := gitconfig.Set(configs); err != nil {
 		return fmt.Errorf("unable to write git config: %w", err)
 	}
 	return nil
 }
 
 func installPreCommitHook(logger *slog.Logger) error {
-	hooksDir, err := gitrepo.GetGitHooksDir()
+	hooksDir, err := gitpaths.HooksDir(context.Background())
 	if err != nil {
 		return fmt.Errorf("unable to locate hooks directory: %w", err)
 	}
@@ -269,7 +270,7 @@ func backupHook(hookPath string, content []byte) (string, error) {
 }
 
 func removeLegacyPrePushHook(logger *slog.Logger) error {
-	hooksDir, err := gitrepo.GetGitHooksDir()
+	hooksDir, err := gitpaths.HooksDir(context.Background())
 	if err != nil {
 		return fmt.Errorf("unable to get hooks directory: %w", err)
 	}

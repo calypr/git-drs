@@ -1,6 +1,10 @@
 package config
 
 import (
+	"context"
+
+	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
+
 	"bytes"
 	"errors"
 	"fmt"
@@ -10,7 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/gitrepo"
 	"gopkg.in/yaml.v3"
 )
 
@@ -37,7 +40,7 @@ type sharedRemotePolicy struct {
 }
 
 func loadSharedPolicy(cfg *Config) error {
-	root, err := gitrepo.GitTopLevel()
+	root, err := gitpaths.WorktreeRoot(context.Background())
 	if err != nil {
 		return err
 	}

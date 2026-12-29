@@ -17,7 +17,9 @@ import (
 	"github.com/calypr/git-drs/pkg/drs/connection"
 	"github.com/calypr/git-drs/pkg/drs/lookup"
 	"github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
+	gitpointer "github.com/calypr/git-drs/pkg/gitrepo/pointer"
+
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/calypr/syfon/client/apierror"
 	sycommon "github.com/calypr/syfon/client/common"
@@ -99,7 +101,7 @@ func ToCache(ctx context.Context, drsCtx *connection.Connection, options Options
 }
 
 func resolveObjectAccess(ctx context.Context, drsCtx *connection.Connection, options Options, oid string) (ResolvedAccess, *drsapi.DrsObject, error) {
-	if lfs.IsDRSURI(oid) {
+	if gitpointer.IsDRSURI(oid) {
 		return resolveAccessByURI(ctx, drsCtx, options, oid)
 	}
 	return resolveAccessByHash(ctx, drsCtx, options, oid)
@@ -356,7 +358,7 @@ func verifyGlobusDownload(ctx context.Context, dstPath, oid string, obj *drsapi.
 	if decoded, err := hex.DecodeString(want); err != nil || len(decoded) != sha256.Size {
 		return fmt.Errorf("verify Globus download: invalid sha256 checksum %q", want)
 	}
-	matches, err := lfs.FileMatchesSHA256Context(ctx, dstPath, want)
+	matches, err := gitcache.FileMatchesSHA256Context(ctx, dstPath, want)
 	if err != nil {
 		return fmt.Errorf("verify Globus download: %w", err)
 	}

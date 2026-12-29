@@ -4,9 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/gitrepo"
-
-	gitconfig "github.com/go-git/go-git/v5/plumbing/format/config"
+	gitconfig "github.com/calypr/git-drs/pkg/gitrepo/config"
+	gitformat "github.com/go-git/go-git/v5/plumbing/format/config"
 )
 
 func remoteTokenKey(remoteName string) string {
@@ -31,15 +30,15 @@ func remoteLFSURL(endpoint string) string {
 
 // GetRemoteToken reads a remote-specific bearer token from repo-local git config.
 func GetRemoteToken(remoteName string) (string, error) {
-	return gitrepo.GetGitConfigString(remoteTokenKey(remoteName))
+	return gitconfig.String(remoteTokenKey(remoteName))
 }
 
 func GetRemoteBasicAuth(remoteName string) (string, string, error) {
-	username, err := gitrepo.GetGitConfigString(remoteUsernameKey(remoteName))
+	username, err := gitconfig.String(remoteUsernameKey(remoteName))
 	if err != nil {
 		return "", "", err
 	}
-	password, err := gitrepo.GetGitConfigString(remotePasswordKey(remoteName))
+	password, err := gitconfig.String(remotePasswordKey(remoteName))
 	if err != nil {
 		return "", "", err
 	}
@@ -60,7 +59,7 @@ func SetRemoteBasicAuth(remoteName, username, password string) error {
 		remoteUsernameKey(remoteName): username,
 		remotePasswordKey(remoteName): password,
 	}
-	return gitrepo.SetGitConfigOptions(configs)
+	return gitconfig.Set(configs)
 }
 
 // ConfigureCredentialHelperForRepo installs repo-local git credential helper wiring
@@ -71,7 +70,7 @@ func SetRemoteBasicAuth(remoteName, username, password string) error {
 // credentials).  We use AddOption instead, guarded by a presence check to avoid
 // accumulating duplicate entries on repeated calls.
 func ConfigureCredentialHelperForRepo() error {
-	repo, err := gitrepo.GetRepo()
+	repo, err := gitconfig.OpenRepository()
 	if err != nil {
 		return err
 	}
@@ -91,7 +90,7 @@ func ConfigureCredentialHelperForRepo() error {
 	return repo.Storer.SetConfig(conf)
 }
 
-func containsOption(opts gitconfig.Options, key, value string) bool {
+func containsOption(opts gitformat.Options, key, value string) bool {
 	for _, v := range opts.GetAll(key) {
 		if v == value {
 			return true
@@ -112,7 +111,7 @@ func SetRemoteLFSURL(remoteName, endpoint string) error {
 	configs := map[string]string{
 		fmt.Sprintf("remote.%s.lfsurl", remoteName): lfsURL,
 	}
-	return gitrepo.SetGitConfigOptions(configs)
+	return gitconfig.Set(configs)
 }
 
 // ConfigureDRSRemote installs the remote's LFS endpoint and credential helper.

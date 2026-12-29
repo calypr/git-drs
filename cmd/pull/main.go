@@ -1,6 +1,12 @@
 package pull
 
 import (
+	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
+	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
+	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
+	"github.com/calypr/git-drs/pkg/gitrepo/pathspec"
+	gitpointer "github.com/calypr/git-drs/pkg/gitrepo/pointer"
+
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -21,9 +27,9 @@ import (
 	"github.com/calypr/git-drs/pkg/drs/config"
 	"github.com/calypr/git-drs/pkg/drs/lookup"
 	localdrsobject "github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/gitrepo"
+
 	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+
 	"github.com/calypr/git-drs/pkg/logger"
 
 	"github.com/calypr/git-drs/pkg/drs/connection"
@@ -56,8 +62,8 @@ var (
 	runPullDownloadBatch = func(ctx context.Context, session *pullDownloadSession, batch []pendingPullDownload, single bool) error {
 		return session.downloadBatch(ctx, batch, single)
 	}
-	loadWorktreeInventory = lfs.GetTrackedLfsFilesAt
-	loadWorktreeFile      = lfs.GetTrackedLfsFileAt
+	loadWorktreeInventory = gitinventory.GetTrackedLfsFilesAt
+	loadWorktreeFile      = gitinventory.GetTrackedLfsFileAt
 )
 
 var Cmd = &cobra.Command{
@@ -80,7 +86,7 @@ var Cmd = &cobra.Command{
 		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
 
-		inventoryRoot, err := gitrepo.GitTopLevel()
+		inventoryRoot, err := gitpaths.WorktreeRoot(ctx)
 		if err != nil {
 			return fmt.Errorf("failed to resolve checkout worktree root: %w", err)
 		}
@@ -97,9 +103,9 @@ var Cmd = &cobra.Command{
 			directory = currentDirectory
 			selectionRecursive = true
 		}
-		var inventory map[string]lfs.LfsFileInfo
+		var inventory map[string]gitinventory.LfsFileInfo
 		if directory != "" {
-			inventory, err = lfs.GetTrackedLfsFilesInDirectory(ctx, inventoryRoot, directory, selectionRecursive)
+			inventory, err = gitinventory.GetTrackedLfsFilesInDirectory(ctx, inventoryRoot, directory, selectionRecursive)
 			if err != nil {
 				return fmt.Errorf("failed to discover pointer files in directory %q: %w", directory, err)
 			}
@@ -108,7 +114,7 @@ var Cmd = &cobra.Command{
 			if err != nil {
 				return fmt.Errorf("failed to discover pointer file %q in worktree: %w", path, err)
 			}
-			inventory = make(map[string]lfs.LfsFileInfo, 1)
+			inventory = make(map[string]gitinventory.LfsFileInfo, 1)
 			if found {
 				inventory[info.Name] = info
 			}
@@ -119,7 +125,7 @@ var Cmd = &cobra.Command{
 				return fmt.Errorf("failed to discover pointer files in worktree: %w", err)
 			}
 		}
-		gitPaths, err := gitrepo.ResolveRepositoryPaths(ctx)
+		gitPaths, err := gitpaths.ResolveRepositoryPaths(ctx)
 		if err != nil {
 			return fmt.Errorf("failed to resolve Git repository paths: %w", err)
 		}
@@ -143,7 +149,7 @@ var Cmd = &cobra.Command{
 			return nil
 		}
 
-		objectsRoot, err := lfs.ResolveObjectsRoot(ctx)
+		objectsRoot, err := gitcache.ResolveObjectsRoot(ctx)
 		if err != nil {
 			return fmt.Errorf("failed to resolve LFS objects root: %w", err)
 		}
@@ -342,7 +348,7 @@ func planPullSources(ctx context.Context, worktreeRoot, objectsRoot string, poin
 		if err := ctx.Err(); err != nil {
 			return plan, err
 		}
-		cachePath, err := lfs.ObjectPath(objectsRoot, file.Oid)
+		cachePath, err := gitcache.ObjectPath(objectsRoot, file.Oid)
 		if err != nil {
 			return plan, fmt.Errorf("failed to resolve LFS object path for %s: %w", file.Oid, err)
 		}
@@ -439,10 +445,10 @@ func refreshPullFiles(ctx context.Context, worktreeRoot string, files []pointerF
 	return refreshGitIndexForHydratedFiles(ctx, worktreeRoot, files, receipts)
 }
 
-func collectPointerFiles(inventory map[string]lfs.LfsFileInfo, patterns []string, drsObjectsRoot string) []pointerFile {
+func collectPointerFiles(inventory map[string]gitinventory.LfsFileInfo, patterns []string, drsObjectsRoot string) []pointerFile {
 	keys := make([]string, 0, len(inventory))
 	for path := range inventory {
-		if !gitrepo.MatchesAnyPattern(path, patterns) {
+		if !pathspec.MatchesAnyPattern(path, patterns) {
 			continue
 		}
 		keys = append(keys, path)
@@ -590,7 +596,7 @@ func verifyPointerAtPathWithProgress(path string, file pointerFile, onProgress f
 	if info.IsDir() || (file.Size >= 0 && info.Size() != file.Size) {
 		return fmt.Errorf("object at %s does not match expected oid/size", path)
 	}
-	checkOID := strings.TrimSpace(expectedOID) != "" && !lfs.IsDRSURI(expectedOID)
+	checkOID := strings.TrimSpace(expectedOID) != "" && !gitpointer.IsDRSURI(expectedOID)
 	if !checkOID && file.SHA256 == "" {
 		return nil
 	}
@@ -763,7 +769,7 @@ func savePlaceholderChecksums(ctx context.Context, drsCtx *connection.Connection
 			file.SHA256 = actual
 			continue
 		}
-		cachePath, err := lfs.ObjectPath(objectsRoot, file.Oid)
+		cachePath, err := gitcache.ObjectPath(objectsRoot, file.Oid)
 		if err != nil {
 			return err
 		}

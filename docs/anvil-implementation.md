@@ -1,8 +1,6 @@
 # AnVIL/Terra implementation notes
 
-This page describes the current implementation. It is intentionally narrower
-than the AnVIL proof-of-concept and ADR documents: those pages include proposed
-work, while this page describes the code paths that run today.
+Use the [AnVIL guide](anvil.md) to configure a repository and publish references.
 
 ## What "read-only" means
 
@@ -30,51 +28,22 @@ that already exists and is already visible through the configured resolver.
 
 ## Configuration and runtime selection
 
-The established configuration model is the clone-local Git config written by:
-
 ```bash
-git drs remote add terra anvil \
-  --drs-endpoint https://data.terra.bio \
-  --auth google-adc \
-  --mode read-only
+git drs remote add anvil terra --checkout hydrate
 ```
 
-It stores `drs.remote.*` values in `.git/config`, which Git does not commit or
-copy to another clone. The PR additionally introduces an optional
-clone-portable `.git-drs/config.yaml`:
+The `terra` preset selects the provider, endpoint, Google Application Default
+Credentials (ADC), and read-only mode. The command stores remote settings
+in clone-local Git config. Use `--hub-endpoint` to route resolution through
+Terra DRS Hub. The configured Terra endpoint remains the direct DRS fallback.
 
-```yaml
-version: 1
-default_remote: anvil
-remotes:
-  anvil:
-    type: terra
-    endpoint: https://data.terra.bio
-    auth: google-adc
-    mode: read-only
-```
-
-`pkg/drs/config.loadRepositoryConfig` parses this file with strict YAML field
-checking. The committed schema accepts only:
-
-- remote type `terra`;
-- an HTTPS endpoint with no embedded credentials;
-- auth selector `google-adc`; and
-- mode `read-only`.
-
-Tokens, headers, credential paths, and unknown fields are rejected. Existing
-`drs.*` values in clone-local Git configuration are loaded afterward and take
-precedence. `git drs remote add terra ...` writes only the established
-clone-local Git configuration; it does not create the optional tracked YAML.
-
-`pkg/drs/connection.New` turns the selected config into a Terra
-`Connection`. Unlike a Gen3/Syfon context, a Terra context has no Syfon client,
-project, bucket, or storage prefix. Terra-aware commands branch on
-`RemoteType == terra` and use `pkg/drs/terra` instead.
+`pkg/drs/connection.New` returns a read-only connection with the configured
+resolver endpoints. The Terra provider uses `pkg/drs/terra` for metadata
+and access resolution and `pkg/transfer/download` for payload downloads.
 
 ## Authentication and resolver requests
 
-`resolver.NewAnVIL` uses Google's Application Default Credentials chain with
+`terra.NewAnVIL` uses Google's Application Default Credentials chain with
 the cloud-platform scope and creates a refreshing OAuth HTTP client. A user
 normally initializes those credentials with:
 
@@ -113,7 +82,7 @@ the URI for resolver metadata.
 5. Add exact `filter=drs` and `drs.route=ro` attributes for the path.
 6. Store the resolved DRS object in clone-local metadata under `.git/drs`.
 
-A Terra reference always retains the DRS URI as its pointer OID, even when the
+An `add-ref` pointer retains the DRS URI as its pointer OID, even when the
 DRS object reports a content SHA256:
 
 ```text
@@ -146,8 +115,7 @@ over metadata resolution and pointer creation. It requires `drs_uri` and
 
 `--dry-run` performs parsing and remote metadata validation without writing
 pointers or `.gitattributes`. The batch write phase is not transactional: an
-I/O error after validation can leave earlier rows written. Unlike single-item
-mode, manifest mode currently does not write clone-local DRS metadata sidecars.
+I/O error after validation can leave earlier rows written. Both modes save resolved records in the local DRS metadata directory.
 
 The separate `scripts/anvil-add-ref-commands.sh` helper consumes the AnVIL
 export columns `files.drs_uri` and `files.file_name` and prints shell-escaped
@@ -156,7 +124,7 @@ single-item `add-ref` commands. It does not execute them.
 ## Cache identity and hydration
 
 The pointer OID is a DRS URI, but the on-disk cache layout remains compatible
-with the existing SHA256-shaped LFS fanout. `pkg/gitrepo/lfs.ObjectPath` derives a
+with the existing SHA256-shaped LFS fanout. `pkg/gitrepo/cache.ObjectPath` derives a
 deterministic cache key as:
 
 ```text
@@ -198,8 +166,8 @@ reference.
 | `pkg/drs/terra/resolver.go` | ADC, DRS URI normalization, and metadata and access lookup |
 | `pkg/transfer/download/terra.go` | Resumable Terra payload downloads and cache promotion |
 | `cmd/addref/add-ref.go` | Single and TSV reference creation |
-| `pkg/gitrepo/lfs/inventory.go` | DRS pointer parsing/writing and optional SHA256 metadata |
-| `pkg/gitrepo/lfs/object_path.go` | Deterministic DRS-URI-to-cache-key mapping |
+| `pkg/gitrepo/pointer/pointer.go` | DRS pointer format and optional SHA-256 metadata |
+| `pkg/gitrepo/cache/object_path.go` | Deterministic DRS-URI-to-cache-key mapping |
 | `cmd/pull/main.go` | Terra-aware download selection, verification, and hydration |
 | `pkg/gitrepo/filter/clean.go` | Keeps an unchanged hydrated DRS reference clean in Git |
 | `cmd/push/main.go` | Rejects managed data pushes to Terra remotes |

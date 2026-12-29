@@ -50,12 +50,14 @@ The generated site includes:
 
 ```text
 /index.html
+/installation/
 /quickstart/
 /getting-started/
 /commands/
 /pointer-files/
 /adding-s3-files/
 /globus-add-url/
+/anvil/
 /globus/
 /access-method-selection-and-authentication/
 /remove-files/
@@ -78,9 +80,9 @@ build the same combined site as CI:
 python -m pip install mkdocs-material==9.6.14
 rm -rf .pages-docs _site
 mkdir .pages-docs
-cp docs/{index,quickstart,getting-started,commands,pointer-files}.md .pages-docs/
+cp docs/{index,installation,quickstart,getting-started,commands,pointer-files}.md .pages-docs/
 cp docs/{access-method-selection-and-authentication,adding-s3-files,globus,globus-add-url}.md .pages-docs/
-cp docs/{remove-files,logging,troubleshooting}.md .pages-docs/
+cp docs/{anvil,remove-files,logging,troubleshooting}.md .pages-docs/
 cp docs/git-drs-anvil.pdf .pages-docs/
 cp docs/*.png .pages-docs/
 npx --yes @marp-team/marp-cli@4.2.3 \

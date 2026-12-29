@@ -15,7 +15,8 @@ import (
 
 	"github.com/calypr/git-drs/pkg/drs/config"
 	localdrsobject "github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
+
 	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	syaccess "github.com/calypr/syfon/client/access"
@@ -32,7 +33,7 @@ import (
 type uploadCandidate struct {
 	oid          string
 	obj          *drsapi.DrsObject
-	file         lfs.LfsFileInfo
+	file         gitinventory.LfsFileInfo
 	size         int64
 	sources      []string
 	unregistered bool
@@ -386,7 +387,7 @@ func (b signingPushBackend) Upload(ctx context.Context, key string, body io.Read
 	return b.DataService.Upload(ctx, target, body, size)
 }
 
-func uploadChecksumForCandidate(file lfs.LfsFileInfo, drsObject *drsapi.DrsObject) string {
+func uploadChecksumForCandidate(file gitinventory.LfsFileInfo, drsObject *drsapi.DrsObject) string {
 	want := objectSHA256(drsObject)
 	if !file.Placeholder {
 		pointerOID := localdrsobject.NormalizeOid(file.Oid)

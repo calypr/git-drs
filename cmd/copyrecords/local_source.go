@@ -10,22 +10,25 @@ import (
 	"strings"
 
 	drsobject "github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/gitrepo"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
+	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
+	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
+	gitpointer "github.com/calypr/git-drs/pkg/gitrepo/pointer"
+
 	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
 
 var (
-	loadTrackedLfsFiles = func(logger *slog.Logger) (map[string]lfs.LfsFileInfo, error) {
-		root, err := gitrepo.GitTopLevel()
+	loadTrackedLfsFiles = func(logger *slog.Logger) (map[string]gitinventory.LfsFileInfo, error) {
+		root, err := gitpaths.WorktreeRoot(context.Background())
 		if err != nil {
 			return nil, fmt.Errorf("resolve repository root: %w", err)
 		}
-		return lfs.GetTrackedLfsFilesAt(logger, root)
+		return gitinventory.GetTrackedLfsFilesAt(logger, root)
 	}
 	readLocalDRSObject = func(oid string) (*drsapi.DrsObject, error) {
-		root, err := gitrepo.ResolveDRSObjectsDir(context.Background())
+		root, err := gitpaths.ResolveDRSObjectsDir(context.Background())
 		if err != nil {
 			return nil, fmt.Errorf("resolve local DRS objects: %w", err)
 		}
@@ -34,11 +37,11 @@ var (
 )
 
 func loadLocalSource(ctx context.Context, include []string) ([]*drsapi.DrsObject, error) {
-	worktree, err := gitrepo.WorktreeRoot(ctx)
+	worktree, err := gitpaths.WorktreeRoot(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("resolve repository root: %w", err)
 	}
-	objectsRoot, err := lfs.ResolveObjectsRoot(ctx)
+	objectsRoot, err := gitcache.ResolveObjectsRoot(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("resolve LFS objects root: %w", err)
 	}
@@ -100,7 +103,7 @@ func includedLocalSHA256(include []string) (map[string]struct{}, error) {
 		}
 		matchedPaths++
 		oid := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(info.Oid, "sha256:")))
-		if lfs.IsDRSURI(oid) {
+		if gitpointer.IsDRSURI(oid) {
 			oid = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(info.SHA256, "sha256:")))
 		}
 		if oid != "" {
@@ -145,13 +148,13 @@ func isIncludedLocalPath(path string, include []string) bool {
 	return false
 }
 
-func localDRSObjectFromPayload(ctx context.Context, worktree, path string, info lfs.LfsFileInfo, oid, cacheRoot string) (*drsapi.DrsObject, error) {
+func localDRSObjectFromPayload(ctx context.Context, worktree, path string, info gitinventory.LfsFileInfo, oid, cacheRoot string) (*drsapi.DrsObject, error) {
 	payloadPath := path
 	if !filepath.IsAbs(payloadPath) {
 		payloadPath = filepath.Join(worktree, path)
 	}
 	candidates := []string{payloadPath}
-	if cachePath, err := lfs.ObjectPath(cacheRoot, oid); err == nil {
+	if cachePath, err := gitcache.ObjectPath(cacheRoot, oid); err == nil {
 		candidates = append([]string{cachePath}, candidates...)
 	}
 	for _, candidate := range candidates {
@@ -162,7 +165,7 @@ func localDRSObjectFromPayload(ctx context.Context, worktree, path string, info 
 		if err != nil {
 			return nil, fmt.Errorf("stat payload %s: %w", candidate, err)
 		}
-		matches, err := lfs.FileMatchesSHA256Context(ctx, candidate, oid)
+		matches, err := gitcache.FileMatchesSHA256Context(ctx, candidate, oid)
 		if err != nil {
 			return nil, fmt.Errorf("hash payload %s: %w", candidate, err)
 		}

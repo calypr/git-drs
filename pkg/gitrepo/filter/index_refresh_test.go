@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/calypr/git-drs/pkg/gitrepo"
+	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
 )
 
 func TestGitPathspecBatchesRespectLimitsAndLiteralPaths(t *testing.T) {
@@ -184,7 +184,7 @@ func TestNewCleanHandlerUsesSnapshotOfIndexedPointers(t *testing.T) {
 	t.Setenv(IndexRefreshEnv, "1")
 	t.Setenv(IndexRefreshReceiptsEnv, writeIndexRefreshManifestTest(t, paths, nil))
 
-	handler, err := NewCleanHandler(t.Context(), filepath.Join(repo, ".git", "lfs"), gitrepo.DRSObjectsPath, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	handler, err := NewCleanHandler(t.Context(), filepath.Join(repo, ".git", "lfs"), gitpaths.DRSObjectsPath, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatalf("NewCleanHandler: %v", err)
 	}

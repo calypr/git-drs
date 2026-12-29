@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/calypr/git-drs/pkg/gitrepo"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
+	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
 	gitpointer "github.com/calypr/git-drs/pkg/gitrepo/pointer"
 )
 
@@ -145,7 +145,7 @@ func TestSmudgeRetainsInterruptedDownloadOutsideCanonicalCache(t *testing.T) {
 	oid := checksumForTestContent(payload)
 	pointer := pointerForOID(oid, int64(len(payload)))
 	root := t.TempDir()
-	cache, err := lfs.ObjectPath(root, oid)
+	cache, err := gitcache.ObjectPath(root, oid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func TestSmudgeContentReplacesCorruptCache(t *testing.T) {
 	const payload = "correct-payload"
 	oid := checksumForTestContent(payload)
 	objectsRoot := filepath.Join(t.TempDir(), "objects")
-	cachePath, err := lfs.ObjectPath(objectsRoot, oid)
+	cachePath, err := gitcache.ObjectPath(objectsRoot, oid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +278,7 @@ func TestSmudgeContentHydratesPointerLargerThanTwoKiB(t *testing.T) {
 	const payload = "cached payload"
 	oid := checksumForTestContent(payload)
 	objectsRoot := filepath.Join(t.TempDir(), "objects")
-	cachePath, err := lfs.ObjectPath(objectsRoot, oid)
+	cachePath, err := gitcache.ObjectPath(objectsRoot, oid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +340,7 @@ func setupSmudgeTestRepo(t *testing.T) string {
 
 func mustObjectPath(t *testing.T, oid string) string {
 	t.Helper()
-	path, err := lfs.ObjectPath(gitrepo.LFSObjectsPath, oid)
+	path, err := gitcache.ObjectPath(gitpaths.LFSObjectsPath, oid)
 	if err != nil {
 		t.Fatalf("ObjectPath: %v", err)
 	}

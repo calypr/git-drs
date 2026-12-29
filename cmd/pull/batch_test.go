@@ -20,12 +20,13 @@ import (
 	"testing"
 	"time"
 
+	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
+	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
 	"github.com/calypr/git-drs/pkg/gitrepo/pointer"
 
 	"github.com/calypr/git-drs/pkg/drs/config"
 	"github.com/calypr/git-drs/pkg/drs/connection"
-	"github.com/calypr/git-drs/pkg/gitrepo"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+
 	"github.com/calypr/git-drs/tests/testutils"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
@@ -268,7 +269,7 @@ func TestPullReusesVerifiedWorktreeAfterCachePrunedWithoutRemote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cachePath, err := lfs.ObjectPath(gitrepo.LFSObjectsPath, oid)
+	cachePath, err := gitcache.ObjectPath(gitpaths.LFSObjectsPath, oid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,7 +325,7 @@ func TestPullWaitsForCacheWriterAndReusesItsDownload(t *testing.T) {
 	payload := []byte("download from another process")
 	oid := fmt.Sprintf("%x", sha256.Sum256(payload))
 	batch := []pendingPullDownload{{file: pointerFile{Oid: oid, Size: int64(len(payload))}, cachePath: path}}
-	lock, err := lfs.LockDownload(t.Context(), path)
+	lock, err := gitcache.LockDownload(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}

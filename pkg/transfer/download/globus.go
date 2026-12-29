@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/calypr/git-drs/pkg/gitrepo"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
+	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
 	"github.com/calypr/git-drs/pkg/transfer/globus"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
@@ -82,13 +82,13 @@ func globusDestinationForCachePath(ctx context.Context, options Options, sourceC
 	}
 	objectsRoot, repositoryRoot := options.LFSObjectsRoot, options.RepositoryRoot
 	if objectsRoot == "" {
-		objectsRoot, err = lfs.ResolveObjectsRoot(ctx)
+		objectsRoot, err = gitcache.ResolveObjectsRoot(ctx)
 		if err != nil {
 			return globusLocator{}, fmt.Errorf("resolve Globus LFS objects root: %w", err)
 		}
 	}
 	if repositoryRoot == "" {
-		repositoryRoot, err = gitrepo.GitTopLevel()
+		repositoryRoot, err = gitpaths.WorktreeRoot(ctx)
 		if err != nil {
 			return globusLocator{}, fmt.Errorf("resolve Globus repository root: %w", err)
 		}

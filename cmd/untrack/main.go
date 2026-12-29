@@ -1,14 +1,15 @@
 package untrack
 
 import (
+	"github.com/calypr/git-drs/pkg/gitrepo/attributes"
+
 	"context"
 	"fmt"
 
-	"github.com/calypr/git-drs/pkg/gitrepo"
 	"github.com/spf13/cobra"
 )
 
-var gitLFSUntrackPatterns = gitrepo.UntrackPatterns
+var gitLFSUntrackPatterns = attributes.UntrackPatterns
 
 var Cmd = NewCommand()
 

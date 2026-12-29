@@ -13,11 +13,12 @@ import (
 
 	"github.com/calypr/git-drs/pkg/drs/connection"
 	"github.com/calypr/git-drs/pkg/drs/reconcile"
+	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
 	syclient "github.com/calypr/syfon/client"
 
 	"github.com/calypr/git-drs/pkg/drs/config"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
 
@@ -29,8 +30,8 @@ func TestLoadLocalSourceRecords_DedupesTrackedOIDs(t *testing.T) {
 		readLocalDRSObject = oldRead
 	})
 
-	loadTrackedLfsFiles = func(_ *slog.Logger) (map[string]lfs.LfsFileInfo, error) {
-		return map[string]lfs.LfsFileInfo{
+	loadTrackedLfsFiles = func(_ *slog.Logger) (map[string]gitinventory.LfsFileInfo, error) {
+		return map[string]gitinventory.LfsFileInfo{
 			"data/a.bin": {Name: "data/a.bin", Oid: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Size: 10},
 			"data/b.bin": {Name: "data/b.bin", Oid: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Size: 10},
 		}, nil
@@ -76,8 +77,8 @@ func TestLoadLocalSourceRecords_MissingLocalObjectFailsClearly(t *testing.T) {
 		readLocalDRSObject = oldRead
 	})
 
-	loadTrackedLfsFiles = func(_ *slog.Logger) (map[string]lfs.LfsFileInfo, error) {
-		return map[string]lfs.LfsFileInfo{
+	loadTrackedLfsFiles = func(_ *slog.Logger) (map[string]gitinventory.LfsFileInfo, error) {
+		return map[string]gitinventory.LfsFileInfo{
 			"data/a.bin": {Name: "data/a.bin", Oid: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Size: 10},
 		}, nil
 	}
@@ -108,8 +109,8 @@ func TestLoadLocalSourceRecords_ReconstructsMissingMetadataFromPayload(t *testin
 	if err := os.WriteFile(path, payload, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	loadTrackedLfsFiles = func(_ *slog.Logger) (map[string]lfs.LfsFileInfo, error) {
-		return map[string]lfs.LfsFileInfo{path: {Name: path, Oid: "sha256:" + oid, Size: int64(len(payload))}}, nil
+	loadTrackedLfsFiles = func(_ *slog.Logger) (map[string]gitinventory.LfsFileInfo, error) {
+		return map[string]gitinventory.LfsFileInfo{path: {Name: path, Oid: "sha256:" + oid, Size: int64(len(payload))}}, nil
 	}
 	readLocalDRSObject = func(string) (*drsapi.DrsObject, error) { return nil, os.ErrNotExist }
 
@@ -130,8 +131,8 @@ func TestLoadLocalSourceRecordsSurfacesMalformedMetadata(t *testing.T) {
 		readLocalDRSObject = oldRead
 	})
 
-	loadTrackedLfsFiles = func(_ *slog.Logger) (map[string]lfs.LfsFileInfo, error) {
-		return map[string]lfs.LfsFileInfo{
+	loadTrackedLfsFiles = func(_ *slog.Logger) (map[string]gitinventory.LfsFileInfo, error) {
+		return map[string]gitinventory.LfsFileInfo{
 			"data.bin": {Name: "data.bin", Oid: "sha256:" + strings.Repeat("a", 64), Size: 4},
 		}, nil
 	}
@@ -234,8 +235,8 @@ func TestCopyOpensOnlyTheRemoteSide(t *testing.T) {
 				opened = append(opened, name)
 				return &connection.Connection{Client: sdk}, nil
 			}
-			loadTrackedLfsFiles = func(*slog.Logger) (map[string]lfs.LfsFileInfo, error) {
-				return map[string]lfs.LfsFileInfo{"file": {Oid: strings.Repeat("a", 64)}}, nil
+			loadTrackedLfsFiles = func(*slog.Logger) (map[string]gitinventory.LfsFileInfo, error) {
+				return map[string]gitinventory.LfsFileInfo{"file": {Oid: strings.Repeat("a", 64)}}, nil
 			}
 			readLocalDRSObject = func(string) (*drsapi.DrsObject, error) { return &drsapi.DrsObject{Id: "did-1"}, nil }
 			var copied bool

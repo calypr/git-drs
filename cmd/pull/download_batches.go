@@ -9,7 +9,9 @@ import (
 
 	"github.com/calypr/git-drs/pkg/drs/connection"
 	"github.com/calypr/git-drs/pkg/drs/terra"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
+	gitpointer "github.com/calypr/git-drs/pkg/gitrepo/pointer"
+
 	"github.com/calypr/git-drs/pkg/transfer/download"
 	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
 	drsapi "github.com/calypr/syfon/apigen/drs"
@@ -43,7 +45,7 @@ func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pending
 		if pending.cachePath == previousPath {
 			continue
 		}
-		lock, err := lfs.LockDownload(ctx, pending.cachePath)
+		lock, err := gitcache.LockDownload(ctx, pending.cachePath)
 		if err != nil {
 			return fmt.Errorf("lock cached object for %s: %w", pending.file.Oid, err)
 		}
@@ -100,7 +102,7 @@ func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pending
 		if result.Globus {
 			continue
 		}
-		if result.Object != nil && !f.Placeholder && !lfs.IsDRSURI(f.Oid) && expectedPointerSHA256(f) != "" {
+		if result.Object != nil && !f.Placeholder && !gitpointer.IsDRSURI(f.Oid) && expectedPointerSHA256(f) != "" {
 			s.results[f.Oid] = pullDownloadResult{verifyOnCheckout: true}
 			continue
 		}

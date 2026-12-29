@@ -9,9 +9,11 @@ import (
 	"github.com/calypr/git-drs/pkg/drs/config"
 	"github.com/calypr/git-drs/pkg/drs/connection"
 	"github.com/calypr/git-drs/pkg/drs/terra"
-	"github.com/calypr/git-drs/pkg/gitrepo"
+	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
+	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
+
 	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+
 	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/calypr/git-drs/pkg/transfer/download"
 	"github.com/spf13/cobra"
@@ -45,7 +47,7 @@ func runSmudge(cmd *cobra.Command, args []string) error {
 	pathname := args[0]
 	logger := logger.GetLogger()
 	logger.Debug("smudge: starting", "pathname", pathname)
-	objectsRoot, err := lfs.ResolveObjectsRoot(ctx)
+	objectsRoot, err := gitcache.ResolveObjectsRoot(ctx)
 	if err != nil {
 		return fmt.Errorf("smudge: resolve LFS objects root: %w", err)
 	}
@@ -68,7 +70,7 @@ func runSmudge(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("smudge: create DRS client: %w", err)
 	}
-	worktreeRoot, err := gitrepo.GitTopLevel()
+	worktreeRoot, err := gitpaths.WorktreeRoot(ctx)
 	if err != nil {
 		return fmt.Errorf("smudge: resolve worktree root: %w", err)
 	}

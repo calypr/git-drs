@@ -4,7 +4,8 @@ import (
 	"fmt"
 
 	"github.com/calypr/git-drs/pkg/drs/config"
-	"github.com/calypr/git-drs/pkg/gitrepo"
+	gitconfig "github.com/calypr/git-drs/pkg/gitrepo/config"
+
 	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
 )
@@ -43,7 +44,7 @@ var Gen3Cmd = &cobra.Command{
 			return fmt.Errorf("error configuring gen3 server: %v", err)
 		}
 		if noSkipSmudge {
-			if err := gitrepo.SetGitConfigOptions(map[string]string{"drs.skipsmudge": "false"}); err != nil {
+			if err := gitconfig.Set(map[string]string{"drs.skipsmudge": "false"}); err != nil {
 				return fmt.Errorf("failed to configure skipsmudge: %w", err)
 			}
 		}

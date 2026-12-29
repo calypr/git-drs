@@ -7,7 +7,8 @@ import (
 	"strings"
 
 	"github.com/calypr/git-drs/pkg/drs/config"
-	"github.com/calypr/git-drs/pkg/gitrepo"
+	gitconfig "github.com/calypr/git-drs/pkg/gitrepo/config"
+
 	"github.com/calypr/git-drs/pkg/gitrepo/setup"
 	"github.com/calypr/git-drs/pkg/logger"
 
@@ -121,7 +122,7 @@ func runUnified(cmd *cobra.Command, args []string) error {
 		if checkoutFlag == "hydrate" {
 			skip = "false"
 		}
-		if err := gitrepo.SetGitConfigOptions(map[string]string{"drs.skipsmudge": skip}); err != nil {
+		if err := gitconfig.Set(map[string]string{"drs.skipsmudge": skip}); err != nil {
 			return err
 		}
 	}

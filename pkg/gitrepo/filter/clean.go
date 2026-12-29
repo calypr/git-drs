@@ -15,11 +15,13 @@ import (
 	"strconv"
 	"strings"
 
+	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
+	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
+	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
 	gitpointer "github.com/calypr/git-drs/pkg/gitrepo/pointer"
 
 	"github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/gitrepo"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
 
@@ -46,7 +48,7 @@ func writeDrsMap(objectsRoot, pathname string, oid string, size int64) error {
 }
 
 func CleanContent(ctx context.Context, lfsRoot, pathname string, content io.Reader, dst io.Writer, logger *slog.Logger) (retErr error) {
-	objectsRoot, err := gitrepo.ResolveDRSObjectsDir(ctx)
+	objectsRoot, err := gitpaths.ResolveDRSObjectsDir(ctx)
 	if err != nil {
 		return fmt.Errorf("clean: resolve DRS object store: %w", err)
 	}
@@ -76,18 +78,18 @@ func CleanContentWithRoots(ctx context.Context, lfsRoot, drsObjectsRoot, pathnam
 func NewCleanHandler(ctx context.Context, lfsRoot, drsObjectsRoot string, logger *slog.Logger) (CleanFunc, error) {
 	var paths map[string]struct{}
 	var receipts map[string]IndexRefreshReceipt
-	var pointers map[string]lfs.IndexPointer
+	var pointers map[string]gitinventory.IndexPointer
 	if os.Getenv(IndexRefreshEnv) == "1" {
 		var err error
 		paths, receipts, err = readIndexRefreshManifest()
 		if err != nil {
 			return nil, fmt.Errorf("clean: load index refresh manifest: %w", err)
 		}
-		root, err := gitrepo.GitTopLevel()
+		root, err := gitpaths.WorktreeRoot(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("clean: resolve index refresh worktree: %w", err)
 		}
-		pointers, err = lfs.ReadIndexPointers(ctx, root, slices.Collect(maps.Keys(paths)))
+		pointers, err = gitinventory.ReadIndexPointers(ctx, root, slices.Collect(maps.Keys(paths)))
 		if err != nil {
 			return nil, fmt.Errorf("clean: load indexed pointers: %w", err)
 		}
@@ -163,7 +165,7 @@ func cleanContent(ctx context.Context, lfsRoot, drsObjectsRoot, pathname string,
 				}
 				// DRS URI pointers already carry their durable lookup identity. The
 				// SHA256-keyed sidecar map is only applicable to SHA256 pointers.
-				if !lfs.IsDRSURI(pointerOID) && !gitpointer.IsPlaceholder(data) {
+				if !gitpointer.IsDRSURI(pointerOID) && !gitpointer.IsPlaceholder(data) {
 					if mapErr := writeDrsMap(drsObjectsRoot, pathname, pointerOID, pointerSize); mapErr != nil {
 						logger.Warn("clean: failed to write DRS map entry for existing pointer", "pathname", pathname, "error", mapErr)
 					}
@@ -174,7 +176,7 @@ func cleanContent(ctx context.Context, lfsRoot, drsObjectsRoot, pathname string,
 		}
 	}
 
-	cachePath, err := lfs.ObjectPath(objDir, oid)
+	cachePath, err := gitcache.ObjectPath(objDir, oid)
 	if err != nil {
 		return fmt.Errorf("clean: resolve cache path: %w", err)
 	}
@@ -244,7 +246,7 @@ func cleanRefreshPointer(lfsRoot, pathname string, content io.Reader, dst io.Wri
 	if size != pointerSize {
 		return fmt.Errorf("refresh index: %s changed size during checkout", pathname)
 	}
-	if lfs.IsDRSURI(pointerOID) || gitpointer.IsPlaceholder(pointer) {
+	if gitpointer.IsDRSURI(pointerOID) || gitpointer.IsPlaceholder(pointer) {
 		cachedOID, ok := cachedObjectOID(pointerOID, size, lfsRoot)
 		if !ok || cachedOID != actual {
 			return fmt.Errorf("refresh index: %s changed after checkout", pathname)
@@ -275,7 +277,7 @@ func matchingIndexRefreshReceipt(receipts map[string]IndexRefreshReceipt, pathna
 	if pointerSHA256 := indexedPointerSHA256(pointer); pointerSHA256 != "" && !strings.EqualFold(pointerSHA256, receipt.SHA256) {
 		return IndexRefreshReceipt{}, false
 	}
-	if !lfs.IsDRSURI(pointerOID) && !gitpointer.IsPlaceholder(pointer) && !strings.EqualFold(pointerOID, receipt.SHA256) {
+	if !gitpointer.IsDRSURI(pointerOID) && !gitpointer.IsPlaceholder(pointer) && !strings.EqualFold(pointerOID, receipt.SHA256) {
 		return IndexRefreshReceipt{}, false
 	}
 	return receipt, true
@@ -303,7 +305,7 @@ func matchingIndexedDRSPointer(pathname, contentOID string, size int64, lfsRoot 
 	}
 	pointerOID, pointerSize, ok := gitpointer.Identity(pointer)
 	placeholder := gitpointer.IsPlaceholder(pointer)
-	if !ok || (!lfs.IsDRSURI(pointerOID) && !placeholder) || pointerSize != size {
+	if !ok || (!gitpointer.IsDRSURI(pointerOID) && !placeholder) || pointerSize != size {
 		return nil, false
 	}
 	// Some DRS services do not publish a SHA256 checksum. In that case compare
@@ -332,7 +334,7 @@ func matchingIndexedDRSPointer(pathname, contentOID string, size int64, lfsRoot 
 }
 
 func cachedObjectOID(pointerOID string, size int64, lfsRoot string) (string, bool) {
-	cachePath, err := lfs.ObjectPath(filepath.Join(lfsRoot, "objects"), pointerOID)
+	cachePath, err := gitcache.ObjectPath(filepath.Join(lfsRoot, "objects"), pointerOID)
 	if err != nil {
 		return "", false
 	}

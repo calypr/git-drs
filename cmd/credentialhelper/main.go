@@ -11,9 +11,10 @@ import (
 	"time"
 
 	"github.com/calypr/git-drs/pkg/drs/config"
+	gitconfig "github.com/calypr/git-drs/pkg/gitrepo/config"
 
 	"github.com/calypr/git-drs/pkg/drs/connection"
-	"github.com/calypr/git-drs/pkg/gitrepo"
+
 	"github.com/calypr/git-drs/pkg/logger"
 	syconf "github.com/calypr/syfon/client/config"
 	"github.com/spf13/cobra"
@@ -141,7 +142,7 @@ func readCredentialRequest(in io.Reader) (credentialRequest, error) {
 }
 
 func resolveRemote() (string, string, error) {
-	remoteName, err := gitrepo.GetGitConfigString("drs.default-remote")
+	remoteName, err := gitconfig.String("drs.default-remote")
 	if err != nil {
 		return "", "", err
 	}
@@ -149,7 +150,7 @@ func resolveRemote() (string, string, error) {
 	if remoteName == "" {
 		return "", "", fmt.Errorf("no default remote configured")
 	}
-	endpoint, err := gitrepo.GetGitConfigString(fmt.Sprintf("drs.remote.%s.endpoint", remoteName))
+	endpoint, err := gitconfig.String(fmt.Sprintf("drs.remote.%s.endpoint", remoteName))
 	if err != nil {
 		return "", "", err
 	}

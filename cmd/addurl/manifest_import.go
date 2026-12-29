@@ -1,6 +1,9 @@
 package addurl
 
 import (
+	"github.com/calypr/git-drs/pkg/gitrepo/attributes"
+	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
+
 	"context"
 	"encoding/csv"
 	"fmt"
@@ -17,7 +20,7 @@ import (
 	"github.com/calypr/git-drs/pkg/drs/connection"
 	"github.com/calypr/git-drs/pkg/drs/reconcile"
 	"github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/gitrepo"
+
 	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
@@ -219,7 +222,7 @@ func runManifest(cmd *cobra.Command, args []string) (retErr error) {
 		}
 		return strings.TrimSpace(string(out)), nil
 	}
-	root, err := gitrepo.GitTopLevel()
+	root, err := gitpaths.WorktreeRoot(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -308,7 +311,7 @@ func runManifest(cmd *cobra.Command, args []string) (retErr error) {
 	if !commit {
 		return nil
 	}
-	paths, err := gitrepo.ResolveRepositoryPaths(cmd.Context())
+	paths, err := gitpaths.ResolveRepositoryPaths(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -326,7 +329,7 @@ func runManifest(cmd *cobra.Command, args []string) (retErr error) {
 			return err
 		}
 	}
-	if err = gitrepo.TrackReadOnlyFiles(cmd.Context(), tracked); err != nil {
+	if err = attributes.TrackReadOnlyFiles(cmd.Context(), tracked); err != nil {
 		return err
 	}
 	gitargs := []string{"-c", "filter.drs.process=", "-c", "filter.drs.clean=cat", "-c", "filter.drs.required=false", "add", "--pathspec-from-file=-", "--pathspec-file-nul"}

@@ -22,9 +22,12 @@ import (
 	"github.com/calypr/git-drs/pkg/drs/config"
 	"github.com/calypr/git-drs/pkg/drs/connection"
 	"github.com/calypr/git-drs/pkg/drs/terra"
-	"github.com/calypr/git-drs/pkg/gitrepo"
+	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
+	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
+	gitpointer "github.com/calypr/git-drs/pkg/gitrepo/pointer"
+
 	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+
 	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/calypr/git-drs/pkg/transfer/download"
 	"github.com/spf13/cobra"
@@ -73,7 +76,7 @@ func runFilter(cmd *cobra.Command, _ []string) error {
 		}
 	}
 
-	gitCommonDir, lfsRoot, err := lfs.GetGitRootDirectories(ctx)
+	gitCommonDir, lfsRoot, err := gitcache.GetGitRootDirectories(ctx)
 	if err != nil {
 		return fmt.Errorf("filter: resolve LFS root: %w", err)
 	}
@@ -81,7 +84,7 @@ func runFilter(cmd *cobra.Command, _ []string) error {
 	objectsRoot := filepath.Join(lfsRoot, "objects")
 	drsObjectsRoot := filepath.Join(gitCommonDir, "drs", "lfs", "objects")
 	if drsCtx != nil {
-		worktreeRoot, err := gitrepo.GitTopLevel()
+		worktreeRoot, err := gitpaths.WorktreeRoot(ctx)
 		if err != nil {
 			return fmt.Errorf("filter: resolve worktree root: %w", err)
 		}
@@ -109,7 +112,7 @@ func makeSmudgeHandlerWithRoot(drsCtx *connection.Connection, terraResolver terr
 		if drsCtx != nil && !internalfilter.ShouldSkipSmudge() {
 			downloadFn = func(callCtx context.Context, oid, cachePath string) error {
 				if terraResolver != nil {
-					return download.TerraToCache(callCtx, terraResolver, lfs.NormalizeDRSURI(oid), cachePath)
+					return download.TerraToCache(callCtx, terraResolver, gitpointer.NormalizeDRSURI(oid), cachePath)
 				}
 				return download.ToCache(download.WithResumableDownload(callCtx), drsCtx, options, oid, cachePath)
 			}

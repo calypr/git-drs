@@ -17,10 +17,9 @@ for the records in your configured Syfon instance.
 | `WORK_ROOT` | Local directory where the test creates disposable repositories | No |
 | `GLOBUS_DESTINATION_ROOT_PATH` | The same directory as viewed inside the destination collection | No |
 
-The remaining values in `.env.example` match the supplied
-[`../../syfon/local.yaml`](../../syfon/local.yaml). Change them only if you
-change the local Syfon configuration. No Globus token or client secret belongs
-in `.env`.
+Set the `TUTORIAL_SYFON_*` values in `.env` to match your test deployment.
+The values in `.env.example` are examples. Keep Globus tokens and client
+secrets out of `.env`.
 
 ## 1. Register a Globus client
 
@@ -92,18 +91,12 @@ cd tests/globus-user-integration-test
 cp .env.example .env
 ```
 
-## 4. Start local Syfon
+## 4. Connect to Syfon
 
-From a second terminal at the repository root:
-
-```bash
-cd syfon
-go run . serve --config local.yaml
-```
-
-Keep Syfon running at `http://localhost:8080`. The supplied configuration uses
-scope `example/tutorial`, bucket `local-bucket`, file-provider storage beneath
-`/tmp`, and basic credentials `drs-user` / `drs-pass`, matching `.env.example`.
+Use a test Syfon deployment with the Globus-backed records named in your
+fixture TSV. For a local server, follow the [local Syfon setup guide](../../docs/e2e-modes-and-local-setup.md).
+Set the endpoint, scope, bucket, storage prefix, and basic-auth credentials
+to match your deployment.
 
 ## 5. Authorize git-drs with Globus
 

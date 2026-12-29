@@ -34,15 +34,16 @@ At a high level:
 2. let `remote add` bootstrap repo-local `git-drs` state if needed
 3. track file patterns with `git drs track`
 4. add and commit with normal Git
-5. remove tracked pointers from Git with `git drs rm`; this does not delete remote DRS records or payloads
-6. run `git drs push` for managed metadata registration/upload plus Git push
-7. hydrate pointer files later with `git drs pull`
+5. run `git drs push` to upload payloads, register their records, and publish the Git branch
+6. hydrate pointer files later with `git drs pull`
 
-## Quick Start
+## Quick start
+
+Run these commands from a checkout with a Git remote named `origin`.
 
 ```bash
 git drs install
-git drs remote add production https://example-gen3.org --provider gen3 \
+git drs remote add origin https://example-gen3.org --provider gen3 \
   --scope example-org/example-project --auth provider-helper:gen3-profile \
   --credential file:/path/to/credentials.json
 git drs track "*.bam"
@@ -54,36 +55,13 @@ git drs ls-files --all
 git drs pull -I "*.bam"
 ```
 
-## Current CLI Shape
+## Git and DRS commands
 
-The cleaned CLI intentionally removed legacy commands:
-
-- removed:
-  - `git drs fetch`
-  - `git drs list`
-  - `git drs upload`
-  - `git drs download`
-- `git drs pull` is hydration-only
-- `git drs ls-files` lists visible files and directories; use `--all` for
-  the tracked DRS/LFS pointer inventory
-- the unified `git drs remote add` takes scope through
-  `--scope <organization/project>`
-
-Example:
-
-```bash
-git drs remote add production calypr --scope example-org/example-project \
-  --credential file:/path/to/credentials.json
-```
-
-Current command split:
-
-- `git drs push` is the managed data push path
-- plain `git push` is plain Git only
-- `git drs pull` hydrates tracked pointer files already present in the checkout
-- `git drs ls-files` lists visible files and directories; use `--all` for
-  the tracked DRS/LFS pointer inventory
-- `git drs add-url` indexes existing S3 objects from a TSV manifest, with optional pointer commits
+- `git pull` updates Git history. Run `git drs pull` to hydrate the current checkout.
+- `git drs push` synchronizes payloads and records before publishing Git refs.
+- `git drs add-ref` references existing DRS records, including Globus-backed objects.
+- `git drs add-url` indexes existing S3 objects from a TSV manifest.
+- `git drs rm` removes tracked paths from the index and worktree. Remote records and payloads remain available to older commits.
 
 ## Bucket Mapping Model
 
@@ -116,9 +94,12 @@ Push and pull depend on server-side bucket mapping for the requested scope. That
 ## Documentation
 
 - [Documentation Home](docs/index.md)
+- [Installation](docs/installation.md)
 - [Getting Started](docs/getting-started.md)
 - [Commands Reference](docs/commands.md)
 - [Access-Method Selection](docs/access-method-selection-and-authentication.md)
+- [Globus workflow](docs/globus-add-url.md)
+- [AnVIL workflow](docs/anvil.md)
 - [Logging](docs/logging.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [Developer Guide](docs/developer-guide.md)

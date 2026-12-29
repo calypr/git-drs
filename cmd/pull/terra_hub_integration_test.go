@@ -32,7 +32,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
 )
 
 const terraBillingProject = "git-drs-requester-billing"
@@ -252,13 +252,13 @@ func TestIntegrationPullThroughTerraHubAndTDR(t *testing.T) {
 		runGitCmdTest(t, repo, "add", fixture.filename)
 	}
 	t.Chdir(repo)
-	objectsRoot, err := lfs.ResolveObjectsRoot(context.Background())
+	objectsRoot, err := gitcache.ResolveObjectsRoot(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	cachePaths := make(map[string]string, len(fixtures))
 	for _, fixture := range fixtures {
-		cachePath, err := lfs.ObjectPath(objectsRoot, fixture.oid)
+		cachePath, err := gitcache.ObjectPath(objectsRoot, fixture.oid)
 		if err != nil {
 			t.Fatal(err)
 		}

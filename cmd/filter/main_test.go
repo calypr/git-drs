@@ -11,12 +11,12 @@ import (
 	"os/exec"
 	"testing"
 
+	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
 	"github.com/calypr/git-drs/pkg/transfer/download"
 
 	"github.com/calypr/git-drs/pkg/drs/connection"
 	"github.com/calypr/git-drs/pkg/drs/terra"
 	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
 )
 
 type recordingResolver struct {
@@ -61,7 +61,7 @@ func TestSmudgeHandlerUsesTerraResolver(t *testing.T) {
 
 	r := &recordingResolver{accessURL: server.URL}
 	ctx := &connection.Connection{}
-	objectsRoot, err := lfs.ResolveObjectsRoot(t.Context())
+	objectsRoot, err := gitcache.ResolveObjectsRoot(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

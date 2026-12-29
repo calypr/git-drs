@@ -11,7 +11,9 @@ import (
 	"github.com/calypr/git-drs/pkg/drs/connection"
 	"github.com/calypr/git-drs/pkg/drs/lookup"
 	localdrsobject "github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
+	gitpointer "github.com/calypr/git-drs/pkg/gitrepo/pointer"
+
 	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
@@ -37,7 +39,7 @@ func (s *batchSyncSession) debug(message string, args ...any) {
 }
 
 type pushFile struct {
-	info         lfs.LfsFileInfo
+	info         gitinventory.LfsFileInfo
 	paths        []string
 	sizeConflict bool
 }
@@ -50,7 +52,7 @@ type Options struct {
 	WorktreeRoot   string
 }
 
-func Sync(ctx context.Context, cl *connection.Connection, files map[string]lfs.LfsFileInfo, options Options, reporter UploadProgressReporter) error {
+func Sync(ctx context.Context, cl *connection.Connection, files map[string]gitinventory.LfsFileInfo, options Options, reporter UploadProgressReporter) error {
 	session := &batchSyncSession{
 		ctx:            ctx,
 		rt:             newPushRuntime(cl, options),
@@ -165,7 +167,7 @@ func (s *batchSyncSession) syncObjects(oids []string) error {
 	return nil
 }
 
-func (s *batchSyncSession) normalizeFiles(files map[string]lfs.LfsFileInfo) {
+func (s *batchSyncSession) normalizeFiles(files map[string]gitinventory.LfsFileInfo) {
 	s.filesByOID = make(map[string]pushFile, len(files))
 	paths := make([]string, 0, len(files))
 	for path := range files {
@@ -182,7 +184,7 @@ func (s *batchSyncSession) normalizeFiles(files map[string]lfs.LfsFileInfo) {
 		// SHA-256 checksums. Leave them to the URI-aware fetch path rather than
 		// sending the authority/object value through checksum lookup,
 		// registration, or upload synchronization.
-		if lfs.IsDRSURI(oid) {
+		if gitpointer.IsDRSURI(oid) {
 			s.debug("skipping DRS URI pointer during checksum push synchronization", "oid", oid)
 			continue
 		}

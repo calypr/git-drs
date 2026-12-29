@@ -12,7 +12,8 @@ import (
 	"time"
 
 	"github.com/calypr/git-drs/pkg/drs/config"
-	"github.com/calypr/git-drs/pkg/gitrepo"
+	gitconfig "github.com/calypr/git-drs/pkg/gitrepo/config"
+
 	applog "github.com/calypr/git-drs/pkg/logger"
 	syclient "github.com/calypr/syfon/client"
 	syconf "github.com/calypr/syfon/client/config"
@@ -89,7 +90,7 @@ func New(cfg *config.Config, remote config.Remote, logger *slog.Logger) (*Connec
 	}
 	if x.Generic != nil {
 		if x.EndpointFromShared && x.Generic.Auth != "" && x.Generic.Auth != "none" {
-			trusted, err := gitrepo.GetGitConfigStrings("drs.trusted-endpoint")
+			trusted, err := gitconfig.Strings("drs.trusted-endpoint")
 			if err != nil {
 				return nil, err
 			}

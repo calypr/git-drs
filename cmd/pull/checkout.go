@@ -12,18 +12,20 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/calypr/git-drs/pkg/gitrepo/pointer"
+	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
+	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
+	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
+	gitpointer "github.com/calypr/git-drs/pkg/gitrepo/pointer"
 
-	"github.com/calypr/git-drs/pkg/gitrepo"
 	internalfilter "github.com/calypr/git-drs/pkg/gitrepo/filter"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+
 	"github.com/calypr/git-drs/pkg/transfer/download"
 	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
 	"github.com/calypr/syfon/client/hash"
 )
 
 func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress *transferprogress.PullProgressRenderer, readOnly bool, objectsRoot string, downloads map[string]pullDownloadResult) ([]internalfilter.IndexRefreshReceipt, error) {
-	worktreeRoot, err := gitrepo.GitTopLevel()
+	worktreeRoot, err := gitpaths.WorktreeRoot(ctx)
 	hasGitRoot := err == nil
 	if err != nil {
 		// Unit-level callers may provide an isolated checkout directory without
@@ -34,7 +36,7 @@ func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress 
 			return nil, fmt.Errorf("resolve checkout worktree root: %w", err)
 		}
 	}
-	var indexedPointers map[string]lfs.IndexPointer
+	var indexedPointers map[string]gitinventory.IndexPointer
 	if hasGitRoot {
 		paths := make([]string, 0, len(files))
 		for _, file := range files {
@@ -42,7 +44,7 @@ func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress 
 				paths = append(paths, file.Name)
 			}
 		}
-		indexedPointers, err = lfs.ReadIndexPointers(ctx, worktreeRoot, paths)
+		indexedPointers, err = gitinventory.ReadIndexPointers(ctx, worktreeRoot, paths)
 		if err != nil {
 			return nil, fmt.Errorf("failed to inspect indexed checkout pointers: %w", err)
 		}
@@ -52,7 +54,7 @@ func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress 
 		if strings.TrimSpace(f.Name) == "" || strings.TrimSpace(f.Oid) == "" {
 			continue
 		}
-		srcPath, err := lfs.ObjectPath(objectsRoot, f.Oid)
+		srcPath, err := gitcache.ObjectPath(objectsRoot, f.Oid)
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve cached object for %s: %w", f.Oid, err)
 		}
@@ -76,7 +78,7 @@ func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress 
 				return nil, fmt.Errorf("refusing to checkout invalid cached object for %s", f.Oid)
 			}
 		}
-		dstPath, err := gitrepo.SafeWorktreePath(worktreeRoot, f.Name)
+		dstPath, err := gitpaths.SafeWorktreePath(worktreeRoot, f.Name)
 		if err != nil {
 			return nil, fmt.Errorf("refusing to checkout %s: %w", f.Name, err)
 		}
@@ -134,7 +136,7 @@ func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress 
 		} else if !os.IsNotExist(statErr) {
 			return nil, fmt.Errorf("failed to inspect checkout path %s: %w", f.Name, statErr)
 		}
-		if dstPath, err = gitrepo.SafeWorktreePath(worktreeRoot, f.Name); err != nil {
+		if dstPath, err = gitpaths.SafeWorktreePath(worktreeRoot, f.Name); err != nil {
 			return nil, fmt.Errorf("refusing to checkout %s: %w", f.Name, err)
 		}
 		if readOnly {
@@ -175,7 +177,7 @@ func verifiedHydratedWorktreeReceipts(ctx context.Context, worktreeRoot string, 
 	if len(paths) == 0 {
 		return receipts, nil
 	}
-	indexed, err := lfs.ReadIndexPointers(ctx, worktreeRoot, paths)
+	indexed, err := gitinventory.ReadIndexPointers(ctx, worktreeRoot, paths)
 	if err != nil {
 		return nil, fmt.Errorf("failed to inspect indexed checkout pointers: %w", err)
 	}
@@ -184,14 +186,14 @@ func verifiedHydratedWorktreeReceipts(ctx context.Context, worktreeRoot string, 
 			return nil, err
 		}
 		expected := expectedPointerSHA256(file)
-		if expected == "" || (!file.Placeholder && !lfs.IsDRSURI(file.Oid) && !strings.EqualFold(hash.NormalizeChecksum(file.Oid), expected)) {
+		if expected == "" || (!file.Placeholder && !gitpointer.IsDRSURI(file.Oid) && !strings.EqualFold(hash.NormalizeChecksum(file.Oid), expected)) {
 			continue
 		}
 		indexPointer, ok := indexed[file.Name]
 		if !ok || !indexedCheckoutPointerMatches(indexPointer.Info, file) {
 			continue
 		}
-		worktreePath, err := gitrepo.SafeWorktreePath(worktreeRoot, file.Name)
+		worktreePath, err := gitpaths.SafeWorktreePath(worktreeRoot, file.Name)
 		if err != nil {
 			continue
 		}
@@ -199,7 +201,7 @@ func verifiedHydratedWorktreeReceipts(ctx context.Context, worktreeRoot string, 
 		if err != nil || !before.Mode().IsRegular() || before.Size() != file.Size {
 			continue
 		}
-		matches, err := lfs.FileMatchesSHA256Context(ctx, worktreePath, expected)
+		matches, err := gitcache.FileMatchesSHA256Context(ctx, worktreePath, expected)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -274,7 +276,7 @@ func replaceCheckoutFile(ctx context.Context, dstPath string, src io.ReadCloser,
 		return internalfilter.IndexRefreshReceipt{}, false, fmt.Errorf("checkout size mismatch: expected %d, got %d", pointer.Size, copied)
 	}
 	actual := hex.EncodeToString(hasher.Sum(nil))
-	if !pointer.Placeholder && strings.TrimSpace(pointer.Oid) != "" && !lfs.IsDRSURI(pointer.Oid) && !strings.EqualFold(hash.NormalizeChecksum(pointer.Oid), actual) {
+	if !pointer.Placeholder && strings.TrimSpace(pointer.Oid) != "" && !gitpointer.IsDRSURI(pointer.Oid) && !strings.EqualFold(hash.NormalizeChecksum(pointer.Oid), actual) {
 		return internalfilter.IndexRefreshReceipt{}, false, fmt.Errorf("checkout sha256 mismatch: expected %s, got %s", pointer.Oid, actual)
 	}
 	if pointer.SHA256 != "" && !strings.EqualFold(pointer.SHA256, actual) {
@@ -348,7 +350,7 @@ func checkoutFileMatchesPointer(path string, file pointerFile) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > pointer.MaxFileBytes {
+	if !info.Mode().IsRegular() || info.Size() > gitpointer.MaxFileBytes {
 		return false, nil
 	}
 	content, err := os.ReadFile(path)
@@ -359,13 +361,13 @@ func checkoutFileMatchesPointer(path string, file pointerFile) (bool, error) {
 }
 
 func checkoutPointerBytesMatch(content []byte, file pointerFile) bool {
-	oid, size, ok := pointer.Identity(content)
-	if !ok || size != file.Size || pointer.IsPlaceholder(content) != file.Placeholder {
+	oid, size, ok := gitpointer.Identity(content)
+	if !ok || size != file.Size || gitpointer.IsPlaceholder(content) != file.Placeholder {
 		return false
 	}
 	wantOID := strings.TrimSpace(file.Oid)
-	if lfs.IsDRSURI(wantOID) {
-		if lfs.NormalizeDRSURI(oid) != lfs.NormalizeDRSURI(wantOID) {
+	if gitpointer.IsDRSURI(wantOID) {
+		if gitpointer.NormalizeDRSURI(oid) != gitpointer.NormalizeDRSURI(wantOID) {
 			return false
 		}
 	} else if !strings.EqualFold(hash.NormalizeChecksum(oid), hash.NormalizeChecksum(wantOID)) {
@@ -382,12 +384,12 @@ func checkoutPointerBytesMatch(content []byte, file pointerFile) bool {
 	return true
 }
 
-func indexedCheckoutPointerMatches(info lfs.LfsFileInfo, file pointerFile) bool {
+func indexedCheckoutPointerMatches(info gitinventory.LfsFileInfo, file pointerFile) bool {
 	if info.Size != file.Size || info.Placeholder != file.Placeholder {
 		return false
 	}
-	if lfs.IsDRSURI(info.Oid) || lfs.IsDRSURI(file.Oid) {
-		if lfs.NormalizeDRSURI(info.Oid) != lfs.NormalizeDRSURI(file.Oid) {
+	if gitpointer.IsDRSURI(info.Oid) || gitpointer.IsDRSURI(file.Oid) {
+		if gitpointer.NormalizeDRSURI(info.Oid) != gitpointer.NormalizeDRSURI(file.Oid) {
 			return false
 		}
 	} else if !strings.EqualFold(hash.NormalizeChecksum(info.Oid), hash.NormalizeChecksum(file.Oid)) {
@@ -433,7 +435,7 @@ func filesHaveSameContent(firstPath, secondPath string) (bool, error) {
 func alreadyHydratedInGit(ctx context.Context, files []pointerFile, worktreeRoot string) bool {
 	paths := make([]string, 0, len(files))
 	for _, file := range files {
-		path, err := gitrepo.SafeWorktreePath(worktreeRoot, file.Name)
+		path, err := gitpaths.SafeWorktreePath(worktreeRoot, file.Name)
 		if err != nil {
 			return false
 		}
@@ -446,7 +448,7 @@ func alreadyHydratedInGit(ctx context.Context, files []pointerFile, worktreeRoot
 			if err != nil {
 				return false
 			}
-			if _, _, pointer := pointer.Identity(content); pointer {
+			if _, _, pointer := gitpointer.Identity(content); pointer {
 				return false
 			}
 		}

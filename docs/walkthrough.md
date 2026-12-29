@@ -187,16 +187,15 @@ metadata—there is no need to rewrite their committed identity.
    stores it in the local payload cache, and emits a pointer into the Git index.
 3. Git commits the pointer while the worktree can retain the original bytes.
 4. Managed push discovers pointers in reachable Git history, subtracting the
-   history covered by the remote `refs/git-drs/synced/*` acknowledgment.
-5. Syfon negotiation identifies missing scoped metadata and payloads. Existing
-   provider references can be registered without copying their bytes.
+   history covered by the remote `refs/git-drs/synced-v2/*` acknowledgment.
+5. The client uploads required payloads, then registers scoped metadata for
+   each batch. Existing provider references can reuse their stored payloads.
 6. After data synchronization, the command pushes the branch and advances the
    acknowledgment. Missing historical payloads are reported and prevent the
    acknowledgment from advancing.
 
-The pre-commit hook performs local bookkeeping; remote registration does not
-depend on that cache. Removing a pointer from the branch tip does not implicitly
-delete payloads still referenced by historical commits.
+The pre-commit hook checks staged blobs for oversized Git files. Removing a
+pointer from the branch tip preserves payloads that older commits reference.
 
 ---
 
@@ -236,7 +235,7 @@ with repository helpers; provider clients handle remote APIs.
 | [`../cmd/remote/add`](../cmd/remote/add/) | Provider selection, credentials, and repository bootstrap |
 | [`../pkg/drs/config`](../pkg/drs/config/) / [`../pkg/drs/connection`](../pkg/drs/connection/) | Persisted settings and live provider clients |
 | [`../pkg/gitrepo/filter`](../pkg/gitrepo/filter/) | Clean, smudge, and filter-process protocol |
-| [`../pkg/gitrepo/lfs`](../pkg/gitrepo/lfs/) | Pointer parsing, cache paths, and Git-history inventory |
+| [Pointer formats](../pkg/gitrepo/pointer/) / [Cache paths](../pkg/gitrepo/cache/) / [Git inventory](../pkg/gitrepo/inventory/) | Pointer parsing, payload cache, and ref, history, index, and worktree scans |
 | [`../pkg/drs/record`](../pkg/drs/record/) | Local DRS metadata persistence |
 | [`../cmd/push`](../cmd/push/) / [`../pkg/transfer/upload`](../pkg/transfer/upload/) | Managed synchronization and uploads |
 | [`../cmd/pull`](../cmd/pull/) / [`../pkg/transfer/download`](../pkg/transfer/download/) | Hydration orchestration and downloads |
@@ -257,7 +256,7 @@ then hydrates it in a second clone. It requires:
 
 - Git and a `git-drs` binary on `PATH`; see [installation](installation.md).
 - An empty writable Git repository, with permission to push branch and
-  `refs/git-drs/synced/*` refs.
+  `refs/git-drs/synced-v2/*` refs.
 - A writable Syfon endpoint and an authorized `organization/project` scope.
 - Server-side bucket mapping provisioned for that scope by a steward.
 - A Gen3 credential file stored outside the repository.
@@ -335,7 +334,7 @@ git drs push origin
 git drs ls-files --drs
 ```
 
-Managed push registers/uploads the object, pushes `main`, and updates the remote
+Managed push uploads the payload, registers its record, pushes `main`, and updates the remote
 synchronization acknowledgment. The inventory command adds DRS lookup details.
 
 Create a fresh consumer clone to demonstrate retrieval without relying on the

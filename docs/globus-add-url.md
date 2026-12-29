@@ -1,7 +1,7 @@
 # Reference and pull Globus objects
 
-Register objects with their Globus access methods in the DRS service first.
-In git-drs, use the DRS URIs to create references, then pull through Globus.
+Start with DRS records that advertise a Globus access method. Use their DRS
+URIs in an `add-ref` manifest. Use `add-url` for S3 manifests.
 
 ```bash
 git drs add-ref --manifest references.tsv --remote origin
@@ -12,5 +12,5 @@ git drs pull origin --access-method globus -I 'data/**'
 
 The reference manifest contains `drs_uri` and `path` columns. See
 [Globus setup](globus.md) for destination collection and authentication settings,
-or the [integration tutorial](../tests/globus-user-integration-test/README.md)
+or the [integration tutorial](https://github.com/calypr/git-drs/tree/main/tests/globus-user-integration-test)
 for a mixed Globus and Syfon project.

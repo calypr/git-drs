@@ -8,7 +8,8 @@ import (
 	"time"
 
 	"github.com/calypr/git-drs/pkg/drs/config"
-	"github.com/calypr/git-drs/pkg/gitrepo"
+	gitconfig "github.com/calypr/git-drs/pkg/gitrepo/config"
+
 	"github.com/calypr/git-drs/tests/testutils"
 	syconf "github.com/calypr/syfon/client/config"
 	"github.com/golang-jwt/jwt/v5"
@@ -60,7 +61,7 @@ func TestGen3CmdReusesStoredBearerProfile(t *testing.T) {
 	profile, err := syconf.NewConfigure(nil).Load(config.ORIGIN)
 	require.NoError(t, err)
 	assert.Equal(t, token, profile.AccessToken)
-	skipSmudge, err := gitrepo.GetGitConfigString("drs.skipsmudge")
+	skipSmudge, err := gitconfig.String("drs.skipsmudge")
 	require.NoError(t, err)
 	assert.Equal(t, "false", skipSmudge)
 }

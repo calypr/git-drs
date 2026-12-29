@@ -15,7 +15,8 @@ import (
 
 	"github.com/calypr/git-drs/pkg/drs/config"
 	"github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/gitrepo"
+	gitconfig "github.com/calypr/git-drs/pkg/gitrepo/config"
+
 	"github.com/calypr/git-drs/tests/testutils"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/stretchr/testify/assert"
@@ -24,7 +25,7 @@ import (
 
 func TestPushUploadOptionsUseRepositorySettings(t *testing.T) {
 	testutils.SetupTestGitRepo(t)
-	require.NoError(t, gitrepo.SetGitConfigOptions(map[string]string{
+	require.NoError(t, gitconfig.Set(map[string]string{
 		"lfs.concurrenttransfers": "7",
 		"drs.multipart-threshold": "10",
 	}))

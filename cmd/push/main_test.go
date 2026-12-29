@@ -3,11 +3,11 @@ package push
 import (
 	"testing"
 
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	gitinventory "github.com/calypr/git-drs/pkg/gitrepo/inventory"
 )
 
 func TestCountUniqueOIDsDeduplicates(t *testing.T) {
-	got := countUniqueOIDs(map[string]lfs.LfsFileInfo{
+	got := countUniqueOIDs(map[string]gitinventory.LfsFileInfo{
 		"data/a.dat": {Oid: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
 		"data/b.dat": {Oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
 		"data/c.dat": {Oid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},

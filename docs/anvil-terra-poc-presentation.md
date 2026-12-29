@@ -445,4 +445,4 @@ cache_oid = sha256("git-drs-anvil-ref:v1\n" + normalized_drs_uri)
 
 ### Questions?
 
-Detailed design and acceptance criteria are in [`docs/anvil-terra-poc.md`](anvil-terra-poc.md).
+See the [current AnVIL guide](https://github.com/calypr/git-drs/blob/main/docs/anvil.md) for setup and commands.

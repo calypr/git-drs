@@ -1,95 +1,35 @@
-# Installation Guide
+# Install git-drs
 
-This page is only about getting the `git-drs` binary onto a machine. It does not teach the repository workflow.
+The release installer supports macOS and Linux on Intel or ARM. It downloads
+the release archive, verifies its SHA-256 checksum, and installs the binary
+in `$HOME/.local/bin`.
 
-If you want the shortest onboarding path, use [Quick Start](quickstart.md). If you want the workflow explained, use [Getting Started](getting-started.md).
-
-## Release Install
-
-This guide uses release `v0.6.0`.
-
-- [GitHub Releases](https://github.com/calypr/git-drs/releases)
-
-=== "macOS (Apple Silicon)"
-
-    ```bash
-    curl -L -o git-drs-darwin-arm64-v0.6.0.tar.gz \
-      https://github.com/calypr/git-drs/releases/download/v0.6.0/git-drs-darwin-arm64-v0.6.0.tar.gz
-    tar -xzf git-drs-darwin-arm64-v0.6.0.tar.gz
-    install -m 0755 git-drs "$HOME/.local/bin/git-drs"
-    ```
-
-=== "macOS (Intel)"
-
-    ```bash
-    curl -L -o git-drs-darwin-amd64-v0.6.0.tar.gz \
-      https://github.com/calypr/git-drs/releases/download/v0.6.0/git-drs-darwin-amd64-v0.6.0.tar.gz
-    tar -xzf git-drs-darwin-amd64-v0.6.0.tar.gz
-    install -m 0755 git-drs "$HOME/.local/bin/git-drs"
-    ```
-
-=== "Linux (x86_64)"
-
-    ```bash
-    curl -L -o git-drs-linux-amd64-v0.6.0.tar.gz \
-      https://github.com/calypr/git-drs/releases/download/v0.6.0/git-drs-linux-amd64-v0.6.0.tar.gz
-    tar -xzf git-drs-linux-amd64-v0.6.0.tar.gz
-    install -m 0755 git-drs "$HOME/.local/bin/git-drs"
-    ```
-
-=== "Linux (arm64)"
-
-    ```bash
-    curl -L -o git-drs-linux-arm64-v0.6.0.tar.gz \
-      https://github.com/calypr/git-drs/releases/download/v0.6.0/git-drs-linux-arm64-v0.6.0.tar.gz
-    tar -xzf git-drs-linux-arm64-v0.6.0.tar.gz
-    install -m 0755 git-drs "$HOME/.local/bin/git-drs"
-    ```
-
-=== "Windows"
-
-    There is no packaged Windows release in this flow. Build `git-drs` from source instead.
-
-## PATH
-
-If `$HOME/.local/bin` is not already in your shell path, add it in your shell startup file.
-
-Example:
+Run the installer from a temporary directory. It keeps the downloads there.
 
 ```bash
-export PATH="$PATH:$HOME/.local/bin"
-```
-
-## Verify The Install
-
-Run either command from any directory; no Git repository or git-drs initialization is required.
-
-```bash
-git-drs version
+work_dir="$(mktemp -d)"
+cd "$work_dir"
+curl --fail --location --output install.sh \
+  https://raw.githubusercontent.com/calypr/git-drs/main/install.sh
+bash install.sh
+export PATH="$HOME/.local/bin:$PATH"
 git drs version
 ```
 
-## Build From Source
+To pin a version, pass its tag to `bash install.sh`. Choose a tag from
+[GitHub Releases](https://github.com/calypr/git-drs/releases).
 
-Use this when you need a local development build or a platform without a packaged release.
+## Build from source
+
+Use Go 1.26.6 or later for the current branch.
 
 ```bash
 git clone https://github.com/calypr/git-drs.git
 cd git-drs
-go build
+make install
 ```
 
-Then move or copy the built binary somewhere on your `PATH`.
+Add the Go binary directory to your `PATH`. By default, it is the `bin`
+directory under `go env GOPATH`. Verify with `git drs version`.
 
-## What Installation Does Not Do
-
-Installing the binary does not configure a repository. Repository-local setup now normally happens when you run:
-
-```bash
-git drs remote add [name] <endpoint-or-alias> [flags]
-```
-
-## Read Next
-
-- [Quick Start](quickstart.md) for first setup on a real repo
-- [Getting Started](getting-started.md) for the workflow model
+Continue with the [quick start](quickstart.md) to configure a repository.

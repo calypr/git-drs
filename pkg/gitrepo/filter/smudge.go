@@ -10,9 +10,8 @@ import (
 	"log/slog"
 	"os"
 
+	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
 	"github.com/calypr/git-drs/pkg/gitrepo/pointer"
-
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
 )
 
 type SmudgeDownloadFunc func(ctx context.Context, oid, cachePath string) error
@@ -28,7 +27,7 @@ func SmudgeContent(ctx context.Context, pathname string, ptr io.Reader, dst io.W
 	if _, _, ok := pointer.Identity(ptrBytes); !ok {
 		return smudgeContentBytes(ctx, "", pathname, ptrBytes, dst, logger, download)
 	}
-	objectsRoot, err := lfs.ResolveObjectsRoot(ctx)
+	objectsRoot, err := gitcache.ResolveObjectsRoot(ctx)
 	if err != nil {
 		return fmt.Errorf("smudge: resolve LFS objects root: %w", err)
 	}
@@ -79,12 +78,12 @@ func smudgeContentBytes(ctx context.Context, objectsRoot, pathname string, ptrBy
 		logger.Debug("smudge", "pathname", pathname, "oid", oid, "size", size)
 	}
 
-	cachePath, err := lfs.ObjectPath(objectsRoot, oid)
+	cachePath, err := gitcache.ObjectPath(objectsRoot, oid)
 	if err != nil {
 		return fmt.Errorf("smudge: resolve cache path: %w", err)
 	}
 
-	valid, validateErr := lfs.FileMatchesPointer(cachePath, ptrBytes)
+	valid, validateErr := gitcache.FileMatchesPointer(cachePath, ptrBytes)
 	if validateErr == nil && valid {
 		return copyObjectToWriter(cachePath, dst)
 	}
@@ -101,12 +100,12 @@ func smudgeContentBytes(ctx context.Context, objectsRoot, pathname string, ptrBy
 	}
 
 	stagePath := cachePath + ".git-drs-smudge"
-	lock, err := lfs.LockDownload(ctx, cachePath)
+	lock, err := gitcache.LockDownload(ctx, cachePath)
 	if err != nil {
 		return fmt.Errorf("smudge: acquire cache lock: %w", err)
 	}
 	defer lock.Close()
-	if valid, err := lfs.FileMatchesPointer(cachePath, ptrBytes); err == nil && valid {
+	if valid, err := gitcache.FileMatchesPointer(cachePath, ptrBytes); err == nil && valid {
 		return copyObjectToWriter(cachePath, dst)
 	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("smudge: validate cache: %w", err)
@@ -115,7 +114,7 @@ func smudgeContentBytes(ctx context.Context, objectsRoot, pathname string, ptrBy
 	if err := download(ctx, oid, stagePath); err != nil {
 		return fmt.Errorf("smudge: download oid %s: %w", oid, err)
 	}
-	valid, err = lfs.FileMatchesPointer(stagePath, ptrBytes)
+	valid, err = gitcache.FileMatchesPointer(stagePath, ptrBytes)
 	if err != nil {
 		return fmt.Errorf("smudge: validate downloaded cache: %w", err)
 	}

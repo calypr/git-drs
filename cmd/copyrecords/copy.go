@@ -10,7 +10,7 @@ import (
 	"github.com/calypr/git-drs/pkg/drs/config"
 	"github.com/calypr/git-drs/pkg/drs/connection"
 	"github.com/calypr/git-drs/pkg/drs/reconcile"
-	"github.com/calypr/git-drs/pkg/gitrepo"
+	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
 )
 
 type options struct {
@@ -45,7 +45,7 @@ func copyRecords(ctx context.Context, logger *slog.Logger, sourceRemote, targetR
 	targetName := config.Remote(strings.TrimSpace(targetRemote))
 	var target reconcile.Target
 	if targetLocal {
-		root, err := gitrepo.ResolveDRSObjectsDir(ctx)
+		root, err := gitpaths.ResolveDRSObjectsDir(ctx)
 		if err != nil {
 			return fmt.Errorf("resolve local DRS objects: %w", err)
 		}

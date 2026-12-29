@@ -15,8 +15,9 @@ import (
 	"testing"
 
 	"github.com/calypr/git-drs/pkg/drs/record"
-	"github.com/calypr/git-drs/pkg/gitrepo"
-	"github.com/calypr/git-drs/pkg/gitrepo/lfs"
+	gitcache "github.com/calypr/git-drs/pkg/gitrepo/cache"
+	gitpaths "github.com/calypr/git-drs/pkg/gitrepo/paths"
+
 	drsapi "github.com/calypr/syfon/apigen/drs"
 )
 
@@ -34,7 +35,7 @@ func TestCleanContentPassesThroughExistingPointer(t *testing.T) {
 	oid := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	pointer := "version https://git-lfs.github.com/spec/v1\noid sha256:" + oid + "\nsize 21\n"
 	explicitURL := "s3://bucket/path/to/file.bin"
-	if err := record.WriteObject(gitrepo.DRSObjectsPath, &drsapi.DrsObject{
+	if err := record.WriteObject(gitpaths.DRSObjectsPath, &drsapi.DrsObject{
 		Size: 21,
 		AccessMethods: &[]drsapi.AccessMethod{{
 			Type:      drsapi.AccessMethodTypeS3,
@@ -46,14 +47,14 @@ func TestCleanContentPassesThroughExistingPointer(t *testing.T) {
 
 	var out bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := CleanContentWithRoots(context.Background(), lfsRoot, gitrepo.DRSObjectsPath, "data/from-bucket.bin", bytes.NewBufferString(pointer), &out, logger); err != nil {
+	if err := CleanContentWithRoots(context.Background(), lfsRoot, gitpaths.DRSObjectsPath, "data/from-bucket.bin", bytes.NewBufferString(pointer), &out, logger); err != nil {
 		t.Fatalf("CleanContent returned error: %v", err)
 	}
 	if out.String() != pointer {
 		t.Fatalf("expected pointer passthrough, got %q", out.String())
 	}
 
-	gotObj, err := record.ReadObject(gitrepo.DRSObjectsPath, oid)
+	gotObj, err := record.ReadObject(gitpaths.DRSObjectsPath, oid)
 	if err != nil {
 		t.Fatalf("read DRS map entry: %v", err)
 	}
@@ -63,7 +64,7 @@ func TestCleanContentPassesThroughExistingPointer(t *testing.T) {
 
 	sum := sha256.Sum256([]byte(pointer))
 	contentOID := hex.EncodeToString(sum[:])
-	if cachePath, err := lfs.ObjectPath(gitrepo.LFSObjectsPath, contentOID); err == nil {
+	if cachePath, err := gitcache.ObjectPath(gitpaths.LFSObjectsPath, contentOID); err == nil {
 		if _, statErr := os.Stat(cachePath); !os.IsNotExist(statErr) {
 			t.Fatalf("did not expect pointer text to be cached as payload at %s", cachePath)
 		}
@@ -75,19 +76,19 @@ func TestCleanContentUsesConfiguredLFSRoot(t *testing.T) {
 	customRoot := filepath.Join(t.TempDir(), "custom-lfs")
 	const payload = "configured storage payload"
 	var out bytes.Buffer
-	if err := CleanContentWithRoots(t.Context(), customRoot, gitrepo.DRSObjectsPath, "data.bin", strings.NewReader(payload), &out, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+	if err := CleanContentWithRoots(t.Context(), customRoot, gitpaths.DRSObjectsPath, "data.bin", strings.NewReader(payload), &out, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
 		t.Fatalf("CleanContent: %v", err)
 	}
 	sum := sha256.Sum256([]byte(payload))
 	oid := hex.EncodeToString(sum[:])
-	customPath, err := lfs.ObjectPath(filepath.Join(customRoot, "objects"), oid)
+	customPath, err := gitcache.ObjectPath(filepath.Join(customRoot, "objects"), oid)
 	if err != nil {
 		t.Fatalf("custom ObjectPath: %v", err)
 	}
 	if _, err := os.Stat(customPath); err != nil {
 		t.Fatalf("configured LFS object missing at %s: %v", customPath, err)
 	}
-	defaultPath, err := lfs.ObjectPath(gitrepo.LFSObjectsPath, oid)
+	defaultPath, err := gitcache.ObjectPath(gitpaths.LFSObjectsPath, oid)
 	if err != nil {
 		t.Fatalf("default ObjectPath: %v", err)
 	}
@@ -119,7 +120,7 @@ func TestIndexRefreshCleanPreservesPointerWithoutCacheCopy(t *testing.T) {
 	lfsRoot := filepath.Join(repo, ".git", "lfs")
 	var out bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := CleanContentWithRoots(t.Context(), lfsRoot, gitrepo.DRSObjectsPath, "data.bin", bytes.NewReader(payload), &out, logger); err != nil {
+	if err := CleanContentWithRoots(t.Context(), lfsRoot, gitpaths.DRSObjectsPath, "data.bin", bytes.NewReader(payload), &out, logger); err != nil {
 		t.Fatal(err)
 	}
 	if out.String() != pointer {
@@ -129,7 +130,7 @@ func TestIndexRefreshCleanPreservesPointerWithoutCacheCopy(t *testing.T) {
 		t.Fatalf("index refresh created a cache copy: %v", err)
 	}
 	out.Reset()
-	if err := CleanContentWithRoots(t.Context(), lfsRoot, gitrepo.DRSObjectsPath, "data.bin", strings.NewReader("changed content!"), &out, logger); err == nil || out.Len() != 0 {
+	if err := CleanContentWithRoots(t.Context(), lfsRoot, gitpaths.DRSObjectsPath, "data.bin", strings.NewReader("changed content!"), &out, logger); err == nil || out.Len() != 0 {
 		t.Fatalf("changed content was accepted: output=%q err=%v", out.String(), err)
 	}
 }
@@ -237,7 +238,7 @@ func TestIndexRefreshFailsClosedWithoutScopedManifest(t *testing.T) {
 			}
 			t.Setenv(IndexRefreshReceiptsEnv, manifestPath)
 			var out bytes.Buffer
-			err := CleanContentWithRoots(t.Context(), filepath.Join(repo, ".git", "lfs"), gitrepo.DRSObjectsPath, "data.bin", strings.NewReader("payload"), &out, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			err := CleanContentWithRoots(t.Context(), filepath.Join(repo, ".git", "lfs"), gitpaths.DRSObjectsPath, "data.bin", strings.NewReader("payload"), &out, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			if err == nil || out.Len() != 0 {
 				t.Fatalf("clean without valid scoped manifest: output=%q err=%v", out.String(), err)
 			}
@@ -263,14 +264,14 @@ func TestCleanContentDoesNotPromotePlaceholderToChecksum(t *testing.T) {
 	t.Chdir(repo)
 	oid := strings.Repeat("a", 64)
 	pointer := "version https://git-lfs.github.com/spec/v1\next-0-gitdrsplaceholder sha256:" + oid + "\noid sha256:" + oid + "\nsize 7\n"
-	if err := record.WriteObject(gitrepo.DRSObjectsPath, &drsapi.DrsObject{Size: 7}, oid); err != nil {
+	if err := record.WriteObject(gitpaths.DRSObjectsPath, &drsapi.DrsObject{Size: 7}, oid); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := CleanContentWithRoots(t.Context(), filepath.Join(repo, ".git", "lfs"), gitrepo.DRSObjectsPath, "data.bin", strings.NewReader(pointer), &out, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+	if err := CleanContentWithRoots(t.Context(), filepath.Join(repo, ".git", "lfs"), gitpaths.DRSObjectsPath, "data.bin", strings.NewReader(pointer), &out, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
 		t.Fatal(err)
 	}
-	obj, err := record.ReadObject(gitrepo.DRSObjectsPath, oid)
+	obj, err := record.ReadObject(gitpaths.DRSObjectsPath, oid)
 	if err != nil || len(obj.Checksums) != 0 {
 		t.Fatalf("object = %+v, err = %v", obj, err)
 	}
@@ -302,7 +303,7 @@ func TestCleanContentPreservesIndexedDRSPointerForHydratedPayload(t *testing.T) 
 	if err := os.Chdir(repo); err != nil {
 		t.Fatalf("chdir: %v", err)
 	}
-	cachePath, err := lfs.ObjectPath(gitrepo.LFSObjectsPath, "drs://drs.anv0:v2_example")
+	cachePath, err := gitcache.ObjectPath(gitpaths.LFSObjectsPath, "drs://drs.anv0:v2_example")
 	if err != nil {
 		t.Fatalf("ObjectPath: %v", err)
 	}
@@ -314,7 +315,7 @@ func TestCleanContentPreservesIndexedDRSPointerForHydratedPayload(t *testing.T) 
 	}
 	var out bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := CleanContentWithRoots(context.Background(), filepath.Join(repo, ".git", "lfs"), gitrepo.DRSObjectsPath, "population_descriptor.tsv", bytes.NewReader(payload), &out, logger); err != nil {
+	if err := CleanContentWithRoots(context.Background(), filepath.Join(repo, ".git", "lfs"), gitpaths.DRSObjectsPath, "population_descriptor.tsv", bytes.NewReader(payload), &out, logger); err != nil {
 		t.Fatalf("CleanContent: %v", err)
 	}
 	if out.String() != pointer {
@@ -323,7 +324,7 @@ func TestCleanContentPreservesIndexedDRSPointerForHydratedPayload(t *testing.T) 
 
 	changed := bytes.Repeat([]byte("x"), len(payload))
 	out.Reset()
-	if err := CleanContentWithRoots(context.Background(), filepath.Join(repo, ".git", "lfs"), gitrepo.DRSObjectsPath, "population_descriptor.tsv", bytes.NewReader(changed), &out, logger); err != nil {
+	if err := CleanContentWithRoots(context.Background(), filepath.Join(repo, ".git", "lfs"), gitpaths.DRSObjectsPath, "population_descriptor.tsv", bytes.NewReader(changed), &out, logger); err != nil {
 		t.Fatalf("CleanContent changed payload: %v", err)
 	}
 	if out.String() == pointer {
@@ -348,7 +349,7 @@ func TestCleanContentPassesThroughDRSURIWithoutSHA256MapWarning(t *testing.T) {
 	var out bytes.Buffer
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
-	if err := CleanContentWithRoots(context.Background(), filepath.Join(repo, ".git", "lfs"), gitrepo.DRSObjectsPath, "population_descriptor.tsv", bytes.NewBufferString(pointer), &out, logger); err != nil {
+	if err := CleanContentWithRoots(context.Background(), filepath.Join(repo, ".git", "lfs"), gitpaths.DRSObjectsPath, "population_descriptor.tsv", bytes.NewBufferString(pointer), &out, logger); err != nil {
 		t.Fatalf("CleanContent returned error: %v", err)
 	}
 	if out.String() != pointer {

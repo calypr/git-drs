@@ -89,6 +89,25 @@ func TestPullProgressRendererShowsExistingFileVerification(t *testing.T) {
 	}
 }
 
+func TestPullProgressRendererShowsExternalTransferAndRestart(t *testing.T) {
+	var out bytes.Buffer
+	r := NewPull(&out)
+	r.base.SetTTY(true)
+	file := PullFile{Name: "large.bin", Size: 100}
+	r.OnPlan([]PullFile{file})
+	r.OnExternalTransferStart(file)
+	if got := out.String(); !strings.Contains(got, "Globus transfer running") {
+		t.Fatalf("external transfer status missing: %q", got)
+	}
+
+	r.OnDownloadProgress(file.Name, 60, file.Size)
+	out.Reset()
+	r.OnDownloadRestart(file.Name)
+	if got := out.String(); !strings.Contains(got, "Opening download connection") || strings.Contains(got, "60 B/100 B") {
+		t.Fatalf("restart must clear stale byte progress and show reconnection: %q", got)
+	}
+}
+
 func TestPullProgressRendererShowsWorkAfterBytesArrive(t *testing.T) {
 	var out bytes.Buffer
 	r := NewPull(&out)

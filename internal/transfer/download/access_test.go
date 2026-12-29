@@ -82,6 +82,34 @@ func TestAccessRequestsBillingProject(t *testing.T) {
 	}
 }
 
+func TestRefreshAccessURLSigningFailureKeepsExpiredURL(t *testing.T) {
+	requests := 0
+	client, err := syclient.New("http://example.test", syclient.WithHTTPClient(&http.Client{Transport: downloadRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requests++
+		return &http.Response{
+			StatusCode: http.StatusForbidden,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"message":"signing temporarily unavailable"}`)),
+			Request:    req,
+		}, nil
+	})}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := &resolvedSource{
+		drsClient: client.DRSAPI(),
+		objectID:  "object-1",
+		accessID:  "https-access",
+		accessURL: "https://signed.example/expired",
+	}
+	if _, _, err := source.refreshAccessURL(t.Context(), source.accessURL); err == nil {
+		t.Fatal("expected DRS signing failure")
+	}
+	if source.accessURL != "https://signed.example/expired" || requests != 1 {
+		t.Fatalf("failed refresh changed cached URL or request count: URL=%q requests=%d", source.accessURL, requests)
+	}
+}
+
 func TestNativeCloudURLsWithoutIDsAreSkippedInSingleAndBulkPlans(t *testing.T) {
 	for _, scheme := range []string{"gs", "s3"} {
 		for _, mode := range []string{"single", "bulk"} {

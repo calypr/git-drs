@@ -49,7 +49,6 @@ jobs:
           cp docs/globus-add-url.md .pages-docs/
           cp docs/anvil.md .pages-docs/
           cp docs/pointer-files.md .pages-docs/
-          cp docs/adding-s3-files.md .pages-docs/
           cp docs/remove-files.md .pages-docs/
           cp docs/logging.md .pages-docs/
           cp docs/troubleshooting.md .pages-docs/

@@ -139,10 +139,12 @@ Git clean/smudge/filter-process integration is handled by the current filter sta
 
 These commands use `pkg/git/filter` for Git integration and `pkg/transfer/download` to acquire missing payloads.
 
-## Pre-Commit Ownership
+## Pre-commit hook
 
-`git drs precommit` inspects staged content and warns before oversized files
-are committed directly to Git. See [Pre-commit hook](precommit.md).
+`git drs init` installs a local hook that runs `git drs precommit`. The hook
+checks staged Git blobs and asks for confirmation before committing oversized
+files directly to Git. Files staged as Git LFS or DRS pointers are exempt.
+The hook works offline.
 
 To run the Terra fixtures, use:
 

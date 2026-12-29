@@ -13,7 +13,7 @@ live behind Data Repository Service (DRS) providers.
 ## Work with data
 
 - [Understand pointer files](pointer-files.md)
-- [Index existing S3 objects](adding-s3-files.md)
+- [Index existing S3 objects](commands.md#git-drs-add-url-manifesttsv)
 - [Use Globus-backed DRS records](globus-add-url.md)
 - [Configure Globus authentication and destinations](globus.md)
 - [Reference AnVIL datasets](anvil.md)

@@ -46,7 +46,7 @@ an authenticated committed endpoint, confirm it with:
 git config --local --add drs.trusted-endpoint https://drs.example.org
 ```
 
-See [Client Access-Method Selection Policy](access-method-selection-and-authentication.md)
+See [Access-method selection](access-method-selection-and-authentication.md)
 for the strict versioned schema.
 
 ### `git drs remote add [name] <endpoint-or-alias> [flags]`
@@ -348,7 +348,7 @@ Important behavior:
 - git-drs does not switch providers after the first byte request or Globus task
   submission
 
-See [Client Access-Method Selection Policy](access-method-selection-and-authentication.md)
+See [Access-method selection](access-method-selection-and-authentication.md)
 for readiness states and diagnostics.
 
 ### `git drs push [remote-name]`

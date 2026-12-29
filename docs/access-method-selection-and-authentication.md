@@ -1,19 +1,9 @@
-# ADR A: Client Access-Method Selection Policy
+# Access-method selection
 
-- **Status:** Accepted
-- **Date:** 2026-08-11
-- **Scope:** Client selection policy only
+A DRS object can advertise multiple access methods. Set a transfer policy
+to control which methods git-drs tries and when it falls back.
 
-## Context
-
-A DRS object may advertise several `access_methods`, but DRS does not define
-their preference order. A client must choose predictably, avoid methods it
-cannot currently use, and explain why no choice was possible. This ADR does not
-define new DRS metadata, credential exchange, or bulk transfer grouping.
-
-## Decision
-
-git-drs supports three policies:
+## Policies
 
 - `auto`: prefer usable inline HTTP(S) URLs, then resolve access IDs in the
   built-in method order: HTTPS, S3, GS, then Globus. An advertised `s3` or `gs` method may resolve to a
@@ -132,12 +122,8 @@ object two: no usable access method for require: globus=broken (stored Globus ac
 
 No credential values are included in diagnostics.
 
-## Consequences
+## Credentials
 
-Selection is reproducible, explicit requirements never fall back, preferences
-remain convenient, and SDK-stored Globus credentials participate in planning.
-Remote configuration contains policy only; secrets stay in credential storage
+Git-drs checks SDK-stored Globus credentials during transfer planning. Remote
+configuration stores the selection policy. Secrets stay in credential storage
 or environment variables.
-
-Service-info recommendations, new DRS metadata, generic capability plugins,
-and bulk partition/common-method planning belong to separate ADRs.

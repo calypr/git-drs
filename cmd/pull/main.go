@@ -1168,7 +1168,6 @@ func gitPathspecBatches(paths []string) [][]string {
 func refreshGitIndexForHydratedFiles(files []pointerFile, receipts []internalfilter.IndexRefreshReceipt) error {
 	paths := make([]string, 0, len(files))
 	seen := make(map[string]struct{}, len(files))
-	pathSet := make(map[string]struct{}, len(files))
 	for _, f := range files {
 		path := f.Name
 		if path == "" {
@@ -1179,7 +1178,6 @@ func refreshGitIndexForHydratedFiles(files []pointerFile, receipts []internalfil
 		}
 		seen[path] = struct{}{}
 		paths = append(paths, path)
-		pathSet[filepath.ToSlash(filepath.Clean(path))] = struct{}{}
 	}
 	if len(paths) == 0 {
 		return nil
@@ -1189,27 +1187,35 @@ func refreshGitIndexForHydratedFiles(files []pointerFile, receipts []internalfil
 		return fmt.Errorf("resolve git worktree root for index refresh: %w", err)
 	}
 
-	// Re-run Git's clean filter on the just-hydrated paths so the index/worktree
-	// bookkeeping matches stock LFS behavior. The hydrated bytes were already
-	// verified against the pointer OID/size above, so this should be a
-	// semantic no-op that only clears the false-dirty state.
+	receiptsByPath := make(map[string][]internalfilter.IndexRefreshReceipt, len(receipts))
+	for _, receipt := range receipts {
+		path := filepath.ToSlash(filepath.Clean(receipt.Path))
+		receipt.Path = path
+		receiptsByPath[path] = append(receiptsByPath[path], receipt)
+	}
+	// The clean filter reads the manifest for each file. Keep it bounded even
+	// when a pull has hydrated thousands of paths.
+	for batch := range slices.Chunk(paths, gitPathspecBatchCountLimit) {
+		if err := refreshGitIndexBatch(worktreeRoot, batch, receiptsByPath); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func refreshGitIndexBatch(worktreeRoot string, paths []string, receiptsByPath map[string][]internalfilter.IndexRefreshReceipt) error {
 	cmd := exec.Command("git", "add", "--pathspec-from-file=-", "--pathspec-file-nul")
 	cmd.Dir = worktreeRoot
 	var pathspecs bytes.Buffer
+	trustedReceipts := make([]internalfilter.IndexRefreshReceipt, 0, len(paths))
 	for _, path := range paths {
 		pathspecs.WriteString(":(literal)")
 		pathspecs.WriteString(path)
 		pathspecs.WriteByte(0)
+		normalized := filepath.ToSlash(filepath.Clean(path))
+		trustedReceipts = append(trustedReceipts, receiptsByPath[normalized]...)
 	}
 	cmd.Stdin = &pathspecs
-	trustedReceipts := make([]internalfilter.IndexRefreshReceipt, 0, len(receipts))
-	for _, receipt := range receipts {
-		path := filepath.ToSlash(filepath.Clean(receipt.Path))
-		if _, ok := pathSet[path]; ok {
-			receipt.Path = path
-			trustedReceipts = append(trustedReceipts, receipt)
-		}
-	}
 	manifestPath, err := createIndexRefreshManifest(paths, trustedReceipts)
 	if err != nil {
 		return err

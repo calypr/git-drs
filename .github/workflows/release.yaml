@@ -57,3 +57,13 @@ jobs:
           APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
           APPLE_NOTARY_USER: ${{ secrets.APPLE_NOTARY_USER }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+  test-install:
+    name: Test published installer
+    needs: goreleaser
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/install.yaml
+    with:
+      version: ${{ github.ref_name }}

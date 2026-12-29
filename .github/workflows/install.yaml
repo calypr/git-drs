@@ -1,11 +1,18 @@
 name: Install Script Test
 
 on:
-  push:
-    branches: [ main, master, develop ]
-    tags: [ "v*" ]
-  release:
+  workflow_call:
+    inputs:
+      version:
+        description: Published git-drs release tag
+        required: true
+        type: string
   workflow_dispatch:
+    inputs:
+      version:
+        description: Published git-drs release tag (for example, v0.8.1)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -27,10 +34,11 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Install Default Version (Latest Release)
+      - name: Install and verify the published release
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.version }}
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: |
           actual_arch=$(uname -m)
@@ -39,9 +47,17 @@ jobs:
             aarch64) actual_arch=arm64 ;;
           esac
           test "$actual_arch" = "$EXPECTED_ARCH"
-          ./install.sh
-          # GITHUB_PATH is updated by the script, but we might need to refresh for the current step 
-          # but usually it's better to just use identifying path or rely on next steps
-          # In this single-step test, we check if it works by calling it directly if not in PATH yet
-          export PATH="$PATH:$HOME/.local/bin"
-          git-drs --help
+          install_dir="$(mktemp -d "$RUNNER_TEMP/git-drs-install.XXXXXX")"
+          trap 'rm -rf "$install_dir"' EXIT
+          export PATH="$install_dir/bin:$PATH"
+          cd "$install_dir"
+          "$GITHUB_WORKSPACE/install.sh" "$RELEASE_TAG" "$install_dir/bin"
+
+          installed_version=$("$install_dir/bin/git-drs" version)
+          echo "$installed_version"
+          commit_suffix=${installed_version#"git-drs $RELEASE_TAG-"}
+          if [[ "$installed_version" != "git-drs $RELEASE_TAG" && ! "$commit_suffix" =~ ^[0-9a-f]{7}$ ]]; then
+            echo "Expected git-drs $RELEASE_TAG" >&2
+            exit 1
+          fi
+          "$install_dir/bin/git-drs" --help

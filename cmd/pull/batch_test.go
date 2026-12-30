@@ -369,11 +369,16 @@ func TestPullHydratesVerifiedCacheWithoutConnecting(t *testing.T) {
 		name     string
 		terra    bool
 		drsURI   bool
+		route    string
+		mixed    bool
 		wantMode os.FileMode
 	}{
 		{name: "no configured remote", wantMode: 0o644},
 		{name: "configured Terra remote", terra: true, wantMode: 0o444},
 		{name: "cached DRS reference on Terra", terra: true, drsURI: true, wantMode: 0o444},
+		{name: "read-only reference with no configured remote", drsURI: true, route: "drs=ro", wantMode: 0o444},
+		{name: "mixed cache with no configured remote", mixed: true, wantMode: 0o644},
+		{name: "mixed cache with unavailable Terra remote", terra: true, mixed: true, wantMode: 0o444},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
@@ -392,7 +397,11 @@ func TestPullHydratesVerifiedCacheWithoutConnecting(t *testing.T) {
 				})
 			}
 
-			if err := os.WriteFile(".gitattributes", []byte("*.bin filter=drs -text\n"), 0o644); err != nil {
+			attrs := "*.bin filter=drs -text\n"
+			if tc.route != "" {
+				attrs += "sample.bin " + tc.route + "\n"
+			}
+			if err := os.WriteFile(".gitattributes", []byte(attrs), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			const path = "sample.bin"
@@ -406,6 +415,12 @@ func TestPullHydratesVerifiedCacheWithoutConnecting(t *testing.T) {
 			}
 			if err := os.WriteFile(path, []byte(ptr), 0o644); err != nil {
 				t.Fatal(err)
+			}
+			missingPtr := pointer.FormatLFS(strings.Repeat("f", 64), 12)
+			if tc.mixed {
+				if err := os.WriteFile("missing.bin", []byte(missingPtr), 0o644); err != nil {
+					t.Fatal(err)
+				}
 			}
 			runGitCmdTest(t, repo, "add", ".")
 			runGitCmdTest(t, repo, "commit", "-m", "Add pointer")
@@ -429,13 +444,33 @@ func TestPullHydratesVerifiedCacheWithoutConnecting(t *testing.T) {
 
 			oldClient := newRemoteClient
 			t.Cleanup(func() { newRemoteClient = oldClient })
+			unavailable := errors.New("fixture remote is unavailable")
+			connections := 0
 			newRemoteClient = func(*drs.Config, drs.Remote, *slog.Logger) (*drs.Connection, error) {
-				return nil, errors.New("cached pull must not initialize a remote connection")
+				connections++
+				return nil, unavailable
 			}
 			resetPullFlagsForTest()
 			t.Cleanup(resetPullFlagsForTest)
-			if err := Cmd.RunE(Cmd, nil); err != nil {
-				t.Fatal(err)
+			pullErr := Cmd.RunE(Cmd, nil)
+			switch {
+			case tc.mixed && tc.terra:
+				if !errors.Is(pullErr, unavailable) || connections != 1 {
+					t.Fatalf("pull error = %v, remote connections = %d; want unavailable", pullErr, connections)
+				}
+			case tc.mixed:
+				if !errors.Is(pullErr, drs.ErrNoDefaultRemote) || connections != 0 {
+					t.Fatalf("pull error = %v, remote connections = %d; want missing default", pullErr, connections)
+				}
+			default:
+				if pullErr != nil || connections != 0 {
+					t.Fatalf("pull error = %v, remote connections = %d; want success offline", pullErr, connections)
+				}
+			}
+			if tc.mixed {
+				if got, err := os.ReadFile("missing.bin"); err != nil || string(got) != missingPtr {
+					t.Fatalf("uncached file = %q, %v; want the original pointer", got, err)
+				}
 			}
 			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, payload) {
 				t.Fatalf("hydrated file = %q, %v; want %q", got, err, payload)

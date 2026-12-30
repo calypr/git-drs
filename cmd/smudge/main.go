@@ -49,38 +49,40 @@ func runSmudge(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("smudge: resolve LFS objects root: %w", err)
 	}
 
-	downloadOnMiss := func(callCtx context.Context, oid, cachePath string) error {
+	downloadOnMiss := func(context.Context) (filter.SmudgeDownloadFunc, error) {
 		cfg, err := drs.LoadConfig()
 		if err != nil {
-			return fmt.Errorf("smudge: load config: %w", err)
+			return nil, fmt.Errorf("smudge: load config: %w", err)
 		}
 
 		remote, err := cfg.GetDefaultRemote()
 		if err != nil {
 			if errors.Is(err, drs.ErrNoDefaultRemote) {
-				return filter.ErrSmudgeDownloadUnavailable
+				return nil, nil
 			}
-			return fmt.Errorf("smudge: get default remote: %w", err)
+			return nil, fmt.Errorf("smudge: get default remote: %w", err)
 		}
 
-		drsCtx, err := drs.New(cfg, remote, logger)
-		if err != nil {
-			return fmt.Errorf("smudge: create DRS client: %w", err)
-		}
-		if drsCtx.RemoteType == drs.TerraServerType {
-			terraResolver, err := terra.New(callCtx, drsCtx.Endpoint, drsCtx.HubEndpoint)
+		return func(ctx context.Context, oid, cachePath string) error {
+			drsCtx, err := drs.New(cfg, remote, logger)
 			if err != nil {
-				return fmt.Errorf("smudge: create Terra resolver: %w", err)
+				return fmt.Errorf("smudge: create DRS client: %w", err)
 			}
-			return download.TerraToCache(callCtx, terraResolver, pointer.NormalizeDRSURI(oid), cachePath)
-		}
+			if drsCtx.RemoteType == drs.TerraServerType {
+				terraResolver, err := terra.New(ctx, drsCtx.Endpoint, drsCtx.HubEndpoint)
+				if err != nil {
+					return fmt.Errorf("smudge: create Terra resolver: %w", err)
+				}
+				return download.TerraToCache(ctx, terraResolver, pointer.NormalizeDRSURI(oid), cachePath)
+			}
 
-		worktreeRoot, err := git.WorktreeRoot(callCtx)
-		if err != nil {
-			return fmt.Errorf("smudge: resolve worktree root: %w", err)
-		}
-		options := download.NewOptions(cfg.Remotes[remote], objectsRoot, worktreeRoot)
-		return download.ToCache(download.WithResumableDownload(callCtx), drsCtx, options, oid, cachePath)
+			worktreeRoot, err := git.WorktreeRoot(ctx)
+			if err != nil {
+				return fmt.Errorf("smudge: resolve worktree root: %w", err)
+			}
+			options := download.NewOptions(cfg.Remotes[remote], objectsRoot, worktreeRoot)
+			return download.ToCache(download.WithResumableDownload(ctx), drsCtx, options, oid, cachePath)
+		}, nil
 	}
 
 	return filter.SmudgeCheckout(ctx, objectsRoot, pathname, os.Stdin, os.Stdout, logger, downloadOnMiss)

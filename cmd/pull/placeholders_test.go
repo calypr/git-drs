@@ -41,7 +41,7 @@ func TestSavePlaceholderChecksumsBatchesMissingRecords(t *testing.T) {
 		files = append(files, pointerFile{Oid: oid, Placeholder: true})
 	}
 	files = append(files, files[0])
-	if !needsPlaceholderLookup(files, recordsRoot) {
+	if local, missing := splitCachedPullFiles(files, recordsRoot); len(local) != 0 || len(missing) != len(files) {
 		t.Fatal("cached placeholders without local checksums must resolve remote metadata")
 	}
 
@@ -78,7 +78,7 @@ func TestSavePlaceholderChecksumsBatchesMissingRecords(t *testing.T) {
 	if got := requests.Load(); got != 1 {
 		t.Fatalf("lookup requests = %d, want 1", got)
 	}
-	if needsPlaceholderLookup(files, recordsRoot) {
+	if local, missing := splitCachedPullFiles(files, recordsRoot); len(local) != len(files) || len(missing) != 0 {
 		t.Fatal("cached placeholders with saved checksums should work offline")
 	}
 	for _, file := range files {

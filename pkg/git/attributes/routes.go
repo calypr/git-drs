@@ -2,11 +2,36 @@ package attributes
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 )
+
+// ReadOnlyPaths resolves the repository's current DRS route for each path.
+func ReadOnlyPaths(ctx context.Context, root string, paths []string) (map[string]bool, error) {
+	cmd := exec.CommandContext(ctx, "git", "check-attr", "-z", "--stdin", "drs", "drs.route")
+	cmd.Dir = root
+	cmd.Stdin = strings.NewReader(strings.Join(paths, "\x00") + "\x00")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("read DRS checkout attributes: %w", err)
+	}
+	fields := strings.Split(string(out), "\x00")
+	readOnly := make(map[string]bool)
+	for i := 0; i+5 < len(fields); i += 6 {
+		route := fields[i+2]
+		if route == "unspecified" {
+			route = fields[i+5]
+		}
+		if strings.EqualFold(route, "ro") {
+			readOnly[fields[i]] = true
+		}
+	}
+	return readOnly, nil
+}
 
 func UpsertDRSRouteLines(gitattributesPath string, mode string, patterns []string) (changed bool, err error) {
 	mode = strings.ToLower(strings.TrimSpace(mode))

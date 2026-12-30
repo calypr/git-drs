@@ -2,6 +2,7 @@ package pull
 
 import (
 	"github.com/calypr/git-drs/pkg/git"
+	"github.com/calypr/git-drs/pkg/git/attributes"
 	"github.com/calypr/git-drs/pkg/lfs"
 	"github.com/calypr/git-drs/pkg/lfs/cache"
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
@@ -160,6 +161,17 @@ var Cmd = &cobra.Command{
 			return fmt.Errorf("failed to resolve LFS objects root: %w", err)
 		}
 		worktreeRoot := inventoryRoot
+		paths := make([]string, len(pointers))
+		for i, file := range pointers {
+			paths[i] = file.Name
+		}
+		readOnlyPaths, err := attributes.ReadOnlyPaths(ctx, worktreeRoot, paths)
+		if err != nil {
+			return err
+		}
+		for i := range pointers {
+			pointers[i].ReadOnly = readOnlyPaths[pointers[i].Name]
+		}
 		progress := transferprogress.NewPull(cmd.ErrOrStderr())
 		progress.OnPlan(toPullFiles(pointers))
 		progress.StartHeartbeat()
@@ -207,71 +219,36 @@ var Cmd = &cobra.Command{
 			}
 		}()
 
-		var drsCtx *drs.Connection
-		var anvil terra.Resolver
-		var downloadOptions download.Options
-		readOnly := false
+		localCached, cachedNeedingMetadata := splitCachedPullFiles(plan.cachedFiles, gitPaths.DRSObjectsDir())
 		needsDownload := len(plan.pendingDownloads) > 0
-		needsRemote := needsDownload || (cachedPlaceholders && needsPlaceholderLookup(plan.cachedFiles, gitPaths.DRSObjectsDir()))
-		if needsRemote || len(plan.cachedFiles) > 0 {
-			cfg, err := loadCfg()
+		needsRemote := needsDownload || len(cachedNeedingMetadata) > 0
+		var cfg *drs.Config
+		var remote drs.Remote
+		var missingRemote error
+		readOnly := false
+		if needsRemote || len(localCached) > 0 {
+			cfg, err = loadCfg()
 			if err != nil {
 				return fmt.Errorf("error loading config: %v", err)
 			}
-			var remote drs.Remote
 			if len(args) > 0 {
 				remote = drs.Remote(args[0])
-				if !needsRemote && cfg.GetRemote(remote) == nil {
+				if cfg.GetRemote(remote) == nil && len(localCached) > 0 {
 					return fmt.Errorf("resolve pull remote: remote %q not found in configuration", remote)
 				}
 			} else {
 				remote, err = resolveRemote(cfg, "")
-				if err != nil && (needsRemote || !errors.Is(err, drs.ErrNoDefaultRemote)) {
+				if err != nil && !errors.Is(err, drs.ErrNoDefaultRemote) {
 					return fmt.Errorf("resolve pull remote: %w", err)
 				}
+				missingRemote = err
 			}
 			readOnly = cfg.RemoteIsReadOnly(remote)
-			if needsRemote {
-				drsCtx, err = newRemoteClient(cfg, remote, logg)
-				if err != nil {
-					return fmt.Errorf("create DRS client for remote %q: %w", remote, err)
-				}
-				readOnly = drsCtx.IsReadOnly()
-				if !drsCtx.CanDownload() || !drsCtx.CanResolve() {
-					return fmt.Errorf("remote %q does not support resolving and downloading DRS objects", remote)
-				}
-			}
-			downloadOptions = download.NewOptions(cfg.Remotes[remote], objectsRoot, worktreeRoot)
-			downloadOptions.CommandAccessMethod = accessMethod
-			downloadOptions.HTTPConcurrency = jobs
-			if readOnly {
-				if method, ok := strictAccessMethod(accessMethod, downloadOptions.AccessMethodPolicy); ok {
-					return fmt.Errorf("access-method requirement %q cannot be enforced for read-only AnVIL remotes", method)
-				}
-				if needsDownload {
-					anvil, err = newTerraResolver(ctx, drsCtx.Endpoint, drsCtx.HubEndpoint)
-					if err != nil {
-						return err
-					}
-				}
-			}
 		}
 
-		session := pullDownloadSession{
-			drs: drsCtx, options: downloadOptions, anvil: anvil, progress: progress,
-		}
-		if cachedPlaceholders && len(plan.pendingDownloads) == 0 && alreadyHydratedInGit(ctx, pointers, worktreeRoot) {
-			if err := savePlaceholderChecksums(ctx, drsCtx, plan.cachedFiles, nil, objectsRoot, gitPaths.DRSObjectsDir()); err != nil {
-				return err
-			}
-			for _, file := range pointers {
-				progress.OnCompleted(toPullFile(file))
-			}
-			return nil
-		}
-		if len(plan.cachedFiles) > 0 {
+		if len(localCached) > 0 {
 			progress.OnStage("Restoring files from the local cache")
-			if err := finishCachedPullFiles(ctx, drsCtx, plan.cachedFiles, progress, objectsRoot, gitPaths.DRSObjectsDir(), worktreeRoot, readOnly); err != nil {
+			if err := finishCachedPullFiles(ctx, nil, localCached, progress, objectsRoot, gitPaths.DRSObjectsDir(), worktreeRoot, readOnly); err != nil {
 				return err
 			}
 		}
@@ -282,6 +259,45 @@ var Cmd = &cobra.Command{
 			for _, file := range plan.worktreeFiles {
 				progress.OnCompleted(toPullFile(file))
 			}
+		}
+		if !needsRemote {
+			return nil
+		}
+		if missingRemote != nil {
+			return fmt.Errorf("resolve pull remote: %w", missingRemote)
+		}
+		drsCtx, err := newRemoteClient(cfg, remote, logg)
+		if err != nil {
+			return fmt.Errorf("create DRS client for remote %q: %w", remote, err)
+		}
+		if !drsCtx.CanDownload() || !drsCtx.CanResolve() {
+			return fmt.Errorf("remote %q does not support resolving and downloading DRS objects", remote)
+		}
+		readOnly = drsCtx.IsReadOnly()
+		if len(cachedNeedingMetadata) > 0 {
+			progress.OnStage("Restoring files from the local cache")
+			if err := finishCachedPullFiles(ctx, drsCtx, cachedNeedingMetadata, progress, objectsRoot, gitPaths.DRSObjectsDir(), worktreeRoot, readOnly); err != nil {
+				return err
+			}
+		}
+		if !needsDownload {
+			return nil
+		}
+		downloadOptions := download.NewOptions(cfg.Remotes[remote], objectsRoot, worktreeRoot)
+		downloadOptions.CommandAccessMethod = accessMethod
+		downloadOptions.HTTPConcurrency = jobs
+		var anvil terra.Resolver
+		if readOnly {
+			if method, ok := strictAccessMethod(accessMethod, downloadOptions.AccessMethodPolicy); ok {
+				return fmt.Errorf("access-method requirement %q cannot be enforced for read-only AnVIL remotes", method)
+			}
+			anvil, err = newTerraResolver(ctx, drsCtx.Endpoint, drsCtx.HubEndpoint)
+			if err != nil {
+				return err
+			}
+		}
+		session := pullDownloadSession{
+			drs: drsCtx, options: downloadOptions, anvil: anvil, progress: progress,
 		}
 		single := len(plan.pendingDownloads) == 1
 		pointersByOID := groupPullPointersByOID(pointers)
@@ -373,6 +389,7 @@ type pointerFile struct {
 	Size        int64
 	SHA256      string
 	Placeholder bool
+	ReadOnly    bool
 }
 
 type pullSourcePlan struct {

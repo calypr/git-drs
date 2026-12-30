@@ -16,16 +16,20 @@ import (
 
 type SmudgeDownloadFunc func(ctx context.Context, oid, cachePath string) error
 
+// SmudgeDownloadLoader returns nil when there is no download source. It runs
+// on a cache miss before the filter takes a download lock.
+type SmudgeDownloadLoader func(context.Context) (SmudgeDownloadFunc, error)
+
 // ErrSmudgeDownloadUnavailable leaves the pointer in the checkout when no
 // downloader can be initialized for a cache miss.
 var ErrSmudgeDownloadUnavailable = errors.New("smudge downloader unavailable")
 
 // SmudgeCheckout passes skipped input through unchanged, even on a cache hit.
-func SmudgeCheckout(ctx context.Context, objectsRoot, pathname string, ptr io.Reader, dst io.Writer, logger *slog.Logger, download SmudgeDownloadFunc) error {
+func SmudgeCheckout(ctx context.Context, objectsRoot, pathname string, ptr io.Reader, dst io.Writer, logger *slog.Logger, load SmudgeDownloadLoader) error {
 	if ShouldSkipSmudge() {
 		return writeSmudgePassthrough(nil, ptr, dst)
 	}
-	return SmudgeContentWithObjectsRoot(ctx, objectsRoot, pathname, ptr, dst, logger, download)
+	return smudgeContentWithObjectsRoot(ctx, objectsRoot, pathname, ptr, dst, logger, load)
 }
 
 func SmudgeContent(ctx context.Context, pathname string, ptr io.Reader, dst io.Writer, logger *slog.Logger, download SmudgeDownloadFunc) error {
@@ -37,16 +41,24 @@ func SmudgeContent(ctx context.Context, pathname string, ptr io.Reader, dst io.W
 		return writeSmudgePassthrough(ptrBytes, ptr, dst)
 	}
 	if _, _, ok := pointer.Identity(ptrBytes); !ok {
-		return smudgeContentBytes(ctx, "", pathname, ptrBytes, dst, logger, download)
+		return smudgeContentBytes(ctx, "", pathname, ptrBytes, dst, logger, nil)
 	}
 	objectsRoot, err := cache.ResolveObjectsRoot(ctx)
 	if err != nil {
 		return fmt.Errorf("smudge: resolve LFS objects root: %w", err)
 	}
-	return smudgeContentBytes(ctx, objectsRoot, pathname, ptrBytes, dst, logger, download)
+	return smudgeContentBytes(ctx, objectsRoot, pathname, ptrBytes, dst, logger, func(context.Context) (SmudgeDownloadFunc, error) {
+		return download, nil
+	})
 }
 
 func SmudgeContentWithObjectsRoot(ctx context.Context, objectsRoot, pathname string, ptr io.Reader, dst io.Writer, logger *slog.Logger, download SmudgeDownloadFunc) error {
+	return smudgeContentWithObjectsRoot(ctx, objectsRoot, pathname, ptr, dst, logger, func(context.Context) (SmudgeDownloadFunc, error) {
+		return download, nil
+	})
+}
+
+func smudgeContentWithObjectsRoot(ctx context.Context, objectsRoot, pathname string, ptr io.Reader, dst io.Writer, logger *slog.Logger, load SmudgeDownloadLoader) error {
 	ptrBytes, tooLarge, err := readSmudgePointer(ptr)
 	if err != nil {
 		return fmt.Errorf("smudge: read pointer: %w", err)
@@ -54,7 +66,7 @@ func SmudgeContentWithObjectsRoot(ctx context.Context, objectsRoot, pathname str
 	if tooLarge {
 		return writeSmudgePassthrough(ptrBytes, ptr, dst)
 	}
-	return smudgeContentBytes(ctx, objectsRoot, pathname, ptrBytes, dst, logger, download)
+	return smudgeContentBytes(ctx, objectsRoot, pathname, ptrBytes, dst, logger, load)
 }
 
 func readSmudgePointer(ptr io.Reader) ([]byte, bool, error) {
@@ -76,7 +88,7 @@ func writeSmudgePassthrough(prefix []byte, remainder io.Reader, dst io.Writer) e
 	return nil
 }
 
-func smudgeContentBytes(ctx context.Context, objectsRoot, pathname string, ptrBytes []byte, dst io.Writer, logger *slog.Logger, download SmudgeDownloadFunc) error {
+func smudgeContentBytes(ctx context.Context, objectsRoot, pathname string, ptrBytes []byte, dst io.Writer, logger *slog.Logger, load SmudgeDownloadLoader) error {
 	oid, size, ok := pointer.Identity(ptrBytes)
 	if !ok {
 		_, err := dst.Write(ptrBytes)
@@ -109,6 +121,16 @@ func smudgeContentBytes(ctx context.Context, objectsRoot, pathname string, ptrBy
 		}
 		_, err := dst.Write(ptrBytes)
 		return err
+	}
+	if load == nil {
+		return writePointer()
+	}
+	download, err := load(ctx)
+	if errors.Is(err, ErrSmudgeDownloadUnavailable) {
+		return writePointer()
+	}
+	if err != nil {
+		return fmt.Errorf("smudge: prepare downloader for oid %s: %w", oid, err)
 	}
 	if download == nil {
 		return writePointer()

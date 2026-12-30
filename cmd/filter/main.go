@@ -82,10 +82,23 @@ func loadSmudgeDownload(ctx context.Context, objectsRoot string, log *slog.Logge
 		log.Info("filter: no default remote", "error", err)
 		return nil, nil
 	}
+	connect := sync.OnceValues(func() (filter.SmudgeDownloadFunc, error) {
+		return connectSmudgeDownload(ctx, cfg, remote, objectsRoot, log)
+	})
+	return func(ctx context.Context, oid, cachePath string) error {
+		download, err := connect()
+		if err != nil {
+			return err
+		}
+		return download(ctx, oid, cachePath)
+	}, nil
+}
+
+func connectSmudgeDownload(ctx context.Context, cfg *drs.Config, remote drs.Remote, objectsRoot string, log *slog.Logger) (filter.SmudgeDownloadFunc, error) {
 	connection, err := drs.New(cfg, remote, log)
 	if err != nil {
 		log.Info("filter: DRS remote unavailable", "error", err)
-		return nil, nil
+		return nil, filter.ErrSmudgeDownloadUnavailable
 	}
 	var resolver terra.Resolver
 	if connection.RemoteType == drs.TerraServerType {
@@ -110,21 +123,15 @@ func smudgeDownload(connection *drs.Connection, resolver terra.Resolver, options
 	}
 }
 
-func makeSmudgeHandlerWithRoot(objectsRoot string, log *slog.Logger, load func(context.Context) (filter.SmudgeDownloadFunc, error)) filter.SmudgeFunc {
+func makeSmudgeHandlerWithRoot(objectsRoot string, log *slog.Logger, load filter.SmudgeDownloadLoader) filter.SmudgeFunc {
 	var once sync.Once
 	var remoteDownload filter.SmudgeDownloadFunc
 	var remoteErr error
-	downloadOnMiss := func(ctx context.Context, oid, cachePath string) error {
+	downloadOnMiss := func(ctx context.Context) (filter.SmudgeDownloadFunc, error) {
 		once.Do(func() {
 			remoteDownload, remoteErr = load(ctx)
 		})
-		if remoteErr != nil {
-			return remoteErr
-		}
-		if remoteDownload == nil {
-			return filter.ErrSmudgeDownloadUnavailable
-		}
-		return remoteDownload(ctx, oid, cachePath)
+		return remoteDownload, remoteErr
 	}
 	return func(ctx context.Context, req filter.FilterRequest, ptr io.Reader, dst io.Writer) error {
 		log.Debug("smudge handler invoked", "pathname", req.Pathname)

@@ -119,7 +119,10 @@ func TestSmudgeContentDownloadsWhenCacheMiss(t *testing.T) {
 	var out bytes.Buffer
 	called := 0
 
-	err := SmudgeContent(context.Background(), "file.bin", bytes.NewBufferString(pointerForOID(oid, 16)), &out, logger, func(ctx context.Context, gotOID, cachePath string) error {
+	err := SmudgeContent(context.Background(), "file.bin", bytes.NewBufferString(pointerForOID(oid, 16)), &out, logger, func(ctx context.Context, gotOID, cachePath string, placeholder bool) error {
+		if placeholder {
+			t.Fatal("unexpected placeholder")
+		}
 		called++
 		if gotOID != oid {
 			return errors.New("unexpected oid")
@@ -150,7 +153,7 @@ func TestSmudgeRetainsInterruptedDownloadOutsideCanonicalCache(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	interrupt := func(_ context.Context, _ string, destination string) error {
+	interrupt := func(_ context.Context, _ string, destination string, _ bool) error {
 		if err := os.WriteFile(destination, []byte(payload[:4]), 0o600); err != nil {
 			return err
 		}
@@ -163,7 +166,7 @@ func TestSmudgeRetainsInterruptedDownloadOutsideCanonicalCache(t *testing.T) {
 	if _, err := os.Stat(cachePath); !os.IsNotExist(err) {
 		t.Fatalf("incomplete download published in cache: %v", err)
 	}
-	resume := func(_ context.Context, _ string, destination string) error {
+	resume := func(_ context.Context, _ string, destination string, _ bool) error {
 		got, err := os.ReadFile(destination)
 		if err != nil || string(got) != payload[:4] {
 			return fmt.Errorf("partial bytes unavailable: %q, %v", got, err)
@@ -186,7 +189,7 @@ func TestSmudgeCancelsWhileWaitingForCacheLock(t *testing.T) {
 	owner := make(chan error, 1)
 	go func() {
 		owner <- SmudgeContentWithObjectsRoot(t.Context(), root, "file.bin", strings.NewReader(pointer), io.Discard, nil,
-			func(_ context.Context, _, _ string) error {
+			func(_ context.Context, _, _ string, _ bool) error {
 				close(started)
 				<-release
 				return io.ErrUnexpectedEOF
@@ -208,7 +211,9 @@ func TestSmudgeCancelsWhileWaitingForCacheLock(t *testing.T) {
 	waiter := make(chan error, 1)
 	go func() {
 		waiter <- SmudgeContentWithObjectsRoot(ctx, root, "file.bin", strings.NewReader(pointer), io.Discard, nil,
-			func(context.Context, string, string) error { return errors.New("second smudge started a download") })
+			func(context.Context, string, string, bool) error {
+				return errors.New("second smudge started a download")
+			})
 	}()
 	select {
 	case err := <-waiter:
@@ -243,7 +248,7 @@ func TestSmudgeContentReplacesCorruptCache(t *testing.T) {
 
 	var out bytes.Buffer
 	called := false
-	err = SmudgeContentWithObjectsRoot(t.Context(), objectsRoot, "file.bin", strings.NewReader(pointerForOID(oid, int64(len(payload)))), &out, slog.New(slog.NewTextHandler(io.Discard, nil)), func(_ context.Context, _ string, destination string) error {
+	err = SmudgeContentWithObjectsRoot(t.Context(), objectsRoot, "file.bin", strings.NewReader(pointerForOID(oid, int64(len(payload)))), &out, slog.New(slog.NewTextHandler(io.Discard, nil)), func(_ context.Context, _ string, destination string, _ bool) error {
 		called = true
 		if _, err := os.Stat(destination); !os.IsNotExist(err) {
 			return fmt.Errorf("corrupt cache still exists before download: %v", err)
@@ -264,7 +269,10 @@ func TestSmudgeContentHydratesPlaceholderPointer(t *testing.T) {
 	pointer := fmt.Sprintf("version https://git-lfs.github.com/spec/v1\next-0-gitdrsplaceholder sha256:%s\noid sha256:%s\nsize %d\n", placeholder, placeholder, len(payload))
 	objectsRoot := filepath.Join(t.TempDir(), "objects")
 	var output bytes.Buffer
-	if err := SmudgeContentWithObjectsRoot(t.Context(), objectsRoot, "file.bin", strings.NewReader(pointer), &output, nil, func(_ context.Context, _ string, destination string) error {
+	if err := SmudgeContentWithObjectsRoot(t.Context(), objectsRoot, "file.bin", strings.NewReader(pointer), &output, nil, func(_ context.Context, _ string, destination string, placeholder bool) error {
+		if !placeholder {
+			t.Fatal("lost placeholder flag")
+		}
 		return os.WriteFile(destination, []byte(payload), 0o644)
 	}); err != nil {
 		t.Fatal(err)
@@ -298,7 +306,7 @@ func TestSmudgeContentHydratesPointerLargerThanTwoKiB(t *testing.T) {
 	}
 
 	var output bytes.Buffer
-	err = SmudgeContentWithObjectsRoot(t.Context(), objectsRoot, "file.bin", strings.NewReader(pointer), &output, nil, func(context.Context, string, string) error {
+	err = SmudgeContentWithObjectsRoot(t.Context(), objectsRoot, "file.bin", strings.NewReader(pointer), &output, nil, func(context.Context, string, string, bool) error {
 		return errors.New("cache hit should not download")
 	})
 	if err != nil {

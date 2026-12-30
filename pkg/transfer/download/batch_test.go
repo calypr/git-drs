@@ -35,8 +35,8 @@ func TestBatchEachCompletesAvailablePeersAfterObjectPlanningFailure(t *testing.T
 			return nil
 		},
 	})
-	if err == nil || !strings.Contains(err.Error(), "read-only DRS remote") {
-		t.Fatalf("batch error = %v, want unsupported SHA-256 pointer", err)
+	if err == nil || !strings.Contains(err.Error(), "64 hexadecimal digits") {
+		t.Fatalf("batch error = %v, want invalid SHA-256 pointer", err)
 	}
 	if !slices.Equal(completed, []int{1}) {
 		t.Fatalf("completed requests = %v, want the available peer", completed)

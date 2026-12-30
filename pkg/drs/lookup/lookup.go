@@ -131,6 +131,10 @@ func ObjectsByHash(ctx context.Context, client *syclient.Client, checksum string
 }
 
 func ObjectsByHashes(ctx context.Context, client *syclient.Client, checksums []string) (map[string][]drsapi.DrsObject, error) {
+	return objectsByHashes(ctx, client, checksums, true)
+}
+
+func objectsByHashes(ctx context.Context, client *syclient.Client, checksums []string, placeholders bool) (map[string][]drsapi.DrsObject, error) {
 	if client == nil {
 		return nil, fmt.Errorf("DRS client unavailable")
 	}
@@ -160,7 +164,7 @@ func ObjectsByHashes(ctx context.Context, client *syclient.Client, checksums []s
 	// values under the non-SHA-shaped placeholder checksum key.
 	placeholderQueries := make(map[string]string)
 	for _, normalized := range queryChecksums {
-		if len(resp.JSON200.Results[normalized]) != 0 {
+		if !placeholders || len(resp.JSON200.Results[normalized]) != 0 {
 			continue
 		}
 		if query := record.PlaceholderChecksumValue(normalized); query != "" {

@@ -14,7 +14,7 @@ import (
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
 )
 
-type SmudgeDownloadFunc func(ctx context.Context, oid, cachePath string) error
+type SmudgeDownloadFunc func(ctx context.Context, oid, cachePath string, placeholder bool) error
 
 // ErrSmudgeDownloadUnavailable leaves the pointer in the checkout when no
 // downloader can be initialized for a cache miss.
@@ -118,7 +118,7 @@ func smudgeContentBytes(ctx context.Context, objectsRoot, pathname string, ptrBy
 		return fmt.Errorf("smudge: validate cache: %w", err)
 	}
 
-	if err := download(ctx, oid, stagePath); err != nil {
+	if err := download(ctx, oid, stagePath, pointer.IsPlaceholder(ptrBytes)); err != nil {
 		if errors.Is(err, ErrSmudgeDownloadUnavailable) {
 			return writePointer()
 		}

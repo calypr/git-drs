@@ -1555,6 +1555,7 @@ main() {
   fi
   git config --local drs.multipart-threshold "$DOWNLOAD_MULTIPART_THRESHOLD_MB"
 
+  git config --local "drs.remote.$REMOTE_NAME.sha256-lookup" syfon-bulk-hashes
   log "Pulling via git-drs pull"
   git drs pull "$REMOTE_NAME"
 

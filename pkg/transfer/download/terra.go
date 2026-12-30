@@ -30,6 +30,10 @@ import (
 // TerraToCache serializes downloads to a destination, resumes partial data,
 // and atomically promotes it. Neither the URL nor its headers are persisted.
 func TerraToCache(ctx context.Context, r terra.Resolver, drsURI, destination string) error {
+	return terraToCache(ctx, r, drsURI, destination, nil)
+}
+
+func terraToCache(ctx context.Context, r terra.Resolver, drsURI, destination string, verified *terra.ResolvedObject) error {
 	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
 		return err
 	}
@@ -56,15 +60,28 @@ func TerraToCache(ctx context.Context, r terra.Resolver, drsURI, destination str
 	} else if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	obj, err := r.GetObject(ctx, drsURI)
-	if err != nil {
-		return err
+	var obj *terra.ResolvedObject
+	if verified != nil {
+		// The same mapping can serve more than one destination in a batch.
+		copy := *verified
+		copy.AccessMethods = append([]terra.AccessMethod(nil), verified.AccessMethods...)
+		copy.Checksums = append([]terra.Checksum(nil), verified.Checksums...)
+		obj = &copy
+	} else {
+		obj, err = r.GetObject(ctx, drsURI)
+		if err != nil {
+			return err
+		}
 	}
 	var access *terra.ResolvedAccess
 	var accessID string
 	var accessErrors []string
 	if hub, ok := r.(*terra.TerraHubResolver); ok {
-		if err := hub.AddFallbackAccess(ctx, drsURI, obj); err != nil {
+		if verified != nil {
+			if err := hub.AddVerifiedFallbackAccess(ctx, drsURI, obj); err != nil {
+				return err
+			}
+		} else if err := hub.AddFallbackAccess(ctx, drsURI, obj); err != nil {
 			accessErrors = append(accessErrors, err.Error())
 		}
 	}

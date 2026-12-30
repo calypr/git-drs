@@ -24,14 +24,15 @@ const credentialHelpSuffix = "Refresh credentials with `git drs remote add gen3 
 // Connection is the authenticated client and effective provider scope of a saved DRS remote.
 // Read-only providers such as Terra are resolved by their endpoints without a Syfon client.
 type Connection struct {
-	Client        *syclient.Client
-	RemoteType    RemoteType
-	Endpoint      string
-	HubEndpoint   string
-	Organization  string
-	ProjectId     string
-	BucketName    string
-	StoragePrefix string
+	RemoteName, SHA256Lookup, DRSPrefix string
+	Client                              *syclient.Client
+	RemoteType                          RemoteType
+	Endpoint                            string
+	HubEndpoint                         string
+	Organization                        string
+	ProjectId                           string
+	BucketName                          string
+	StoragePrefix                       string
 
 	Logger       *slog.Logger
 	authMode     string
@@ -69,11 +70,18 @@ func credentialMode(cred syconf.Credential) string {
 }
 
 // New resolves a saved DRS remote into an authenticated connection.
-func New(cfg *Config, remote Remote, logger *slog.Logger) (*Connection, error) {
+func New(cfg *Config, remote Remote, logger *slog.Logger) (connection *Connection, err error) {
 	x, ok := cfg.Remotes[remote]
 	if !ok {
 		return nil, fmt.Errorf("GetRemoteClient no remote configuration found for current remote: %s", remote)
 	}
+	defer func() {
+		if connection != nil {
+			connection.RemoteName = string(remote)
+			connection.SHA256Lookup = x.SHA256Lookup
+			connection.DRSPrefix = x.DRSPrefix
+		}
+	}()
 	if x.Local != nil {
 		return localClient(string(remote), *x.Local, logger)
 	}

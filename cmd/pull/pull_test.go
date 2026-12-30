@@ -31,11 +31,13 @@ import (
 	"time"
 
 	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/drs/lookup"
 	"github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/drs/terra"
 	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/lfs"
 	"github.com/calypr/git-drs/pkg/lfs/cache"
+	"github.com/stretchr/testify/require"
 
 	"github.com/calypr/git-drs/pkg/git/filter"
 
@@ -646,6 +648,7 @@ type terraPullFixture struct {
 }
 
 type terraPullFixtureOptions struct {
+	contentLookup  bool
 	resolverStatus int
 	useADC         bool
 	crcChecksum    string
@@ -704,6 +707,10 @@ func newTerraPullFixture(t *testing.T, checksum string, dataHandler http.Handler
 		f.mu.Lock()
 		f.apiPaths = append(f.apiPaths, r.URL.Path)
 		f.mu.Unlock()
+		if r.URL.Path == "/ga4gh/drs/v1/service-info" && opts.contentLookup {
+			fmt.Fprint(w, "{}")
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer test-resolver-token" {
 			http.Error(w, "missing resolver authorization", http.StatusUnauthorized)
 			return
@@ -715,6 +722,10 @@ func newTerraPullFixture(t *testing.T, checksum string, dataHandler http.Handler
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/ga4gh/drs/v1/objects/" + f.objectID:
+			if opts.contentLookup {
+				fmt.Fprintf(w, `{"id":%q,"size":%d,"checksums":[{"type":"sha256","checksum":"%x"}],"access_methods":[{"type":"https","access_id":"access-1"}]}`, f.objectID, len(f.payload), sha256.Sum256(f.payload))
+				return
+			}
 			_, _ = fmt.Fprintf(w, `{"id":%q,"size":%d,"checksums":[{"type":"crc32c","checksum":%q},{"type":"md5","checksum":%q}],"access_methods":[{"type":"https","access_id":"access-1"}]}`, f.objectID, len(f.payload), crcChecksum, checksum)
 		case "/ga4gh/drs/v1/objects/" + f.objectID + "/access/access-1":
 			_, _ = fmt.Fprintf(w, `{"url":%q,"headers":["X-Access-Key: test-data-key"]}`, f.data.URL)
@@ -1825,4 +1836,28 @@ func runGitOutputTest(t *testing.T, dir string, args ...string) string {
 		t.Fatalf("git %v failed: %v\nstdout:\n%s\nstderr:\n%s", args, err, stdout.String(), stderr.String())
 	}
 	return stdout.String()
+}
+
+func TestPullTerraMappedDigest(t *testing.T) {
+	f := newTerraPullFixture(t, "", nil, terraPullFixtureOptions{useADC: true, contentLookup: true})
+	d := fmt.Sprintf("%x", sha256.Sum256(f.payload))
+	mapping := filepath.Join(t.TempDir(), "mapping.tsv")
+	require.NoError(t, os.WriteFile(mapping, []byte("sha256\tdrs_uri\n"+d+"\t"+f.oid+"\n"), 0600))
+	runGitCmdTest(t, f.repo, "config", "drs.remote.anvil.drs-prefix", "drs.anv0")
+	require.NoError(t, lookup.Install(t.Context(), lookup.Scope{Remote: "anvil", Endpoint: f.resolver.URL, Prefix: "drs.anv0"}, mapping))
+	pointer := fmt.Sprintf("version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %d\n", d, len(f.payload))
+	require.NoError(t, os.WriteFile(".gitattributes", []byte("* filter=drs diff=drs merge=drs -text\n"), 0644))
+	for _, name := range []string{f.filename, "second.bin"} {
+		require.NoError(t, os.WriteFile(name, []byte(pointer), 0644))
+		runGitCmdTest(t, f.repo, "add", name)
+	}
+	includePatterns = nil
+	require.NoError(t, f.run(t))
+	f.assertHydrated(t)
+	got, err := os.ReadFile("second.bin")
+	require.NoError(t, err)
+	require.Equal(t, f.payload, got)
+	paths, requests := f.requests()
+	require.Equal(t, []string{"/ga4gh/drs/v1/service-info", "/ga4gh/drs/v1/objects/" + f.objectID, "/ga4gh/drs/v1/objects/" + f.objectID + "/access/access-1"}, paths)
+	require.Len(t, requests, 1)
 }

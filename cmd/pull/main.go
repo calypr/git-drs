@@ -250,7 +250,7 @@ var Cmd = &cobra.Command{
 		}
 
 		session := pullDownloadSession{
-			drs: drsCtx, options: downloadOptions, anvil: anvil, progress: progress,
+			drs: drsCtx, options: downloadOptions.WithContentResolver(ctx, drsCtx, anvil), anvil: anvil, progress: progress,
 		}
 		readOnly := drsCtx != nil && drsCtx.IsReadOnly()
 		if cachedPlaceholders && len(plan.pendingDownloads) == 0 && alreadyHydratedInGit(ctx, pointers, worktreeRoot) {

@@ -84,14 +84,8 @@ func runSmudge(cmd *cobra.Command, args []string) error {
 				return fmt.Errorf("smudge: create Terra resolver: %w", err)
 			}
 		}
-		downloadFn = func(callCtx context.Context, oid, cachePath string) error {
-			if terraResolver != nil {
-				if len(oid) >= 2 && oid[:2] == "//" {
-					oid = "drs:" + oid
-				}
-				return download.TerraToCache(callCtx, terraResolver, oid, cachePath)
-			}
-			return download.ToCache(download.WithResumableDownload(callCtx), drsCtx, options, oid, cachePath)
+		downloadFn = func(callCtx context.Context, oid, cachePath string, placeholder bool) error {
+			return download.PointerToCache(callCtx, drsCtx, options, terraResolver, oid, cachePath, placeholder)
 		}
 	}
 

@@ -206,6 +206,16 @@ func loadGitConfigOverrides(cfg *Config) error {
 		if localEndpoint {
 			remote.EndpointFromShared = false
 		}
+		if _, ok := opts["sha256-lookup"]; ok {
+			remote.SHA256Lookup = scalars["sha256-lookup"]
+		} else {
+			remote.SHA256Lookup = shared.SHA256Lookup
+		}
+		if _, ok := opts["drs-prefix"]; ok {
+			remote.DRSPrefix = scalars["drs-prefix"]
+		} else {
+			remote.DRSPrefix = shared.DRSPrefix
+		}
 		if err := applyRemotePolicy(&remote, scalars["access-method"], scalars["globus-default-destination"], opts["globus-collection"], opts["globus-destination-path"]); err != nil {
 			return fmt.Errorf("remote %q: %w", name, err)
 		}

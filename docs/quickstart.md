@@ -42,6 +42,10 @@ See [remote configuration](commands.md#git-drs-remote-add-name-endpoint-or-alias
 
 ## 3. Connect an existing repository
 
+For content SHA-256 pointers, check whether your service advertises digest
+lookup. If discovery is silent, follow the [lookup setup](getting-started.md#resolve-file-digests)
+after adding the remote and before pulling.
+
 ```bash
 git clone 'https://git.example.org/team/data.git'
 cd data

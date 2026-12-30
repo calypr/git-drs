@@ -51,6 +51,26 @@ git drs remote add research https://drs.example.org \
   --provider ga4gh --auth none
 ```
 
+## Resolve file digests
+
+For a remote that retrieves objects by ID only, obtain a trusted
+[TSV mapping](commands.md#sha-256-lookup-tables).
+For example, if your configured remote is `archive` and the TSV lists the
+empty file from the command reference, run the following in the clone.
+
+```bash
+git config --local drs.remote.archive.sha256-lookup unsupported
+git drs lookup install --remote archive /private/path/mapping.tsv
+git drs query --remote archive --checksum e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+git drs pull archive --include data/empty.txt
+```
+
+The query checks authorized metadata. Pull also checks the bytes against the
+tracked pointer at `data/empty.txt`. Installation creates no tracked files.
+For a known Syfon deployment with silent discovery, configure
+`git config --local drs.remote.production.sha256-lookup syfon-bulk-hashes`
+for the `production` example below.
+
 ## The Two Common Workflows
 
 ### Existing Repository

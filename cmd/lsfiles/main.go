@@ -45,7 +45,7 @@ var Cmd = &cobra.Command{
 			return printRows(cmd, rows)
 		}
 
-		listings, err := collectBrowseListings(args)
+		listings, err := collectBrowseListings(cmd.Context(), args)
 		if err != nil {
 			return err
 		}

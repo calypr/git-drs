@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"os"
+
+	"github.com/calypr/git-drs/pkg/git"
 )
 
 var (
 	ErrCloneUnsupported        = errors.New("copy-on-write cloning is not supported")
 	ErrCloneSourceMismatch     = errors.New("cached object differs from its pointer")
+	ErrCloneMetadata           = errors.New("cannot preserve working file metadata")
 	ErrCloneDestinationChanged = errors.New("working copy changed during deduplication")
 )
 
@@ -18,7 +21,11 @@ func CloneFile(path, src string, mode os.FileMode) error {
 }
 
 // CloneVerifiedFile checks the staged bytes and the destination before replacement.
-func CloneVerifiedFile(ctx context.Context, path, src string, info os.FileInfo, checksum string) error {
+func CloneVerifiedFile(ctx context.Context, root, name, src string, info os.FileInfo, checksum string) error {
+	path, err := git.SafeWorktreePath(root, name)
+	if err != nil {
+		return err
+	}
 	return cloneFile(path, src, info.Mode().Perm(), func(staged string) error {
 		matches, err := FileMatchesSHA256Context(ctx, staged, checksum)
 		if err != nil {
@@ -26,6 +33,9 @@ func CloneVerifiedFile(ctx context.Context, path, src string, info os.FileInfo, 
 		}
 		if !matches {
 			return ErrCloneSourceMismatch
+		}
+		if _, err := git.SafeWorktreePath(root, name); err != nil {
+			return err
 		}
 		current, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {

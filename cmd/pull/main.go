@@ -320,6 +320,9 @@ var Cmd = &cobra.Command{
 				if ctx.Err() == nil {
 					failures.add(err)
 					progress.OnBatchFailed(toPullFiles(batchFiles))
+					if errors.Is(err, download.ErrBatchRemoteUnavailable) {
+						break
+					}
 				}
 			}
 			if len(pendingIndexFiles) >= pullIndexRefreshFileLimit && ctx.Err() == nil {

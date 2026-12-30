@@ -43,7 +43,7 @@ func BulkResolvedAccessURLsForObjects(ctx context.Context, drsCtx *drs.Connectio
 		if api := drsCtx.Client.DRSAPI(); api != nil {
 			resolvedURLs, err := getBulkAccessURLs(ctx, api, bulkPlans.request)
 			if err != nil && !bulkAccessUnsupported(err) {
-				return nil, fmt.Errorf("bulk DRS access URL request failed: %w", err)
+				return nil, fmt.Errorf("bulk DRS access URL request failed: %w", batchRemoteError(err))
 			}
 			if err == nil {
 				candidates := make(map[string]map[string][]ResolvedAccess)

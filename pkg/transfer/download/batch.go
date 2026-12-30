@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"sync"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
 
 	drsapi "github.com/calypr/syfon/apigen/drs"
+	"github.com/calypr/syfon/client/apierror"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -20,6 +22,17 @@ const (
 	MaxHTTPConcurrency    = 4
 	smallHTTPDownloadSize = 32 << 20
 )
+
+// ErrBatchRemoteUnavailable identifies a permanent failure shared by a batch.
+var ErrBatchRemoteUnavailable = errors.New("remote unavailable for download batch")
+
+func batchRemoteError(err error) error {
+	var response *apierror.APIError
+	if errors.As(err, &response) && (response.Status == http.StatusUnauthorized || response.Status == http.StatusForbidden) {
+		return fmt.Errorf("%w: %w", ErrBatchRemoteUnavailable, err)
+	}
+	return err
+}
 
 type Request struct {
 	OID         string
@@ -279,6 +292,10 @@ func runGlobusItems(ctx context.Context, options Options, plans []resolvedDownlo
 }
 
 func resolveDownloadBatch(ctx context.Context, remote *drs.Connection, options Options, anvil terra.Resolver, requests []Request, preferSingleLookup bool, onStage func(string)) ([]resolvedDownload, error) {
+	if len(requests) > 0 && anvil == nil && (remote == nil || remote.Client == nil) {
+		return nil, fmt.Errorf("%w: DRS client unavailable", ErrBatchRemoteUnavailable)
+	}
+
 	if len(requests) == 1 && preferSingleLookup && anvil == nil {
 		request := requests[0]
 		onStage("Resolving DRS record and download access")
@@ -287,10 +304,6 @@ func resolveDownloadBatch(ctx context.Context, remote *drs.Connection, options O
 			return nil, fmt.Errorf("resolve DRS record and download access for %s: %w", request.OID, err)
 		}
 		return []resolvedDownload{{request: request, object: obj, access: access}}, nil
-	}
-
-	if len(requests) > 0 && anvil == nil && remote == nil {
-		return nil, fmt.Errorf("DRS client unavailable")
 	}
 
 	plans := make([]resolvedDownload, len(requests))
@@ -326,7 +339,7 @@ func resolveDownloadBatch(ctx context.Context, remote *drs.Connection, options O
 			}
 			oid := plans[i].request.OID
 			if err != nil {
-				plans[i].err = fmt.Errorf("look up DRS record by checksum for oid %s: %w", oid, err)
+				plans[i].err = fmt.Errorf("look up DRS record by checksum for oid %s: %w", oid, batchRemoteError(err))
 				continue
 			}
 			matches := records[oid]

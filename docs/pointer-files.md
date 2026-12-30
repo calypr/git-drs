@@ -89,8 +89,9 @@ its pointer is cloned, even when it already is a clone; use `--report` to see
 which files are already clones. Files are skipped, not modified, when their
 contents or cached bytes no longer match their pointer, when the cache holds
 no object for them, when the pointer has no payload checksum, or when the
-file system cannot create clones. macOS and Linux file
-systems with copy-on-write cloning are supported; other platforms report that
+file system cannot create clones. Dedup rejects paths with symlink components
+and skips files with metadata it cannot preserve, including extended
+attributes and access control lists. macOS and Linux file systems with copy-on-write cloning are supported; other platforms report that
 de-duplication is unsupported.
 
 Use `--report` to scan without touching any working file and list every
@@ -110,7 +111,8 @@ Each line prints one marker and the file path:
 - `d` — the working file matches its pointer and cache object, so it is a
   candidate for deduplication.
 - `m` — dedup skipped the file. The working file or cache failed verification,
-  the working file is unavailable, or the pointer has no payload checksum.
+  the working file is unavailable, the pointer has no payload checksum, or
+  dedup cannot preserve the working file's metadata.
 - `?` — the cache holds no object for the file.
 
 `--report` always exits successfully when the scan completes and prints the

@@ -1,6 +1,7 @@
 package lsfiles
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"io/fs"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/lfs"
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
 )
@@ -32,7 +34,7 @@ type browseListing struct {
 	entries   []browseEntry
 }
 
-func collectBrowseListings(paths []string) ([]browseListing, error) {
+func collectBrowseListings(ctx context.Context, paths []string) ([]browseListing, error) {
 	if len(paths) == 0 {
 		paths = []string{"."}
 	}
@@ -52,7 +54,11 @@ func collectBrowseListings(paths []string) ([]browseListing, error) {
 
 		listing := browseListing{operand: path, directory: info.IsDir()}
 		if !info.IsDir() {
-			listing.entries = []browseEntry{{name: path, status: browseFileStatus(path)}}
+			status := browseStatus("")
+			if info.Mode().IsRegular() {
+				status = statusUntracked
+			}
+			listing.entries = []browseEntry{{name: path, status: status}}
 			listings = append(listings, listing)
 			continue
 		}
@@ -67,26 +73,72 @@ func collectBrowseListings(paths []string) ([]browseListing, error) {
 			}
 			status := browseStatus("")
 			if entry.Type().IsRegular() {
-				status = browseFileStatus(filepath.Join(path, entry.Name()))
+				status = statusUntracked
 			}
 			listing.entries = append(listing.entries, browseEntry{name: entry.Name(), status: status})
 		}
 		listings = append(listings, listing)
 	}
 
+	classifyBrowseEntries(ctx, listings)
 	return listings, nil
 }
 
-// isTrackedFile is a seam for tests; it reports whether git tracks the path
-// through the LFS filter.
-var isTrackedFile = lfs.IsLFSTracked
+func classifyBrowseEntries(ctx context.Context, listings []browseListing) {
+	root, err := git.WorktreeRoot(ctx)
+	if err != nil {
+		return
+	}
+	entriesByPath := make(map[string][]*browseEntry)
+	var paths []string
+	for i := range listings {
+		listing := &listings[i]
+		for j := range listing.entries {
+			entry := &listing.entries[j]
+			if entry.status != statusUntracked {
+				continue
+			}
+			path := entry.name
+			if listing.directory {
+				path = filepath.Join(listing.operand, path)
+			}
+			absolute, err := filepath.Abs(path)
+			if err != nil {
+				continue
+			}
+			relative, err := filepath.Rel(root, absolute)
+			if err != nil || !filepath.IsLocal(relative) {
+				absolute, err = filepath.EvalSymlinks(absolute)
+				if err != nil {
+					continue
+				}
+				relative, err = filepath.Rel(root, absolute)
+				if err != nil || !filepath.IsLocal(relative) {
+					continue
+				}
+			}
+			relative = filepath.ToSlash(relative)
+			if len(entriesByPath[relative]) == 0 {
+				paths = append(paths, relative)
+			}
+			entriesByPath[relative] = append(entriesByPath[relative], entry)
+		}
+	}
+	tracked, err := lfs.FilterLFSTrackedPaths(ctx, root, paths)
+	if err != nil {
+		return
+	}
+	for _, path := range tracked {
+		status := browseFileStatus(filepath.Join(root, filepath.FromSlash(path)))
+		for _, entry := range entriesByPath[path] {
+			entry.status = status
+		}
+	}
+}
 
-// browseFileStatus reports the Git-LFS state of a regular file:
-// "x" when the file is not LFS-tracked, "-" when its content is an LFS
-// pointer, and "*" when it is LFS-tracked with the full object present.
 func browseFileStatus(path string) browseStatus {
-	tracked, err := isTrackedFile(path)
-	if err != nil || !tracked {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
 		return statusUntracked
 	}
 	file, err := os.Open(path)

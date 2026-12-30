@@ -20,3 +20,8 @@ func TryCloneTempFromPath(_, _ string) (*os.File, func()) {
 func cloneFile(string, string, os.FileMode, func(string) error) error {
 	return fmt.Errorf("%w: unsupported platform", ErrCloneUnsupported)
 }
+
+// CheckCloneDestinationMetadata reports that the platform cannot clone files.
+func CheckCloneDestinationMetadata(string, os.FileInfo) error {
+	return ErrCloneUnsupported
+}

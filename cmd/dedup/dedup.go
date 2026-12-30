@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 
+	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/lfs"
 	"github.com/calypr/git-drs/pkg/lfs/cache"
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
@@ -22,6 +22,7 @@ const (
 	noChecksum
 	skipped
 	unsupported
+	unsafeMetadata
 	failed
 )
 
@@ -44,7 +45,10 @@ func inspectFile(ctx context.Context, root, objectsRoot string, info lfs.LfsFile
 	if err != nil {
 		return filePair{}, failed, err
 	}
-	working := filepath.Join(root, filepath.FromSlash(info.Name))
+	working, err := git.SafeWorktreePath(root, info.Name)
+	if err != nil {
+		return filePair{}, failed, err
+	}
 	workingInfo, err := os.Lstat(working)
 	if errors.Is(err, os.ErrNotExist) {
 		return filePair{}, skipped, nil
@@ -83,12 +87,14 @@ func dedupFile(ctx context.Context, root, objectsRoot string, info lfs.LfsFileIn
 	if result != eligible || err != nil {
 		return result, err
 	}
-	err = cache.CloneVerifiedFile(ctx, pair.working, pair.object, pair.workingInfo, pair.checksum)
+	err = cache.CloneVerifiedFile(ctx, root, info.Name, pair.object, pair.workingInfo, pair.checksum)
 	switch {
 	case err == nil:
 		return cloned, nil
 	case errors.Is(err, cache.ErrCloneUnsupported):
 		return unsupported, nil
+	case errors.Is(err, cache.ErrCloneMetadata):
+		return unsafeMetadata, nil
 	case errors.Is(err, cache.ErrCloneSourceMismatch):
 		return invalidCache, nil
 	default:

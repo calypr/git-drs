@@ -19,19 +19,8 @@ func IsLFSTracked(path string) (bool, error) {
 		return false, fmt.Errorf("path is empty")
 	}
 
-	cmd := exec.Command("git", "check-attr", "filter", "--", filepath.ToSlash(path))
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	if err := cmd.Run(); err != nil {
-		return false, fmt.Errorf("git check-attr failed: %w (%s)", err, out.String())
-	}
-
-	fields := strings.Split(out.String(), ":")
-	if len(fields) < 3 {
-		return false, nil
-	}
-	return isTrackedFilter(strings.TrimSpace(fields[2])), nil
+	tracked, err := FilterLFSTrackedPaths(context.Background(), "", []string{path})
+	return len(tracked) > 0, err
 }
 
 // GetTrackedLfsFiles scans the current checkout and returns files that are LFS
@@ -80,7 +69,7 @@ func GetTrackedLfsFilesInDirectory(ctx context.Context, repoDir, directory strin
 }
 
 func trackedLfsFilesFromPaths(ctx context.Context, repoDir string, paths []string) (map[string]LfsFileInfo, error) {
-	tracked, err := filterLfsTrackedPaths(ctx, repoDir, paths)
+	tracked, err := FilterLFSTrackedPaths(ctx, repoDir, paths)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +180,8 @@ func listTrackedWorktreeFiles(ctx context.Context, repoDir string) ([]string, er
 	return paths, nil
 }
 
-func filterLfsTrackedPaths(ctx context.Context, repoDir string, paths []string) ([]string, error) {
+// FilterLFSTrackedPaths returns paths with a Git LFS or git-drs filter attribute.
+func FilterLFSTrackedPaths(ctx context.Context, repoDir string, paths []string) ([]string, error) {
 	if len(paths) == 0 {
 		return nil, nil
 	}

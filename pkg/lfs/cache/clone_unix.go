@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -66,11 +67,49 @@ func cloneFile(path, src string, mode os.FileMode, check func(string) error) err
 		if err := check(staged); err != nil {
 			return err
 		}
+		if err := preserveCloneMetadata(path, staged, info); err != nil {
+			return err
+		}
+	}
+	if check != nil {
+		mode |= info.Mode() & (os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
 	}
 	if err := os.Chmod(staged, mode); err != nil {
 		return fmt.Errorf("set clone mode: %w", err)
 	}
 	return os.Rename(staged, path)
+}
+
+// CheckCloneDestinationMetadata rejects files whose metadata dedup cannot preserve.
+func CheckCloneDestinationMetadata(path string, info os.FileInfo) error {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat.Nlink != 1 {
+		return ErrCloneMetadata
+	}
+	return checkCloneMetadata(path)
+}
+
+func preserveCloneMetadata(path, staged string, info os.FileInfo) error {
+	if err := CheckCloneDestinationMetadata(path, info); err != nil {
+		return err
+	}
+	if err := checkCloneMetadata(staged); err != nil {
+		return err
+	}
+	original := info.Sys().(*syscall.Stat_t)
+	var clone unix.Stat_t
+	if err := unix.Lstat(staged, &clone); err != nil {
+		return err
+	}
+	if clone.Uid != original.Uid || clone.Gid != original.Gid {
+		if err := os.Chown(staged, int(original.Uid), int(original.Gid)); err != nil {
+			return fmt.Errorf("%w: %w", ErrCloneMetadata, err)
+		}
+	}
+	if err := os.Chtimes(staged, cloneAccessTime(original), info.ModTime()); err != nil {
+		return fmt.Errorf("%w: %w", ErrCloneMetadata, err)
+	}
+	return nil
 }
 
 func stageClone(source *os.File, dir string) (*os.File, func(), error) {

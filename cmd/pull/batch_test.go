@@ -23,6 +23,7 @@ import (
 	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/lfs/cache"
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
+	"github.com/calypr/git-drs/pkg/transfer/download"
 
 	"github.com/calypr/git-drs/pkg/drs"
 
@@ -31,11 +32,12 @@ import (
 )
 
 func TestPullSignsEachBatchBeforeDownloadingIt(t *testing.T) {
-	t.Run("all records present", func(t *testing.T) { testPullSignsEachBatch(t, false) })
-	t.Run("missing record in first batch", func(t *testing.T) { testPullSignsEachBatch(t, true) })
+	t.Run("all records present", func(t *testing.T) { testPullSignsEachBatch(t, false, false) })
+	t.Run("missing record in first batch", func(t *testing.T) { testPullSignsEachBatch(t, true, false) })
+	t.Run("authorization failure stops before the second batch", func(t *testing.T) { testPullSignsEachBatch(t, false, true) })
 }
 
-func testPullSignsEachBatch(t *testing.T, omitRecord bool) {
+func testPullSignsEachBatch(t *testing.T, omitRecord, denyLookup bool) {
 	t.Helper()
 	resetPullFlagsForTest()
 	t.Cleanup(resetPullFlagsForTest)
@@ -124,6 +126,11 @@ func testPullSignsEachBatch(t *testing.T, omitRecord bool) {
 				return
 			}
 			lookups = append(lookups, len(input.Hashes))
+			if denyLookup {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = fmt.Fprint(w, `{"message":"credentials expired"}`)
+				return
+			}
 			downloadsBeforeLookup = append(downloadsBeforeLookup, len(downloaded))
 			batch := make(map[string][]any, len(input.Hashes))
 			for _, oid := range input.Hashes {
@@ -165,6 +172,19 @@ func testPullSignsEachBatch(t *testing.T, omitRecord bool) {
 	if err := Cmd.ParseFlags([]string{"-r", "-I", "data"}); err != nil {
 		t.Fatal(err)
 	}
+	if denyLookup {
+		err := Cmd.RunE(Cmd, []string{"origin"})
+		if !errors.Is(err, download.ErrBatchRemoteUnavailable) {
+			t.Fatalf("expected a permanent remote error, got %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if !slices.Equal(lookups, []int{pullDownloadBatchSize}) || len(downloaded) != 0 {
+			t.Fatalf("authorization failure should stop after the first lookup: lookups %v, downloads %v", lookups, downloaded)
+		}
+		return
+	}
+
 	heldOID := fmt.Sprintf("%x", sha256.Sum256([]byte(payloads["object-00"])))
 	objectsRoot, err := cache.ResolveObjectsRoot(t.Context())
 	if err != nil {

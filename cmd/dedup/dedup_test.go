@@ -227,6 +227,35 @@ func TestDedupPreservesValidWorkingFileWithCorruptCache(t *testing.T) {
 	}
 }
 
+func TestDedupRejectsSymlinkedParent(t *testing.T) {
+	repo, objectsRoot := newRepo(t, "keep.dat", 0o644)
+	requireCloneSupport(t, repo, objectsRoot)
+	outside := t.TempDir()
+	target := filepath.Join(outside, "keep.dat")
+	if err := os.WriteFile(target, []byte(payload), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Join(repo, "data")
+	if err := os.Rename(data, data+"-original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, data); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := run(t.Context(), &out, dedupMode, repo, ""); err == nil || !strings.Contains(err.Error(), "symlink component") {
+		t.Fatalf("expected symlink rejection, got %v, %q", err, out.String())
+	}
+	after, err := os.Stat(target)
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("outside file was replaced: %v", err)
+	}
+}
+
 func TestReportRecognizesEditedClone(t *testing.T) {
 	repo, objectsRoot := newRepo(t, "keep.dat", 0o644)
 	requireCloneSupport(t, repo, objectsRoot)

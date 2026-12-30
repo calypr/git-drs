@@ -2,6 +2,7 @@ package dedup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 
@@ -44,6 +45,8 @@ func skipReason(result outcome) string {
 		return "pointer has no payload checksum"
 	case skipped:
 		return "working copy is not a regular file"
+	case unsafeMetadata:
+		return cache.ErrCloneMetadata.Error()
 	case unsupported:
 		return "copy-on-write cloning is not supported"
 	default:
@@ -119,6 +122,11 @@ func classify(ctx context.Context, root, objectsRoot string, info lfs.LfsFileInf
 	}
 	if cache.ClonedFrom(pair.working, pair.object, pair.workingInfo, pair.objectInfo) {
 		return markerCloned, nil
+	}
+	if err := cache.CheckCloneDestinationMetadata(pair.working, pair.workingInfo); errors.Is(err, cache.ErrCloneMetadata) {
+		return markerModified, nil
+	} else if err != nil {
+		return 0, err
 	}
 	return markerDuplicate, nil
 }

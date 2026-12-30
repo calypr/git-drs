@@ -1,11 +1,17 @@
 package cache
 
 import (
+	"encoding/binary"
+	"fmt"
 	"os"
 	"syscall"
+	"time"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
+
+const provenance = "com.apple.provenance\x00"
 
 func cloneRegularFile(src *os.File, path string, info os.FileInfo) (*os.File, error) {
 	// Keep the byte-copy behavior for source flags and user attributes.
@@ -15,7 +21,6 @@ func cloneRegularFile(src *os.File, path string, info os.FileInfo) (*os.File, er
 		return nil, unix.ENOTSUP
 	}
 	fd := int(src.Fd())
-	const provenance = "com.apple.provenance\x00"
 	var attributes [len(provenance)]byte
 	n, err := unix.Flistxattr(fd, attributes[:])
 	if err != nil || (n != 0 && (n != len(attributes) || string(attributes[:]) != provenance)) {
@@ -29,4 +34,42 @@ func cloneRegularFile(src *os.File, path string, info os.FileInfo) (*os.File, er
 		return nil, err
 	}
 	return os.OpenFile(path, os.O_RDWR, 0)
+}
+
+func checkCloneMetadata(path string) error {
+	var info unix.Stat_t
+	if err := unix.Lstat(path, &info); err != nil {
+		return err
+	}
+	if info.Flags != 0 {
+		return ErrCloneMetadata
+	}
+	var attributes [len(provenance)]byte
+	n, err := unix.Llistxattr(path, attributes[:])
+	if err != nil || (n != 0 && (n != len(attributes) || string(attributes[:]) != provenance)) {
+		return ErrCloneMetadata
+	}
+
+	// ATTR_CMN_EXTENDED_SECURITY returns an attrreference with a nonzero
+	// length when the file has extended security data such as an ACL.
+	const extendedSecurity, reportFullSize, noFollow = 0x00400000, 0x4, 0x1
+	pathBytes, err := unix.ByteSliceFromString(path)
+	if err != nil {
+		return err
+	}
+	list := attrList{BitmapCount: 5, Common: extendedSecurity}
+	var header [12]byte
+	_, _, errno := unix.Syscall6(unix.SYS_GETATTRLIST, uintptr(unsafe.Pointer(&pathBytes[0])),
+		uintptr(unsafe.Pointer(&list)), uintptr(unsafe.Pointer(&header[0])), uintptr(len(header)), reportFullSize|noFollow, 0)
+	if errno != 0 {
+		return fmt.Errorf("%w: %w", ErrCloneMetadata, errno)
+	}
+	if binary.NativeEndian.Uint32(header[8:]) != 0 {
+		return ErrCloneMetadata
+	}
+	return nil
+}
+
+func cloneAccessTime(info *syscall.Stat_t) time.Time {
+	return time.Unix(info.Atimespec.Unix())
 }

@@ -1,12 +1,9 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
-	"syscall"
 
 	"github.com/calypr/git-drs/cmd"
 	"github.com/calypr/git-drs/cmd/credentialhelper"
@@ -28,22 +25,6 @@ func run() int {
 		root.SetArgs(os.Args[2:])
 	}
 	return executeCommand(root)
-}
-
-// exitStatus maps a command error onto a process exit status, translating the
-// exit status of a failed child process. Cobra has already reported the error.
-func exitStatus(err error) int {
-	if err == nil {
-		return 0
-	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			return 128 + int(status.Signal())
-		}
-		return exitErr.ExitCode()
-	}
-	return 1
 }
 
 func executeCommand(root *cobra.Command) int {

@@ -127,19 +127,25 @@ func resolveScope(root, argument string) (string, error) {
 }
 
 func run(ctx context.Context, stdout io.Writer, mode runMode, root, scope string) error {
+	objectsRoot, err := cache.ResolveObjectsRootIn(ctx, root)
+	if err != nil {
+		return fmt.Errorf("dedup: resolve LFS objects root: %w", err)
+	}
+	if mode == probeMode {
+		destination := filepath.Join(root, filepath.FromSlash(scope))
+		if err := probeSupport(destination); err != nil {
+			return err
+		}
+		if err := checkCacheVolume(destination, objectsRoot); err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintln(stdout, "OK: this platform and repository support file de-duplication.")
+		return nil
+	}
 	if mode != dedupMode {
 		if err := probeSupport(root); err != nil {
 			return err
 		}
-	}
-	if mode == probeMode {
-		_, _ = fmt.Fprintln(stdout, "OK: this platform and repository support file de-duplication.")
-		return nil
-	}
-
-	objectsRoot, err := cache.ResolveObjectsRootIn(ctx, root)
-	if err != nil {
-		return fmt.Errorf("dedup: resolve LFS objects root: %w", err)
 	}
 	if scope == "" {
 		scope = "."
@@ -174,6 +180,30 @@ func applyDedup(ctx context.Context, stdout io.Writer, root, objectsRoot string,
 	}
 	report.write(len(failures))
 	return errors.Join(failures...)
+}
+
+func checkCacheVolume(destination, objectsRoot string) error {
+	worktree, err := os.Stat(destination)
+	if err != nil {
+		return fmt.Errorf("dedup: inspect worktree volume: %w", err)
+	}
+	// The cache may be empty. Its nearest existing directory determines
+	// where Git LFS will create it.
+	for dir := objectsRoot; ; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		if err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("dedup: cache path %q is not a directory", dir)
+			}
+			if !cache.SameCloneDevice(worktree, info) {
+				return fmt.Errorf("dedup: LFS cache and worktree are on different filesystems: %w", cache.ErrCloneUnsupported)
+			}
+			return nil
+		}
+		if !errors.Is(err, os.ErrNotExist) || dir == filepath.Dir(dir) {
+			return fmt.Errorf("dedup: inspect LFS cache volume: %w", err)
+		}
+	}
 }
 
 // probeSupport reports whether the worktree volume can create copy-on-write

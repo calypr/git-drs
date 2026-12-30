@@ -116,6 +116,24 @@ func TestClonedFromDetectsCloneAndRejectsCopies(t *testing.T) {
 		t.Fatal("private byte copy reported as a clone")
 	}
 
+	// A rewrite can restore identical bytes without restoring shared blocks.
+	file, err := os.OpenFile(workingPath, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	for _, content := range [][]byte{make([]byte, len(identityPayload)), []byte(identityPayload)} {
+		if _, err := file.WriteAt(content, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := file.Sync(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ClonedFrom(workingPath, objectPath, workingInfo, objectInfo) {
+		t.Fatal("working copy was reported as shared after it was rewritten")
+	}
+
 	// Size mismatches short-circuit before any block query.
 	tinyInfo := &fakeFileInfo{size: objectInfo.Size() + 1}
 	if ClonedFrom(workingPath, objectPath, tinyInfo, objectInfo) {

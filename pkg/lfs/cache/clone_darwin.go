@@ -11,6 +11,19 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// attrList mirrors struct attrlist from <sys/attr.h>. BitmapCount is the
+// number of attribute bit sets that follow; the group fields are bit masks
+// selecting which attributes to return.
+type attrList struct {
+	BitmapCount uint16
+	Reserved    uint16
+	Common      uint32
+	Vol         uint32
+	Dir         uint32
+	File        uint32
+	Fork        uint32
+}
+
 const provenance = "com.apple.provenance\x00"
 
 func cloneRegularFile(src *os.File, path string, info os.FileInfo) (*os.File, error) {

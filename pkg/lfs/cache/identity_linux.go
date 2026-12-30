@@ -32,7 +32,7 @@ type fiemap struct {
 
 type blockRange struct{ logical, physical, length uint64 }
 
-func shareBlocks(pathA, pathB string) bool {
+func shareBlocks(pathA, pathB string, _ int64) bool {
 	a := sharedBlocks(pathA)
 	return len(a) > 0 && slices.Equal(a, sharedBlocks(pathB))
 }

@@ -3,83 +3,48 @@
 package cache
 
 import (
+	"encoding/binary"
 	"os"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
 
-// attrList mirrors struct attrlist from <sys/attr.h>. BitmapCount is the
-// number of attribute bit sets that follow; the group fields are bit masks
-// selecting which attributes to return.
-type attrList struct {
-	BitmapCount uint16
-	Reserved    uint16
-	Common      uint32
-	Vol         uint32
-	Dir         uint32
-	File        uint32
-	Fork        uint32
-}
-
-// attrBitmapCommon selects the common attribute group.
-const attrBitmapCommon = 0x0001
-
-// attrCMNextExtFlags is ATTR_CMNEXT_EXT_FLAGS from <sys/attr.h>. Requesting
-// it also returns the APFS object identifier of the file in the attribute
-// stream.
-const attrCMNextExtFlags = 0x00000200
-
-// objectIDWordOffset is the offset, within the getattrlist buffer, of the
-// 64-bit APFS object identifier. The buffer starts with an attrreference
-// record (an int32 data offset and a uint32 length) followed by the
-// extended-flags word and then the object identifier.
-const objectIDWordOffset = 16
-
-// shareBlocks reports whether two files are the same APFS object, which is
-// what a copy-on-write clone is. APFS clones share one object identifier even
-// though they have distinct inodes; an ordinary byte copy gets a fresh
-// identifier. The identifier is sticky: it keeps matching after the clone's
-// blocks diverge, so a clone that has been rewritten is still recognised as
-// having come from the same object. File systems or volumes that cannot
-// answer the query yield false.
-func shareBlocks(pathA, pathB string) bool {
-	idA, err := apfsObjectID(pathA)
+// shareBlocks compares physical mappings instead of APFS clone ancestry,
+// which survives rewrites that break block sharing.
+func shareBlocks(pathA, pathB string, size int64) bool {
+	a, err := os.Open(pathA)
 	if err != nil {
 		return false
 	}
-	idB, err := apfsObjectID(pathB)
+	defer a.Close()
+	b, err := os.Open(pathB)
 	if err != nil {
 		return false
 	}
-	return idA != 0 && idA == idB
+	defer b.Close()
+
+	for offset := int64(0); offset < size; {
+		left := size - offset
+		addrA, lengthA := physicalRange(a, offset, left)
+		addrB, lengthB := physicalRange(b, offset, left)
+		length := min(lengthA, lengthB, left)
+		if length <= 0 || addrA < 0 || addrA != addrB {
+			return false
+		}
+		offset += length
+	}
+	return true
 }
 
-// apfsObjectID returns the APFS object identifier of path by requesting the
-// extended-flags common attribute through getattrlist and reading the object
-// identifier that follows it in the attribute stream.
-func apfsObjectID(path string) (uint64, error) {
-	pathBytes, err := unix.ByteSliceFromString(path)
-	if err != nil {
-		return 0, err
-	}
-	list := attrList{BitmapCount: 5, Common: attrBitmapCommon | attrCMNextExtFlags}
-	buffer := make([]byte, 64)
-	_, _, errno := unix.Syscall6(unix.SYS_GETATTRLIST,
-		uintptr(unsafe.Pointer(&pathBytes[0])),
-		uintptr(unsafe.Pointer(&list)),
-		uintptr(unsafe.Pointer(&buffer[0])),
-		uintptr(len(buffer)),
-		0, 0)
+func physicalRange(file *os.File, offset, length int64) (address, contiguous int64) {
+	// struct log2phys is packed to four-byte alignment in sys/fcntl.h.
+	var query [20]byte
+	binary.NativeEndian.PutUint64(query[4:12], uint64(length))
+	binary.NativeEndian.PutUint64(query[12:20], uint64(offset))
+	_, _, errno := unix.Syscall(unix.SYS_FCNTL, file.Fd(), unix.F_LOG2PHYS_EXT, uintptr(unsafe.Pointer(&query[0])))
 	if errno != 0 {
-		return 0, errno
+		return -1, 0
 	}
-	if len(buffer) < objectIDWordOffset+8 {
-		return 0, os.ErrInvalid
-	}
-	var id uint64
-	for i := objectIDWordOffset; i < objectIDWordOffset+8; i++ {
-		id = id<<8 | uint64(buffer[i])
-	}
-	return id, nil
+	return int64(binary.NativeEndian.Uint64(query[12:20])), int64(binary.NativeEndian.Uint64(query[4:12]))
 }

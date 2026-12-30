@@ -505,6 +505,27 @@ func TestReportClassifiesTrackedFiles(t *testing.T) {
 	}
 }
 
+func TestReportContinuesAfterTrackedPathBecomesSymlink(t *testing.T) {
+	repo, _ := reportRepo(t)
+	path := filepath.Join(repo, "data", "dup.dat")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("modified.dat", path); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := run(t.Context(), &out, reportSummaryMode, repo, ""); errors.Is(err, cache.ErrCloneUnsupported) {
+		t.Skipf("test volume does not support file cloning: %v", err)
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	want := "m data/dup.dat\n? data/missing.dat\nm data/modified.dat\n0 cloned, 0 duplicate, 2 modified, 1 missing\n"
+	if got := out.String(); got != want {
+		t.Fatalf("report = %q, want %q", got, want)
+	}
+}
+
 func TestReportSummaryCounts(t *testing.T) {
 	repo, _ := reportRepo(t)
 	chdir(t, repo)

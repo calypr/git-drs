@@ -2,6 +2,7 @@ package progress
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ func TestPullProgressRendererTTY(t *testing.T) {
 	var out bytes.Buffer
 	r := NewPull(&out)
 	r.base.SetTTY(true)
+	r.base.ttyInterval = 0
 	r.base.SetClock(func() time.Time { return time.Unix(0, 0) })
 
 	files := []PullFile{
@@ -40,7 +42,7 @@ func TestPullProgressRendererNonTTYThrottles(t *testing.T) {
 	file := PullFile{Name: "a.bin", Oid: "oid-1", Size: 100}
 	r.OnPlan([]PullFile{file})
 	initial := out.String()
-	if !strings.Contains(initial, "a.bin: Checking local object cache") || strings.Contains(initial, "[") {
+	if !strings.Contains(initial, "Checking local object cache (0s) · 1 file") || strings.Contains(initial, "[") {
 		t.Fatalf("expected initial non-tty progress line, got %q", initial)
 	}
 
@@ -53,7 +55,7 @@ func TestPullProgressRendererNonTTYThrottles(t *testing.T) {
 	now = now.Add(NonTTYProgressInterval)
 	r.OnCompleted(file)
 	got := out.String()
-	if !strings.Contains(got, "a.bin: complete") {
+	if !strings.Contains(got, "Pull · 1/1 files complete") {
 		t.Fatalf("expected rendered completion after interval, got %q", got)
 	}
 }
@@ -71,7 +73,7 @@ func TestPullProgressRendererFinishesOnceAfterIndexRefresh(t *testing.T) {
 	if err := r.Finish(); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Count(out.String(), "large.bin: complete"); got != 1 {
+	if got := strings.Count(out.String(), "Pull · 1/1 files complete"); got != 1 {
 		t.Fatalf("completion rendered %d times: %q", got, out.String())
 	}
 }
@@ -80,6 +82,7 @@ func TestPullProgressRendererShowsExistingFileVerification(t *testing.T) {
 	var out bytes.Buffer
 	r := NewPull(&out)
 	r.base.SetTTY(true)
+	r.base.ttyInterval = 0
 	file := PullFile{Name: "large.bin", Size: 100}
 	r.OnPlan([]PullFile{file})
 	r.OnExistingFileVerificationStart(file)
@@ -93,6 +96,7 @@ func TestPullProgressRendererShowsExternalTransferAndRestart(t *testing.T) {
 	var out bytes.Buffer
 	r := NewPull(&out)
 	r.base.SetTTY(true)
+	r.base.ttyInterval = 0
 	file := PullFile{Name: "large.bin", Size: 100}
 	r.OnPlan([]PullFile{file})
 	r.OnExternalTransferStart(file)
@@ -112,6 +116,7 @@ func TestPullProgressRendererShowsWorkAfterBytesArrive(t *testing.T) {
 	var out bytes.Buffer
 	r := NewPull(&out)
 	r.base.SetTTY(true)
+	r.base.ttyInterval = 0
 	file := PullFile{Name: "large.bin", Oid: "oid-1", Size: 100}
 	r.OnPlan([]PullFile{file})
 	r.OnDownloadStart(file)
@@ -144,7 +149,7 @@ func TestPullProgressRendererShowsWorkAfterBytesArrive(t *testing.T) {
 	}
 	out.Reset()
 	r.OnIndexRefreshStart()
-	if got := out.String(); !strings.Contains(got, "Refreshing Git index; rereading checked-out file") || strings.Contains(got, "complete") {
+	if got := out.String(); !strings.Contains(got, "Refreshing Git index") || strings.Contains(got, "files complete") {
 		t.Fatalf("index refresh must remain visible before completion, got %q", got)
 	}
 
@@ -159,6 +164,7 @@ func TestPullProgressRendererHeartbeatDuringZeroByteWait(t *testing.T) {
 	var out bytes.Buffer
 	r := NewPull(&out)
 	r.base.SetTTY(true)
+	r.base.ttyInterval = 0
 	r.heartbeatInterval = 10 * time.Millisecond
 	file := PullFile{Name: "large.bin", Size: 100}
 	r.OnPlan([]PullFile{file})
@@ -178,6 +184,7 @@ func TestPullProgressRendererOnlyShowsBarAfterBytesArrive(t *testing.T) {
 	var out bytes.Buffer
 	r := NewPull(&out)
 	r.base.SetTTY(true)
+	r.base.ttyInterval = 0
 	file := PullFile{Name: "large.bin", Size: 100}
 	r.OnPlan([]PullFile{file})
 	r.OnStage("Looking up DRS records")
@@ -191,5 +198,43 @@ func TestPullProgressRendererOnlyShowsBarAfterBytesArrive(t *testing.T) {
 	r.OnDownloadProgress(file.Name, 10, 100)
 	if got := out.String(); !strings.Contains(got, "[==") || !strings.Contains(got, "10 B/100 B") {
 		t.Fatalf("expected bar once bytes arrive, got %q", got)
+	}
+}
+
+func TestPullProgressKeepsLargePlansCompact(t *testing.T) {
+	var out bytes.Buffer
+	r := NewPull(&out)
+	r.base.SetTTY(true)
+	r.base.ttyInterval = 0
+	files := make([]PullFile, 100_000)
+	for i := range files {
+		files[i] = PullFile{Name: fmt.Sprintf("file-%06d", i), Size: 100}
+	}
+	r.OnPlan(files)
+	if got := out.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "100000 files") {
+		t.Fatalf("cache check should use a single summary row, wrote %d bytes", len(got))
+	}
+
+	r.OnDownloadPlan()
+	out.Reset()
+	r.OnDownloadStart(files[0])
+	r.OnDownloadStart(files[1])
+	r.OnCompleted(files[0])
+	r.OnBatchFailed(files[1:2])
+	r.OnDownloadStart(files[2])
+	got := out.String()
+	lastFrame := got[strings.LastIndex(got, "\x1b[J")+len("\x1b[J"):]
+	if first, _, _ := strings.Cut(lastFrame, "n"); !strings.Contains(first, files[2].Name) {
+
+		t.Fatalf("active download missing from progress: %q", lastFrame)
+	}
+	if !strings.Contains(lastFrame, "99997 files queued for download") || strings.Contains(lastFrame, files[0].Name) || strings.Contains(lastFrame, files[1].Name) {
+		t.Fatalf("expected aggregate queue and settled counts: %q", lastFrame)
+	}
+	if err := r.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.HasSuffix(got, "Pull · 1/100000 files complete · 1 failed · 99998 unfinished\n") {
+		t.Fatalf("incorrect final counts: %q", got)
 	}
 }

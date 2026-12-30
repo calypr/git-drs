@@ -4,17 +4,60 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/drs/terra"
 	"github.com/calypr/git-drs/pkg/lfs/cache"
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
+	"github.com/calypr/git-drs/pkg/logger"
 
 	"github.com/calypr/git-drs/pkg/transfer/download"
 	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/gofrs/flock"
 )
+
+type pullFailures struct {
+	causes []error
+}
+
+func (f *pullFailures) add(err error) {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, cause := range joined.Unwrap() {
+			f.add(cause)
+		}
+		return
+	}
+	f.causes = append(f.causes, err)
+	logger.InfoFile("pull download failed", "error", err)
+}
+
+func (f *pullFailures) err() error {
+	if len(f.causes) == 0 {
+		return nil
+	}
+	return f
+}
+
+func (f *pullFailures) Unwrap() []error { return f.causes }
+
+func (f *pullFailures) Error() string {
+	const maxExamples = 5
+	var message strings.Builder
+	message.WriteString("pull finished with download errors")
+	for _, cause := range f.causes[:min(len(f.causes), maxExamples)] {
+		detail := strings.Join(strings.Fields(logger.RedactText(cause.Error())), " ")
+		if runes := []rune(detail); len(runes) > 300 {
+			detail = string(runes[:297]) + "..."
+		}
+		fmt.Fprintf(&message, "\n  - %s", detail)
+	}
+	if remaining := len(f.causes) - maxExamples; remaining > 0 {
+		fmt.Fprintf(&message, "\n  … %d more (see the repository's git-drs log)", remaining)
+	}
+	return message.String()
+}
 
 type pendingPullDownload struct {
 	file      pointerFile
@@ -96,7 +139,7 @@ func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pending
 				return ctx, false, nil
 			}
 			if planErr != nil {
-				return nil, false, planErr
+				return nil, false, fmt.Errorf("%q: %w", f.Name, planErr)
 			}
 			if external {
 				s.progress.OnExternalTransferStart(toPullFile(f))
@@ -107,8 +150,12 @@ func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pending
 					return nil, false, fmt.Errorf("remove incomplete cached object %s: %w", pending.cachePath, err)
 				}
 			}
+			return ctx, true, nil
+		},
+		BeginHTTP: func(ctx context.Context, i int) context.Context {
+			f := batch[i].file
 			s.progress.OnDownloadStart(toPullFile(f))
-			return progressContextForPointer(ctx, s.progress, f), true, nil
+			return progressContextForPointer(ctx, s.progress, f)
 		},
 		Complete: func(ctx context.Context, i int, result download.Result) error {
 			pending := batch[i]

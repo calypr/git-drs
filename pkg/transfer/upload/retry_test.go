@@ -213,7 +213,7 @@ func TestMetadataRegistrationResumesAfterSuccessfulUpload(t *testing.T) {
 	}
 
 	syncBatch := func(session *batchSyncSession) error {
-		return session.syncObjects([]string{oid})
+		return session.syncObjects([]string{oid}, nil)
 	}
 	first := newSession()
 	if err := syncBatch(first); err == nil || !strings.Contains(err.Error(), "simulated upload URL resolution failure") {

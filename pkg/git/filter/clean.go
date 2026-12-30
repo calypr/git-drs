@@ -1,6 +1,7 @@
 package filter
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -119,9 +120,16 @@ func cleanContent(ctx context.Context, lfsRoot, drsObjectsRoot, pathname string,
 		return fmt.Errorf("clean: mkdir LFS objects: %w", err)
 	}
 
-	tmp, err := os.CreateTemp(objDir, "git-drs-clean-*")
-	if err != nil {
-		return fmt.Errorf("clean: create temp file: %w", err)
+	tmp, cleanup := cache.TryCloneTempFromPath(pathname, objDir)
+	cloned := tmp != nil
+	if cloned {
+		defer cleanup()
+	} else {
+		var err error
+		tmp, err = os.CreateTemp(objDir, "git-drs-clean-*")
+		if err != nil {
+			return fmt.Errorf("clean: create temp file: %w", err)
+		}
 	}
 	tmpPath := tmp.Name()
 	defer func() {
@@ -133,10 +141,20 @@ func cleanContent(ctx context.Context, lfsRoot, drsObjectsRoot, pathname string,
 	}()
 
 	h := sha256.New()
-	written, err := io.Copy(tmp, io.TeeReader(content, h))
+	var stage io.Writer = tmp
+	if cloned {
+		stage = &cleanCloneWriter{file: tmp}
+	}
+	written, err := io.Copy(stage, io.TeeReader(content, h))
 	if err != nil {
 		tmp.Close()
 		return fmt.Errorf("clean: write temp file: %w", err)
+	}
+	if cloned {
+		if err := tmp.Truncate(written); err != nil {
+			tmp.Close()
+			return fmt.Errorf("clean: set staged file size: %w", err)
+		}
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("clean: close temp file: %w", err)
@@ -199,6 +217,33 @@ func cleanContent(ctx context.Context, lfsRoot, drsObjectsRoot, pathname string,
 	}
 
 	return nil
+}
+
+// The Git filter stream is authoritative. Preserve the clone's shared blocks
+// for its matching prefix and write stream bytes once they differ.
+type cleanCloneWriter struct {
+	file    *os.File
+	offset  int64
+	scratch []byte
+	changed bool
+}
+
+func (w *cleanCloneWriter) Write(p []byte) (int, error) {
+	if !w.changed {
+		w.scratch = slices.Grow(w.scratch[:0], len(p))[:len(p)]
+		n, err := w.file.ReadAt(w.scratch, w.offset)
+		if err != nil && err != io.EOF {
+			return 0, err
+		}
+		if n == len(p) && bytes.Equal(p, w.scratch) {
+			w.offset += int64(n)
+			return n, nil
+		}
+		w.changed = true
+	}
+	n, err := w.file.WriteAt(p, w.offset)
+	w.offset += int64(n)
+	return n, err
 }
 
 func cleanIndexedPointerForRefresh(ctx context.Context, lfsRoot, pathname string, content io.Reader, dst io.Writer, receipts map[string]IndexRefreshReceipt) error {

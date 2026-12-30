@@ -98,7 +98,7 @@ func TestPushRun_ReadOnlyTerraRemoteExplainsWhatWasNotPushed(t *testing.T) {
 }
 
 func TestPushPublishesBucketThenSyfonThenGit(t *testing.T) {
-	for _, mode := range []string{"single", "multipart", "retarget", "wrong completion target"} {
+	for _, mode := range []string{"single", "multipart", "retarget", "wrong completion target", "recheck acknowledged tip"} {
 		t.Run(mode, func(t *testing.T) {
 			testPushPublicationOrder(t, mode)
 		})
@@ -107,7 +107,8 @@ func TestPushPublishesBucketThenSyfonThenGit(t *testing.T) {
 
 func testPushPublicationOrder(t *testing.T, mode string) {
 	t.Helper()
-	multipart := mode != "single"
+	recheck := mode == "recheck acknowledged tip"
+	multipart := mode != "single" && !recheck
 	retarget := mode == "retarget" || mode == "wrong completion target"
 	payload := "expected object"
 	if multipart {
@@ -124,11 +125,12 @@ func testPushPublicationOrder(t *testing.T, mode string) {
 	remote := t.TempDir()
 	var uploads, registrations atomic.Int32
 	var bucketComplete atomic.Bool
+	var registered, published atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.URL.Path == "/index/bulk/sha256/missing":
-			if retarget {
+			if retarget || registered.Load() {
 				fmt.Fprint(w, `{"checked":1,"missing_sha256":[]}`)
 			} else {
 				fmt.Fprintf(w, `{"checked":1,"missing_sha256":[%q]}`, oid)
@@ -182,7 +184,11 @@ func testPushPublicationOrder(t *testing.T, mode string) {
 		case r.URL.Path == "/index/bulk":
 			assert.True(t, bucketComplete.Load(), "Syfon registered metadata before the bucket upload completed")
 			_, err := os.Stat(filepath.Join(remote, "refs", "heads", "main"))
-			assert.True(t, os.IsNotExist(err), "Git branch is already published")
+			if published.Load() {
+				assert.NoError(t, err, "repair must run against the already published Git branch")
+			} else {
+				assert.True(t, os.IsNotExist(err), "Git branch is already published")
+			}
 			if registrations.Add(1) == 1 && !retarget {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				fmt.Fprint(w, `{"detail":"temporary registration outage"}`)
@@ -194,6 +200,7 @@ func testPushPublicationOrder(t *testing.T, mode string) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
+			registered.Store(true)
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write(body)
 		default:
@@ -265,4 +272,25 @@ func testPushPublicationOrder(t *testing.T, mode string) {
 	refs := runPushGit(t, repo, "ls-remote", "origin")
 	assert.Contains(t, refs, "refs/heads/main")
 	assert.Regexp(t, `refs/git-drs/synced-v2/[a-f0-9]{64}/heads/main`, refs)
+	if !recheck {
+		return
+	}
+	published.Store(true)
+
+	require.NoError(t, Cmd.RunE(Cmd, []string{"origin"}))
+	assert.EqualValues(t, 1, uploads.Load())
+	assert.EqualValues(t, 2, registrations.Load())
+
+	registered.Store(false)
+	bucketComplete.Store(false)
+	err := Cmd.RunE(Cmd, []string{"origin"})
+	require.ErrorContains(t, err, "required payload")
+	assert.ErrorContains(t, err, "data.bin")
+	assert.Equal(t, refs, runPushGit(t, repo, "ls-remote", "origin"))
+
+	require.NoError(t, os.WriteFile(cache, []byte(payload), 0600))
+	require.NoError(t, Cmd.RunE(Cmd, []string{"origin"}))
+	assert.EqualValues(t, 2, uploads.Load())
+	assert.EqualValues(t, 3, registrations.Load())
+	assert.Equal(t, refs, runPushGit(t, repo, "ls-remote", "origin"))
 }

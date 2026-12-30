@@ -59,3 +59,18 @@ the current download and leaves the committed pointer identity intact.
 A hydrated working-tree file contains the real payload. A cached payload can
 be reused by checkout or pull. Use `git show HEAD:data/sample.bam` to inspect
 the committed pointer even when the working tree contains the payload.
+
+## Deduplicate an existing checkout
+
+`git drs dedup` runs the installed `git lfs dedup` command. It recreates
+working files as copy-on-write clones of their LFS cache objects. Run it
+from a clean checkout on a filesystem that supports cloning. Git LFS exits
+with an error if its support check fails or Git LFS extensions are configured.
+[Git LFS dedup documentation](https://github.com/git-lfs/git-lfs/blob/main/docs/man/git-lfs-dedup.adoc)
+
+```bash
+git drs dedup --test
+git drs dedup
+```
+
+Use `--test` or `-t` to check support without deduplicating working files.

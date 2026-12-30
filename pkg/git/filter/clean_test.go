@@ -71,6 +71,39 @@ func TestCleanContentPassesThroughExistingPointer(t *testing.T) {
 	}
 }
 
+func TestCleanContentUsesStreamWhenWorktreeFileDiffers(t *testing.T) {
+	root := t.TempDir()
+	pathname := filepath.Join(root, "data.bin")
+	prefix := strings.Repeat("a", 64<<10)
+	worktree := prefix + strings.Repeat("stale", 800)
+	stream := prefix + "new content"
+	if err := os.WriteFile(pathname, []byte(worktree), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lfsRoot := filepath.Join(root, "lfs")
+	var out bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := CleanContentWithRoots(t.Context(), lfsRoot, filepath.Join(root, "drs"), pathname, strings.NewReader(stream), &out, logger); err != nil {
+		t.Fatal(err)
+	}
+	oid := fmt.Sprintf("%x", sha256.Sum256([]byte(stream)))
+	if !strings.Contains(out.String(), "oid sha256:"+oid+"\n") {
+		t.Fatalf("pointer must identify the stream bytes, got %q", out.String())
+	}
+	path, err := cache.ObjectPath(filepath.Join(lfsRoot, "objects"), oid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != stream {
+		t.Fatalf("cache must contain the exact stream, got %d bytes, err=%v", len(got), err)
+	}
+	got, err = os.ReadFile(pathname)
+	if err != nil || string(got) != worktree {
+		t.Fatalf("clean must preserve worktree bytes, got %d bytes, err=%v", len(got), err)
+	}
+}
+
 func TestCleanContentUsesConfiguredLFSRoot(t *testing.T) {
 	t.Chdir(t.TempDir())
 	customRoot := filepath.Join(t.TempDir(), "custom-lfs")

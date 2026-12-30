@@ -31,6 +31,12 @@ import (
 )
 
 func TestPullSignsEachBatchBeforeDownloadingIt(t *testing.T) {
+	t.Run("all records present", func(t *testing.T) { testPullSignsEachBatch(t, false) })
+	t.Run("missing record in first batch", func(t *testing.T) { testPullSignsEachBatch(t, true) })
+}
+
+func testPullSignsEachBatch(t *testing.T, omitRecord bool) {
+	t.Helper()
 	resetPullFlagsForTest()
 	t.Cleanup(resetPullFlagsForTest)
 	repo := testutils.SetupTestGitRepo(t)
@@ -43,12 +49,17 @@ func TestPullSignsEachBatchBeforeDownloadingIt(t *testing.T) {
 	payloads := make(map[string]string, objectCount)
 	paths := make(map[string]string, objectCount+1)
 	records := make(map[string][]any, objectCount)
+	var missingPath string
 	for i := range objectCount {
 		id := fmt.Sprintf("object-%02d", i)
 		payload := "test contents for " + id
 		oid := fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
 		path := filepath.Join(repo, "data", "nested", id+".bin")
 		writePointerFile(t, path, oid, fmt.Sprint(len(payload)))
+		if omitRecord && i == 2 {
+			missingPath = path
+			continue
+		}
 		payloads[id], paths[path] = payload, payload
 		records[oid] = []any{map[string]any{
 			"did": id, "size": len(payload), "hashes": map[string]string{"sha256": oid},
@@ -189,7 +200,22 @@ func TestPullSignsEachBatchBeforeDownloadingIt(t *testing.T) {
 			}
 		}
 	}()
-	if err := Cmd.RunE(Cmd, []string{"origin"}); err != nil {
+	var progress bytes.Buffer
+	Cmd.SetErr(&progress)
+	t.Cleanup(func() { Cmd.SetErr(nil) })
+	err = Cmd.RunE(Cmd, []string{"origin"})
+	if omitRecord {
+		if err == nil || !strings.Contains(err.Error(), filepath.Base(missingPath)) || !strings.Contains(err.Error(), "no matching DRS record") {
+			t.Fatalf("expected the missing path and reason, got %v", err)
+		}
+		got, readErr := os.ReadFile(missingPath)
+		if _, _, isPointer := pointer.Identity(got); readErr != nil || !isPointer {
+			t.Fatalf("failed file should remain a pointer: %q, %v", got, readErr)
+		}
+		if !strings.Contains(progress.String(), "Pull · 17/18 files complete · 1 failed") {
+			t.Fatalf("incorrect partial completion summary: %q", progress.String())
+		}
+	} else if err != nil {
 		t.Fatal(err)
 	}
 	if !<-peerHydrated {
@@ -201,20 +227,32 @@ func TestPullSignsEachBatchBeforeDownloadingIt(t *testing.T) {
 			t.Fatalf("hydrated %s = %q, %v; want %q", path, got, err, want)
 		}
 	}
-	if err := Cmd.RunE(Cmd, []string{"origin"}); err != nil {
-		t.Fatal(err)
+	firstBatchDownloads := pullDownloadBatchSize
+	if omitRecord {
+		firstBatchDownloads--
+	} else {
+		if err := Cmd.RunE(Cmd, []string{"origin"}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	mu.Lock()
 	defer mu.Unlock()
-	if !slices.Equal(lookups, []int{pullDownloadBatchSize, 1}) || !slices.Equal(downloadsBeforeLookup, []int{0, pullDownloadBatchSize}) {
+	wantLookups := []int{pullDownloadBatchSize, 1}
+	wantDownloadsBeforeLookup := []int{0, firstBatchDownloads}
+	if omitRecord {
+		// The lookup retries the omitted hash once before reporting it missing.
+		wantLookups = []int{pullDownloadBatchSize, 1, 1}
+		wantDownloadsBeforeLookup = []int{0, 0, firstBatchDownloads}
+	}
+	if !slices.Equal(lookups, wantLookups) || !slices.Equal(downloadsBeforeLookup, wantDownloadsBeforeLookup) {
 		t.Fatalf("metadata request sizes = %v, downloads before each metadata request = %v", lookups, downloadsBeforeLookup)
 	}
-	if !slices.Equal(signing, []int{pullDownloadBatchSize, 1}) || !slices.Equal(downloadsBeforeSigning, []int{0, pullDownloadBatchSize}) {
+	if !slices.Equal(signing, []int{firstBatchDownloads, 1}) || !slices.Equal(downloadsBeforeSigning, []int{0, firstBatchDownloads}) {
 		t.Fatalf("signing request sizes = %v, downloads before each signing request = %v", signing, downloadsBeforeSigning)
 	}
-	if len(downloaded) != objectCount {
-		t.Fatalf("downloaded %d unique objects, want %d", len(downloaded), objectCount)
+	if len(downloaded) != len(payloads) {
+		t.Fatalf("downloaded %d unique objects, want %d", len(downloaded), len(payloads))
 	}
 	for id, calls := range downloaded {
 		if calls != 1 {

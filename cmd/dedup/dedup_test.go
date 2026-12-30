@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -207,6 +208,60 @@ func TestDedupFileSkipsAlteredWorkingCopy(t *testing.T) {
 	}
 	if string(contents) != strings.ToUpper(payload) {
 		t.Fatalf("altered working file was overwritten: %q", contents)
+	}
+}
+
+func TestDedupDRSURIPointerChecksum(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		checksum string
+		want     string
+	}{
+		{name: "verified", checksum: fmt.Sprintf("sha256 %x\n", sha256.Sum256([]byte(payload))), want: "Success: data/keep.dat"},
+		{name: "missing checksum", want: "pointer has no payload checksum"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			repo, objectsRoot := newRepo(t, "keep.dat", 0o644)
+			if test.checksum != "" {
+				requireCloneSupport(t, repo, objectsRoot)
+			}
+			const uri = "drs://example.org/object"
+			working := filepath.Join(repo, "data", "keep.dat")
+			pointer := fmt.Sprintf("version https://calypr.github.io/spec/v1\noid %s\nsize %d\n%s", uri, len(payload), test.checksum)
+			if err := os.WriteFile(working, []byte(pointer), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runGit(t, repo, "add", "--", "data/keep.dat")
+			if err := os.WriteFile(working, []byte(payload), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			object, err := cache.ObjectPath(objectsRoot, uri)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(object), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(object, []byte(payload), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.Stat(working)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var out bytes.Buffer
+			if err := run(t.Context(), &out, dedupMode, repo, ""); err != nil || !strings.Contains(out.String(), test.want) {
+				t.Fatalf("dedup = %q, error = %v, want %q", out.String(), err, test.want)
+			}
+			after, err := os.Stat(working)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if replaced := !os.SameFile(before, after); replaced != (test.checksum != "") {
+				t.Fatalf("working file replaced = %v with checksum %q", replaced, test.checksum)
+			}
+		})
 	}
 }
 

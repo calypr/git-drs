@@ -30,8 +30,26 @@ jobs:
       with:
         go-version: '1.26.6'
 
-    - name: Generate coverage
-      run: make coverage-html-full
+    - name: Generate coverage on a reflink filesystem
+      shell: bash
+      run: |
+        if ! command -v mkfs.xfs >/dev/null; then
+          sudo apt-get update
+          sudo apt-get install -y xfsprogs
+        fi
+
+        image="$RUNNER_TEMP/coverage-reflink.img"
+        fixtures="$RUNNER_TEMP/coverage-reflink"
+        truncate -s 8G "$image"
+        mkfs.xfs -m reflink=1 "$image"
+        mkdir "$fixtures"
+        sudo mount -o loop "$image" "$fixtures"
+        trap 'sudo umount "$fixtures"' EXIT
+        sudo chown "$(id -u):$(id -g)" "$fixtures"
+
+        printf 'reflink probe\n' > "$fixtures/source"
+        cp --reflink=always "$fixtures/source" "$fixtures/clone"
+        TMPDIR="$fixtures" make coverage-html-full
 
     - name: Upload coverage reports as artifact
       uses: actions/upload-artifact@v4

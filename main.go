@@ -1,16 +1,12 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
-	"syscall"
 
 	"github.com/calypr/git-drs/cmd"
 	"github.com/calypr/git-drs/cmd/credentialhelper"
-	"github.com/calypr/git-drs/cmd/dedup"
 	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
 )
@@ -43,7 +39,7 @@ func executeCommand(root *cobra.Command) int {
 		logStarted = true
 	}
 	root.PersistentPreRun = func(command *cobra.Command, _ []string) {
-		if command.Name() != "version" && command != dedup.Cmd {
+		if command.Name() != "version" {
 			startLog(command)
 		}
 	}
@@ -51,16 +47,6 @@ func executeCommand(root *cobra.Command) int {
 	command, err := root.ExecuteC()
 	if err == nil {
 		return 0
-	}
-	if command == dedup.Cmd {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-				return 128 + int(status.Signal())
-			}
-			return exitErr.ExitCode()
-		}
-		return 1
 	}
 	if !logStarted {
 		startLog(command)

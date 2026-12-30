@@ -2,12 +2,11 @@ package lsfiles
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/calypr/git-drs/pkg/lfs"
 )
 
 func TestCollectBrowseListingsDefaultShowsVisibleFilesAndDirectories(t *testing.T) {
@@ -20,7 +19,7 @@ func TestCollectBrowseListingsDefaultShowsVisibleFilesAndDirectories(t *testing.
 	writeBrowseFile(t, filepath.Join(dir, "subdir", "inside.txt"), "content")
 
 	withWorkingDirectory(t, dir)
-	listings, err := collectBrowseListings(nil)
+	listings, err := collectBrowseListings(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +41,7 @@ func TestCollectBrowseListingsPathOperands(t *testing.T) {
 	file := filepath.Join(dir, "file.txt")
 	writeBrowseFile(t, file, "content")
 
-	listings, err := collectBrowseListings([]string{subdir, file})
+	listings, err := collectBrowseListings(t.Context(), []string{subdir, file})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +62,7 @@ func TestCollectBrowseListingsExplicitBrokenSymlink(t *testing.T) {
 		t.Skipf("create symlink: %v", err)
 	}
 
-	listings, err := collectBrowseListings([]string{path})
+	listings, err := collectBrowseListings(t.Context(), []string{path})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,30 +76,40 @@ func TestBrowseFileStatusOutsideGitRepo(t *testing.T) {
 	file := filepath.Join(dir, "plain.txt")
 	writeBrowseFile(t, file, "content")
 
-	if got := browseFileStatus(file); got != statusUntracked {
+	withWorkingDirectory(t, dir)
+	listings, err := collectBrowseListings(t.Context(), []string{file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := listings[0].entries[0].status; got != statusUntracked {
 		t.Fatalf("status = %q, want %q", got, statusUntracked)
 	}
 }
 
-func TestBrowseFileStatusPointerAndLocalized(t *testing.T) {
+func TestBrowseClassifiesTrackedFilesWithColon(t *testing.T) {
 	dir := t.TempDir()
-	pointer := filepath.Join(dir, "pointer.bin")
-	writeBrowseFile(t, pointer, "version https://git-lfs.github.com/spec/v1\noid sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nsize 12345\n")
-	localized := filepath.Join(dir, "localized.bin")
-	writeBrowseFile(t, localized, "full object content")
-	large := filepath.Join(dir, "large.bin")
-	writeBrowseFile(t, large, strings.Repeat("x", 128<<10))
-
-	isTrackedFile = func(string) (bool, error) { return true, nil }
-	t.Cleanup(func() { isTrackedFile = lfs.IsLFSTracked })
-
-	if got := browseFileStatus(pointer); got != statusPointer {
-		t.Fatalf("pointer status = %q, want %q", got, statusPointer)
+	withWorkingDirectory(t, dir)
+	if output, err := exec.Command("git", "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v, %s", err, output)
 	}
-	for _, path := range []string{localized, large} {
-		if got := browseFileStatus(path); got != statusLocalized {
-			t.Fatalf("localized status for %s = %q, want %q", path, got, statusLocalized)
-		}
+	writeBrowseFile(t, ".gitattributes", "*.bin filter=drs\n")
+	writeBrowseFile(t, "pointer:one.bin", "version https://git-lfs.github.com/spec/v1\noid sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nsize 12345\n")
+	writeBrowseFile(t, "localized.bin", "full object content")
+	writeBrowseFile(t, "large.bin", strings.Repeat("x", 128<<10))
+	writeBrowseFile(t, "plain.txt", "untracked content")
+
+	listings, err := collectBrowseListings(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []browseEntry{
+		{name: "large.bin", status: statusLocalized},
+		{name: "localized.bin", status: statusLocalized},
+		{name: "plain.txt", status: statusUntracked},
+		{name: "pointer:one.bin", status: statusPointer},
+	}
+	if got := listings[0].entries; !slices.Equal(got, want) {
+		t.Fatalf("entries = %v, want %v", got, want)
 	}
 }
 

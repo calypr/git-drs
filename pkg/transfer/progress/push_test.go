@@ -134,3 +134,25 @@ func TestUploadProgressRendererConcurrentProgress(t *testing.T) {
 		t.Fatalf("expected both files to complete under concurrent updates, got %q", got)
 	}
 }
+
+func TestUploadProgressSummaryIncludesEarlierBatches(t *testing.T) {
+	var out bytes.Buffer
+	r := NewUpload(&out)
+	for i, oid := range []string{"first", "second"} {
+		r.OnUploadPlan(upload.UploadPlanSummary{
+			TotalFiles: 1,
+			Files:      []upload.UploadPlanFile{{OID: oid, Bytes: 1}},
+		})
+		r.OnUploadProgress(upload.UploadProgressEvent{OID: oid, Phase: upload.UploadProgressCompleted})
+		n := i + 1
+		r.OnMetadataPlan(upload.MetadataPlanSummary{TotalObjects: n})
+		r.OnMetadataProgress(upload.MetadataProgressEvent{Total: n, Completed: n, Phase: upload.MetadataProgressCompleted})
+	}
+	if err := r.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	want := "Push · 3/3 metadata records registered\nPush · 2/2 files uploaded\n"
+	if got := out.String(); !strings.HasSuffix(got, want) {
+		t.Fatalf("push output = %q, want final summary %q", got, want)
+	}
+}

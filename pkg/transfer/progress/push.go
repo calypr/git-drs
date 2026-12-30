@@ -25,16 +25,17 @@ type metadataProgress struct {
 }
 
 type UploadProgressRenderer struct {
-	mu         sync.Mutex
-	base       *Renderer
-	err        error
-	planned    bool
-	hadUploads bool
-	plan       upload.UploadPlanSummary
-	metadata   metadataProgress
-	files      map[string]*uploadFileProgress
-	active     map[string]*uploadFileProgress
-	completed  int
+	mu                       sync.Mutex
+	base                     *Renderer
+	err                      error
+	planned                  bool
+	hadUploads               bool
+	metadata                 metadataProgress
+	files                    map[string]*uploadFileProgress
+	active                   map[string]*uploadFileProgress
+	completed                int
+	uploaded, totalFiles     int
+	registered, totalRecords int
 }
 
 func NewUpload(out io.Writer) *UploadProgressRenderer {
@@ -72,13 +73,14 @@ func (r *UploadProgressRenderer) frame() []string {
 }
 
 func (r *UploadProgressRenderer) summary() string {
-	return fmt.Sprintf("Push · %d/%d files uploaded", r.completed, len(r.files))
+	return fmt.Sprintf("Push · %d/%d files uploaded", r.uploaded, r.totalFiles)
 }
 
 func (r *UploadProgressRenderer) OnMetadataPlan(plan upload.MetadataPlanSummary) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	r.totalRecords += plan.TotalObjects
 	r.metadata = metadataProgress{
 		total:  plan.TotalObjects,
 		active: plan.TotalObjects > 0,
@@ -93,7 +95,9 @@ func (r *UploadProgressRenderer) OnMetadataProgress(ev upload.MetadataProgressEv
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	before := r.metadata.completed
 	if ev.Total > 0 {
+		r.totalRecords += ev.Total - r.metadata.total
 		r.metadata.total = ev.Total
 	}
 	if ev.Completed > r.metadata.completed {
@@ -109,6 +113,7 @@ func (r *UploadProgressRenderer) OnMetadataProgress(ev upload.MetadataProgressEv
 			r.metadata.completed = r.metadata.total
 		}
 	}
+	r.registered += r.metadata.completed - before
 	if r.metadata.total > 0 {
 		r.renderLocked(false)
 	}
@@ -118,12 +123,12 @@ func (r *UploadProgressRenderer) OnUploadPlan(plan upload.UploadPlanSummary) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	r.plan = plan
 	r.planned = plan.TotalFiles > 0
 	r.hadUploads = r.hadUploads || r.planned
 	r.files = make(map[string]*uploadFileProgress, len(plan.Files))
 	r.active = make(map[string]*uploadFileProgress)
 	r.completed = 0
+	r.totalFiles += len(plan.Files)
 	for _, file := range plan.Files {
 		r.files[file.OID] = &uploadFileProgress{
 			path:  file.Path,
@@ -161,6 +166,7 @@ func (r *UploadProgressRenderer) OnUploadProgress(ev upload.UploadProgressEvent)
 	if ev.Phase == upload.UploadProgressCompleted && !file.completed {
 		delete(r.active, ev.OID)
 		r.completed++
+		r.uploaded++
 		file.completed = true
 		if file.total > 0 {
 			file.current = file.total
@@ -173,14 +179,14 @@ func (r *UploadProgressRenderer) Finish() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if !r.planned && r.metadata.total == 0 {
+	if r.totalFiles == 0 && r.totalRecords == 0 {
 		return r.err
 	}
 	var lines []string
-	if r.metadata.total > 0 {
-		lines = append(lines, fmt.Sprintf("Push · %d/%d metadata records registered", r.metadata.completed, r.metadata.total))
+	if r.totalRecords > 0 {
+		lines = append(lines, fmt.Sprintf("Push · %d/%d metadata records registered", r.registered, r.totalRecords))
 	}
-	if r.planned {
+	if r.totalFiles > 0 {
 		lines = append(lines, r.summary())
 	}
 	if r.err == nil {
@@ -188,6 +194,7 @@ func (r *UploadProgressRenderer) Finish() error {
 	}
 	r.planned = false
 	r.metadata = metadataProgress{}
+	r.uploaded, r.totalFiles, r.registered, r.totalRecords = 0, 0, 0, 0
 	return r.err
 }
 

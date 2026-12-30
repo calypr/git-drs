@@ -1,0 +1,103 @@
+package dedup
+
+import (
+	"context"
+	"errors"
+	"os"
+
+	"github.com/calypr/git-drs/pkg/git"
+	"github.com/calypr/git-drs/pkg/lfs"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
+	"github.com/calypr/git-drs/pkg/lfs/pointer"
+)
+
+type outcome uint8
+
+const (
+	eligible outcome = iota
+	cloned
+	missingObject
+	altered
+	invalidCache
+	noChecksum
+	skipped
+	unsupported
+	unsafeMetadata
+	failed
+)
+
+type filePair struct {
+	working, object         string
+	workingInfo, objectInfo os.FileInfo
+	checksum                string
+}
+
+func inspectFile(ctx context.Context, root, objectsRoot string, info lfs.LfsFileInfo) (filePair, outcome, error) {
+	oid := info.Oid
+	object, err := cache.ObjectPath(objectsRoot, oid)
+	if err != nil {
+		return filePair{}, failed, err
+	}
+	objectInfo, err := os.Lstat(object)
+	if errors.Is(err, os.ErrNotExist) {
+		return filePair{}, missingObject, nil
+	}
+	if err != nil {
+		return filePair{}, failed, err
+	}
+	working, err := git.SafeWorktreePath(root, info.Name)
+	if err != nil {
+		return filePair{}, failed, err
+	}
+	workingInfo, err := os.Lstat(working)
+	if errors.Is(err, os.ErrNotExist) {
+		return filePair{}, skipped, nil
+	}
+	if err != nil {
+		return filePair{}, failed, err
+	}
+	if !workingInfo.Mode().IsRegular() {
+		return filePair{}, skipped, nil
+	}
+	if !objectInfo.Mode().IsRegular() || objectInfo.Size() != info.Size {
+		return filePair{}, invalidCache, nil
+	}
+	if workingInfo.Size() != info.Size {
+		return filePair{}, altered, nil
+	}
+	checksum := info.SHA256
+	if pointer.IsSHA256(oid) && !info.Placeholder {
+		checksum = oid
+	}
+	if checksum == "" {
+		return filePair{}, noChecksum, nil
+	}
+	matches, err := cache.FileMatchesSHA256Context(ctx, working, checksum)
+	if err != nil {
+		return filePair{}, failed, err
+	}
+	if !matches {
+		return filePair{}, altered, nil
+	}
+	return filePair{working, object, workingInfo, objectInfo, checksum}, eligible, nil
+}
+
+func dedupFile(ctx context.Context, root, objectsRoot string, info lfs.LfsFileInfo) (outcome, error) {
+	pair, result, err := inspectFile(ctx, root, objectsRoot, info)
+	if result != eligible || err != nil {
+		return result, err
+	}
+	err = cache.CloneVerifiedFile(ctx, root, info.Name, pair.object, pair.workingInfo, pair.checksum)
+	switch {
+	case err == nil:
+		return cloned, nil
+	case errors.Is(err, cache.ErrCloneUnsupported):
+		return unsupported, nil
+	case errors.Is(err, cache.ErrCloneMetadata):
+		return unsafeMetadata, nil
+	case errors.Is(err, cache.ErrCloneSourceMismatch):
+		return invalidCache, nil
+	default:
+		return failed, err
+	}
+}

@@ -62,15 +62,60 @@ the committed pointer even when the working tree contains the payload.
 
 ## Deduplicate an existing checkout
 
-`git drs dedup` runs the installed `git lfs dedup` command. It recreates
-working files as copy-on-write clones of their LFS cache objects. Run it
-from a clean checkout on a filesystem that supports cloning. Git LFS exits
-with an error if its support check fails or Git LFS extensions are configured.
-[Git LFS dedup documentation](https://github.com/git-lfs/git-lfs/blob/main/docs/man/git-lfs-dedup.adoc)
+`git drs dedup` re-creates working files as copy-on-write clones of the Git LFS
+objects already in the local cache, so a checkout stops duplicating payload
+bytes. It skips edited files, so it can run in a dirty checkout.
 
 ```bash
 git drs dedup --test
 git drs dedup
 ```
 
-Use `--test` or `-t` to check support without deduplicating working files.
+Pass a path as the first argument to limit the run to the tracked files under
+that directory, recursively. The path may be absolute or relative to the
+current directory; the whole checkout is scanned when no path is given. Paths
+that escape the repository are rejected.
+
+```bash
+git drs dedup data/samples
+git drs dedup --report --summary data
+```
+
+Use `--test` or `-t` to check whether the platform and file system support
+copy-on-write cloning without touching any working files. The command reports
+each working file it clones and each file it skips, then summarizes the count
+and total bytes. Cloning is cheap, so every tracked file whose contents match
+its pointer is cloned, even when it already is a clone; use `--report` to see
+which files are already clones. Files are skipped, not modified, when their
+contents or cached bytes no longer match their pointer, when the cache holds
+no object for them, when the pointer has no payload checksum, or when the
+file system cannot create clones. Dedup rejects paths with symlink components
+and skips files with metadata it cannot preserve, including extended
+attributes and access control lists. macOS and Linux file systems with copy-on-write cloning are supported; other platforms report that
+de-duplication is unsupported.
+
+Use `--report` to scan without touching any working file and list every
+tracked file with a status marker:
+
+```bash
+git drs dedup --report
+git drs dedup --report --summary
+```
+
+Each line prints one marker and the file path:
+
+- `c` — the working file is already a clone of its cache object. Clones are
+  recognised on supported macOS and Linux file systems after both copies
+  pass checksum verification. `git drs dedup`
+  re-clones such files anyway, because cloning is cheap.
+- `d` — the working file matches its pointer and cache object, so it is a
+  candidate for deduplication.
+- `m` — dedup skipped the file. The working file or cache failed verification,
+  the working file is unavailable, the pointer has no payload checksum, or
+  dedup cannot preserve the working file's metadata.
+- `?` — the cache holds no object for the file.
+
+`--report` always exits successfully when the scan completes and prints the
+same unsupported-platform message as `--test` when deduplication is not
+possible. Add `--summary` to print one line with per-marker counts after the
+file list; `--summary` requires `--report`.

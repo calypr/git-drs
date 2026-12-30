@@ -13,14 +13,25 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/lfs"
 	"github.com/calypr/git-drs/pkg/lfs/cache"
 	"github.com/spf13/cobra"
+)
+
+type runMode uint8
+
+const (
+	dedupMode runMode = iota
+	probeMode
+	reportOnlyMode
+	reportSummaryMode
 )
 
 var (
@@ -66,10 +77,16 @@ directory; without it, the whole checkout is scanned.`,
 				return err
 			}
 		}
-		if reportMode {
-			return runReport(cmd.Context(), cmd.OutOrStdout(), summaryMode, root, scope)
+		mode := dedupMode
+		switch {
+		case summaryMode:
+			mode = reportSummaryMode
+		case reportMode:
+			mode = reportOnlyMode
+		case testMode:
+			mode = probeMode
 		}
-		return run(cmd.Context(), cmd.OutOrStdout(), testMode, root, scope)
+		return run(cmd.Context(), cmd.OutOrStdout(), mode, root, scope)
 	},
 }
 
@@ -109,18 +126,13 @@ func resolveScope(root, argument string) (string, error) {
 	return filepath.ToSlash(rel), nil
 }
 
-func inventoryTrackedFiles(ctx context.Context, root, scope string) (map[string]lfs.LfsFileInfo, error) {
-	if scope == "" {
-		scope = "."
-	}
-	return lfs.GetTrackedLfsFilesInDirectory(ctx, root, scope, true)
-}
-
-func run(ctx context.Context, stdout io.Writer, test bool, root, scope string) error {
-	if test {
+func run(ctx context.Context, stdout io.Writer, mode runMode, root, scope string) error {
+	if mode != dedupMode {
 		if err := probeSupport(root); err != nil {
 			return err
 		}
+	}
+	if mode == probeMode {
 		_, _ = fmt.Fprintln(stdout, "OK: this platform and repository support file de-duplication.")
 		return nil
 	}
@@ -129,7 +141,10 @@ func run(ctx context.Context, stdout io.Writer, test bool, root, scope string) e
 	if err != nil {
 		return fmt.Errorf("dedup: resolve LFS objects root: %w", err)
 	}
-	tracked, err := inventoryTrackedFiles(ctx, root, scope)
+	if scope == "" {
+		scope = "."
+	}
+	tracked, err := lfs.GetTrackedLfsFilesInDirectory(ctx, root, scope, true)
 	if err != nil {
 		return fmt.Errorf("dedup: inventory tracked files: %w", err)
 	}
@@ -138,19 +153,23 @@ func run(ctx context.Context, stdout io.Writer, test bool, root, scope string) e
 		return nil
 	}
 
-	report := newReport(stdout)
+	files := slices.SortedFunc(maps.Values(tracked), func(a, b lfs.LfsFileInfo) int {
+		return strings.Compare(a.Name, b.Name)
+	})
+	if mode == dedupMode {
+		return applyDedup(ctx, stdout, root, objectsRoot, files)
+	}
+	return writeReport(ctx, stdout, mode == reportSummaryMode, root, objectsRoot, files)
+}
+
+func applyDedup(ctx context.Context, stdout io.Writer, root, objectsRoot string, files []lfs.LfsFileInfo) error {
+	report := report{w: stdout}
 	var failures []error
-	for _, path := range sortedPaths(tracked) {
-		info := tracked[path]
-		kind, err := dedupFile(ctx, root, objectsRoot, info)
-		switch {
-		case err != nil:
-			report.record(path, info.Size, err.Error())
-			failures = append(failures, fmt.Errorf("%s: %w", path, err))
-		case kind == cloned:
-			report.record(path, info.Size, "")
-		default:
-			report.record(path, info.Size, string(kind))
+	for _, info := range files {
+		result, err := dedupFile(ctx, root, objectsRoot, info)
+		report.record(info.Name, info.Size, result, err)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", info.Name, err))
 		}
 	}
 	report.write(len(failures))

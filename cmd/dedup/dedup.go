@@ -11,17 +11,18 @@ import (
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
 )
 
-type outcome string
+type outcome uint8
 
 const (
-	eligible      outcome = ""
-	cloned        outcome = "cloned"
-	missingObject outcome = "Git LFS object file does not exist"
-	altered       outcome = "working copy differs from its pointer"
-	invalidCache  outcome = "cached object differs from its pointer"
-	noChecksum    outcome = "pointer has no payload checksum"
-	skipped       outcome = "working copy is not a regular file"
-	unsupported   outcome = "copy-on-write cloning is not supported"
+	eligible outcome = iota
+	cloned
+	missingObject
+	altered
+	invalidCache
+	noChecksum
+	skipped
+	unsupported
+	failed
 )
 
 type filePair struct {
@@ -34,14 +35,14 @@ func inspectFile(ctx context.Context, root, objectsRoot string, info lfs.LfsFile
 	oid := info.Oid
 	object, err := cache.ObjectPath(objectsRoot, oid)
 	if err != nil {
-		return filePair{}, missingObject, err
+		return filePair{}, failed, err
 	}
 	objectInfo, err := os.Lstat(object)
 	if errors.Is(err, os.ErrNotExist) {
 		return filePair{}, missingObject, nil
 	}
 	if err != nil {
-		return filePair{}, "", err
+		return filePair{}, failed, err
 	}
 	working := filepath.Join(root, filepath.FromSlash(info.Name))
 	workingInfo, err := os.Lstat(working)
@@ -49,7 +50,7 @@ func inspectFile(ctx context.Context, root, objectsRoot string, info lfs.LfsFile
 		return filePair{}, skipped, nil
 	}
 	if err != nil {
-		return filePair{}, "", err
+		return filePair{}, failed, err
 	}
 	if !workingInfo.Mode().IsRegular() {
 		return filePair{}, skipped, nil
@@ -69,7 +70,7 @@ func inspectFile(ctx context.Context, root, objectsRoot string, info lfs.LfsFile
 	}
 	matches, err := cache.FileMatchesSHA256Context(ctx, working, checksum)
 	if err != nil {
-		return filePair{}, "", err
+		return filePair{}, failed, err
 	}
 	if !matches {
 		return filePair{}, altered, nil
@@ -91,6 +92,6 @@ func dedupFile(ctx context.Context, root, objectsRoot string, info lfs.LfsFileIn
 	case errors.Is(err, cache.ErrCloneSourceMismatch):
 		return invalidCache, nil
 	default:
-		return "", err
+		return failed, err
 	}
 }

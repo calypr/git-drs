@@ -119,7 +119,7 @@ func TestDedupFileClonesWorkingCopyAndPreservesMode(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := run(context.Background(), &out, false, repo, ""); err != nil {
+	if err := run(context.Background(), &out, dedupMode, repo, ""); err != nil {
 		t.Fatalf("dedup: %v\n%s", err, out.String())
 	}
 	if !strings.Contains(out.String(), "Success: data/keep.dat") {
@@ -165,7 +165,7 @@ func TestDedupFileSkipsUnsupportedClone(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := run(context.Background(), &out, false, repo, ""); err != nil {
+	if err := run(context.Background(), &out, dedupMode, repo, ""); err != nil {
 		t.Fatalf("dedup: %v\n%s", err, out.String())
 	}
 	if !strings.Contains(out.String(), "Skipped: data/keep.dat") ||
@@ -194,7 +194,7 @@ func TestDedupFileSkipsAlteredWorkingCopy(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := run(context.Background(), &out, false, repo, ""); err != nil {
+	if err := run(context.Background(), &out, dedupMode, repo, ""); err != nil {
 		t.Fatalf("dedup should tolerate an altered working copy: %v\n%s", err, out.String())
 	}
 	if !strings.Contains(out.String(), "working copy differs from its pointer") {
@@ -217,11 +217,11 @@ func TestDedupPreservesValidWorkingFileWithCorruptCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := run(t.Context(), &out, false, repo, ""); err != nil {
+	if err := run(t.Context(), &out, dedupMode, repo, ""); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(repo, "data", "keep.dat"))
-	if err != nil || string(data) != payload || !strings.Contains(out.String(), string(invalidCache)) {
+	if err != nil || string(data) != payload || !strings.Contains(out.String(), "cached object differs from its pointer") {
 		t.Fatalf("working file = %q, read error = %v, dedup output = %q", data, err, out.String())
 	}
 }
@@ -237,7 +237,7 @@ func TestReportRecognizesEditedClone(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := runReport(t.Context(), &out, false, repo, ""); err != nil {
+	if err := run(t.Context(), &out, reportOnlyMode, repo, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.TrimSpace(out.String()); got != "m data/keep.dat" {
@@ -250,7 +250,7 @@ func TestDedupHandlesLongFilename(t *testing.T) {
 	repo, objectsRoot := newRepo(t, name, 0o644)
 	requireCloneSupport(t, repo, objectsRoot)
 	var out bytes.Buffer
-	if err := run(t.Context(), &out, false, repo, ""); err != nil {
+	if err := run(t.Context(), &out, dedupMode, repo, ""); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "Success: data/"+name) {
@@ -272,7 +272,7 @@ func TestDedupFileSkipsMissingObject(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := run(context.Background(), &out, false, repo, ""); err != nil {
+	if err := run(context.Background(), &out, dedupMode, repo, ""); err != nil {
 		t.Fatalf("dedup should skip a missing object: %v\n%s", err, out.String())
 	}
 	if !strings.Contains(out.String(), "Git LFS object file does not exist") {
@@ -290,7 +290,7 @@ func TestDedupFileClonesTheCachedObject(t *testing.T) {
 	chdir(t, repo)
 
 	var out bytes.Buffer
-	if err := run(context.Background(), &out, false, repo, ""); err != nil {
+	if err := run(context.Background(), &out, dedupMode, repo, ""); err != nil {
 		t.Fatalf("dedup: %v\n%s", err, out.String())
 	}
 	contents, err := os.ReadFile(cacheObject(objectsRoot))
@@ -315,7 +315,7 @@ func TestDedupFileClonesTheCachedObject(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := run(context.Background(), &out, false, repo, ""); err != nil {
+	if err := run(context.Background(), &out, dedupMode, repo, ""); err != nil {
 		t.Fatalf("second dedup run: %v\n%s", err, out.String())
 	}
 	if !strings.Contains(out.String(), "Success: data/clone.dat") {
@@ -331,7 +331,7 @@ func TestDedupIgnoresUntrackedAndUnmanagedFiles(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := run(context.Background(), &out, false, repo, ""); err != nil {
+	if err := run(context.Background(), &out, dedupMode, repo, ""); err != nil {
 		t.Fatalf("dedup: %v\n%s", err, out.String())
 	}
 	if strings.Contains(out.String(), "stray.txt") {
@@ -362,7 +362,7 @@ func TestRunTestModeLeavesCheckoutUntouched(t *testing.T) {
 	chdir(t, repo)
 
 	var out bytes.Buffer
-	err := run(context.Background(), &out, true, repo, "")
+	err := run(context.Background(), &out, probeMode, repo, "")
 	if err != nil && !errors.Is(err, cache.ErrCloneUnsupported) {
 		t.Fatalf("--test: %v\n%s", err, out.String())
 	}
@@ -433,7 +433,7 @@ func TestReportClassifiesTrackedFiles(t *testing.T) {
 	chdir(t, repo)
 
 	var out bytes.Buffer
-	if err := runReport(context.Background(), &out, false, repo, ""); err != nil {
+	if err := run(context.Background(), &out, reportOnlyMode, repo, ""); err != nil {
 		if errors.Is(err, cache.ErrCloneUnsupported) {
 			t.Skipf("test volume does not support file cloning: %v", err)
 		}
@@ -468,7 +468,7 @@ func TestReportSummaryCounts(t *testing.T) {
 	chdir(t, repo)
 
 	var out bytes.Buffer
-	if err := runReport(context.Background(), &out, true, repo, ""); err != nil {
+	if err := run(context.Background(), &out, reportSummaryMode, repo, ""); err != nil {
 		if errors.Is(err, cache.ErrCloneUnsupported) {
 			t.Skipf("test volume does not support file cloning: %v", err)
 		}
@@ -504,7 +504,13 @@ func TestReportWinsOverTest(t *testing.T) {
 	chdir(t, repo)
 
 	var out bytes.Buffer
-	if err := runReport(context.Background(), &out, false, repo, ""); err != nil {
+	cmd := *Cmd
+	cmd.SetContext(t.Context())
+	cmd.SetOut(&out)
+	previousTest, previousReport := testMode, reportMode
+	testMode, reportMode = true, true
+	t.Cleanup(func() { testMode, reportMode = previousTest, previousReport })
+	if err := cmd.RunE(&cmd, nil); err != nil {
 		if errors.Is(err, cache.ErrCloneUnsupported) {
 			t.Skipf("test volume does not support file cloning: %v", err)
 		}
@@ -527,7 +533,7 @@ func TestReportLeavesCheckoutUntouched(t *testing.T) {
 		t.Fatalf("read working file: %v", err)
 	}
 	var out bytes.Buffer
-	if err := runReport(context.Background(), &out, false, repo, ""); err != nil {
+	if err := run(context.Background(), &out, reportOnlyMode, repo, ""); err != nil {
 		if errors.Is(err, cache.ErrCloneUnsupported) {
 			t.Skipf("test volume does not support file cloning: %v", err)
 		}
@@ -618,7 +624,7 @@ func TestReportScopedToDirectory(t *testing.T) {
 	chdir(t, repo)
 
 	var out bytes.Buffer
-	if err := runReport(context.Background(), &out, false, repo, "data"); err != nil {
+	if err := run(context.Background(), &out, reportOnlyMode, repo, "data"); err != nil {
 		if errors.Is(err, cache.ErrCloneUnsupported) {
 			t.Skipf("test volume does not support file cloning: %v", err)
 		}
@@ -646,7 +652,7 @@ func TestReportScopedToNestedDirectory(t *testing.T) {
 	chdir(t, repo)
 
 	var out bytes.Buffer
-	if err := runReport(context.Background(), &out, false, repo, "data/nested"); err != nil {
+	if err := run(context.Background(), &out, reportOnlyMode, repo, "data/nested"); err != nil {
 		if errors.Is(err, cache.ErrCloneUnsupported) {
 			t.Skipf("test volume does not support file cloning: %v", err)
 		}
@@ -663,7 +669,7 @@ func TestReportScopedSummaryCounts(t *testing.T) {
 	chdir(t, repo)
 
 	var out bytes.Buffer
-	if err := runReport(context.Background(), &out, true, repo, "data"); err != nil {
+	if err := run(context.Background(), &out, reportSummaryMode, repo, "data"); err != nil {
 		if errors.Is(err, cache.ErrCloneUnsupported) {
 			t.Skipf("test volume does not support file cloning: %v", err)
 		}
@@ -680,7 +686,7 @@ func TestDedupScopedClonesOnlyScopedFiles(t *testing.T) {
 	chdir(t, repo)
 
 	var out bytes.Buffer
-	if err := run(context.Background(), &out, false, repo, "data"); err != nil {
+	if err := run(context.Background(), &out, dedupMode, repo, "data"); err != nil {
 		t.Fatalf("scoped dedup: %v\n%s", err, out.String())
 	}
 	if !strings.Contains(out.String(), "Success: data/keep.dat") || !strings.Contains(out.String(), "Success: data/nested/deep.dat") {
@@ -770,7 +776,7 @@ func TestDedupReclonesExistingClone(t *testing.T) {
 	chdir(t, repo)
 
 	var out bytes.Buffer
-	if err := run(context.Background(), &out, false, repo, ""); err != nil {
+	if err := run(context.Background(), &out, dedupMode, repo, ""); err != nil {
 		t.Fatalf("first dedup run: %v\n%s", err, out.String())
 	}
 	if !strings.Contains(out.String(), "Success: data/clone.dat") {
@@ -795,7 +801,7 @@ func TestDedupReclonesExistingClone(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := run(context.Background(), &out, false, repo, ""); err != nil {
+	if err := run(context.Background(), &out, dedupMode, repo, ""); err != nil {
 		t.Fatalf("second dedup run: %v\n%s", err, out.String())
 	}
 	if !strings.Contains(out.String(), "Success: data/clone.dat") {
@@ -818,7 +824,7 @@ func TestDedupReclonesExistingClone(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := runReport(context.Background(), &out, false, repo, ""); err != nil {
+	if err := run(context.Background(), &out, reportOnlyMode, repo, ""); err != nil {
 		t.Fatalf("report after clone: %v\n%s", err, out.String())
 	}
 	if !strings.HasPrefix(strings.TrimSpace(out.String()), "c data/clone.dat") {

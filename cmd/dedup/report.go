@@ -4,22 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"sort"
 
 	"github.com/calypr/git-drs/pkg/lfs"
 	"github.com/calypr/git-drs/pkg/lfs/cache"
 )
-
-// sortedPaths returns the tracked paths in a stable order so that repeated runs
-// and test output agree.
-func sortedPaths(tracked map[string]lfs.LfsFileInfo) []string {
-	paths := make([]string, 0, len(tracked))
-	for path := range tracked {
-		paths = append(paths, path)
-	}
-	sort.Strings(paths)
-	return paths
-}
 
 // report renders per-file results and the run summary.
 type report struct {
@@ -29,19 +17,38 @@ type report struct {
 	dedupBytes int64
 }
 
-func newReport(w io.Writer) *report {
-	return &report{w: w}
-}
-
-func (r *report) record(path string, size int64, reason string) {
-	if reason == "" {
+func (r *report) record(path string, size int64, result outcome, err error) {
+	if result == cloned {
 		r.cloned++
 		r.dedupBytes += size
 		_, _ = fmt.Fprintf(r.w, "Success: %s (Size: %d)\n", path, size)
 		return
 	}
 	r.skipped++
+	reason := skipReason(result)
+	if err != nil {
+		reason = err.Error()
+	}
 	_, _ = fmt.Fprintf(r.w, "Skipped: %s (Size: %d): %s\n", path, size, reason)
+}
+
+func skipReason(result outcome) string {
+	switch result {
+	case missingObject:
+		return "Git LFS object file does not exist"
+	case altered:
+		return "working copy differs from its pointer"
+	case invalidCache:
+		return "cached object differs from its pointer"
+	case noChecksum:
+		return "pointer has no payload checksum"
+	case skipped:
+		return "working copy is not a regular file"
+	case unsupported:
+		return "copy-on-write cloning is not supported"
+	default:
+		return "unknown outcome"
+	}
 }
 
 func (r *report) write(failed int) {
@@ -72,36 +79,15 @@ const (
 	markerMissing reportMarker = '?'
 )
 
-// runReport scans the checkout and prints a "<marker> <path>" line per tracked
-// file without touching any working file. When summary is true it also prints
-// per-marker counts. Clone support is probed first so an unsupported platform
-// fails the same way --test fails, without listing files.
-func runReport(ctx context.Context, stdout io.Writer, summary bool, root, scope string) error {
-	if err := probeSupport(root); err != nil {
-		return err
-	}
-
-	objectsRoot, err := cache.ResolveObjectsRootIn(ctx, root)
-	if err != nil {
-		return fmt.Errorf("dedup: resolve LFS objects root: %w", err)
-	}
-	tracked, err := inventoryTrackedFiles(ctx, root, scope)
-	if err != nil {
-		return fmt.Errorf("dedup: inventory tracked files: %w", err)
-	}
-	if len(tracked) == 0 {
-		_, _ = fmt.Fprintln(stdout, "No Git LFS files are tracked in this checkout.")
-		return nil
-	}
-
+func writeReport(ctx context.Context, stdout io.Writer, summary bool, root, objectsRoot string, files []lfs.LfsFileInfo) error {
 	counts := make(map[reportMarker]int)
-	for _, path := range sortedPaths(tracked) {
-		marker, err := classify(ctx, root, objectsRoot, tracked[path])
+	for _, info := range files {
+		marker, err := classify(ctx, root, objectsRoot, info)
 		if err != nil {
-			return fmt.Errorf("dedup: classify %s: %w", path, err)
+			return fmt.Errorf("dedup: classify %s: %w", info.Name, err)
 		}
 		counts[marker]++
-		_, _ = fmt.Fprintf(stdout, "%c %s\n", marker, path)
+		_, _ = fmt.Fprintf(stdout, "%c %s\n", marker, info.Name)
 	}
 	if summary {
 		_, _ = fmt.Fprintf(stdout, "%d cloned, %d duplicate, %d modified, %d missing\n",

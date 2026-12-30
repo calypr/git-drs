@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/lfs"
 	"github.com/calypr/git-drs/pkg/lfs/cache"
 )
@@ -103,6 +104,9 @@ func writeReport(ctx context.Context, stdout io.Writer, summary bool, root, obje
 // the working tree.
 func classify(ctx context.Context, root, objectsRoot string, info lfs.LfsFileInfo) (reportMarker, error) {
 	pair, result, err := inspectFile(ctx, root, objectsRoot, info)
+	if errors.Is(err, git.ErrWorktreeSymlink) {
+		return markerModified, nil
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -111,6 +115,9 @@ func classify(ctx context.Context, root, objectsRoot string, info lfs.LfsFileInf
 		return markerMissing, nil
 	case eligible:
 	default:
+		return markerModified, nil
+	}
+	if !cache.SameCloneDevice(pair.workingInfo, pair.objectInfo) {
 		return markerModified, nil
 	}
 	matches, err := cache.FileMatchesSHA256Context(ctx, pair.object, pair.checksum)
@@ -122,6 +129,11 @@ func classify(ctx context.Context, root, objectsRoot string, info lfs.LfsFileInf
 	}
 	if cache.ClonedFrom(pair.working, pair.object, pair.workingInfo, pair.objectInfo) {
 		return markerCloned, nil
+	}
+	if err := cache.CheckCloneSourceMetadata(pair.object); errors.Is(err, cache.ErrCloneMetadata) {
+		return markerModified, nil
+	} else if err != nil {
+		return 0, err
 	}
 	if err := cache.CheckCloneDestinationMetadata(pair.working, pair.workingInfo); errors.Is(err, cache.ErrCloneMetadata) {
 		return markerModified, nil

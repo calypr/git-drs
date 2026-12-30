@@ -5,10 +5,12 @@ package dedup
 import (
 	"bytes"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 	"golang.org/x/sys/unix"
 )
 
@@ -38,5 +40,25 @@ func TestDedupPreservesWorkingFileWithExtendedAttributes(t *testing.T) {
 	size, err := unix.Getxattr(working, name, got[:])
 	if err != nil || !bytes.Equal(got[:size], value) || !strings.Contains(out.String(), "cannot preserve working file metadata") {
 		t.Fatalf("dedup output = %q, attribute size = %d, error = %v", out.String(), size, err)
+	}
+}
+
+func TestProbeRejectsCacheOnAnotherFilesystem(t *testing.T) {
+	repo, objectsRoot := newRepo(t, "keep.dat", 0o644)
+	requireCloneSupport(t, repo, objectsRoot)
+	worktree, err := os.Stat(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := os.Stat("/dev")
+	if err != nil || cache.SameCloneDevice(worktree, other) {
+		t.Skip("no suitable second filesystem")
+	}
+	// The cache does not have to exist for its volume to be checked.
+	runGit(t, repo, "config", "lfs.storage", filepath.Join("/dev", "git-drs-test-"+filepath.Base(repo)))
+	var out bytes.Buffer
+	err = run(t.Context(), &out, probeMode, repo, "")
+	if !errors.Is(err, cache.ErrCloneUnsupported) || !strings.Contains(err.Error(), "different filesystems") || out.Len() != 0 {
+		t.Fatalf("probe = %q, error = %v, want a cross-filesystem error", out.String(), err)
 	}
 }

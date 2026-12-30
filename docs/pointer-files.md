@@ -82,8 +82,9 @@ git drs dedup --report --summary data
 ```
 
 Use `--test` or `-t` to check whether the platform and file system support
-copy-on-write cloning without touching any working files. The command reports
-each working file it clones and each file it skips, then summarizes the count
+copy-on-write cloning without touching any working files. The probe also
+checks that the configured LFS cache and selected checkout directory are on
+the same filesystem. The command reports each working file it clones and each file it skips, then summarizes the count
 and total bytes. Cloning is cheap, so every tracked file whose contents match
 its pointer is cloned, even when it already is a clone; use `--report` to see
 which files are already clones. Files are skipped, not modified, when their
@@ -105,14 +106,15 @@ git drs dedup --report --summary
 Each line prints one marker and the file path:
 
 - `c` — the working file is already a clone of its cache object. Clones are
-  recognised on supported macOS and Linux file systems after both copies
-  pass checksum verification. `git drs dedup`
+  recognised by their current block mappings on supported macOS and Linux
+  file systems after both copies pass checksum verification. `git drs dedup`
   re-clones such files anyway, because cloning is cheap.
 - `d` — the working file matches its pointer and cache object, so it is a
   candidate for deduplication.
 - `m` — dedup skipped the file. The working file or cache failed verification,
-  the working file is unavailable, the pointer has no payload checksum, or
-  dedup cannot preserve the working file's metadata.
+  the working file is unavailable or reached through a symlink, the pointer
+  has no payload checksum, the cache is on a different filesystem, or the
+  working file or cache object has metadata dedup cannot safely clone.
 - `?` — the cache holds no object for the file.
 
 `--report` always exits successfully when the scan completes and prints the

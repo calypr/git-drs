@@ -19,10 +19,12 @@ func ClonedFrom(path, objectPath string, workingInfo, objectInfo os.FileInfo) bo
 	if workingInfo.Size() <= 0 || workingInfo.Size() != objectInfo.Size() {
 		return false
 	}
-	a, aOK := workingInfo.Sys().(*syscall.Stat_t)
-	b, bOK := objectInfo.Sys().(*syscall.Stat_t)
-	if !aOK || !bOK || a.Dev != b.Dev {
-		return false
-	}
-	return shareBlocks(path, objectPath)
+	return SameCloneDevice(workingInfo, objectInfo) && shareBlocks(path, objectPath, workingInfo.Size())
+}
+
+// SameCloneDevice reports whether the files are on the same filesystem.
+func SameCloneDevice(a, b os.FileInfo) bool {
+	aStat, aOK := a.Sys().(*syscall.Stat_t)
+	bStat, bOK := b.Sys().(*syscall.Stat_t)
+	return aOK && bOK && aStat.Dev == bStat.Dev
 }

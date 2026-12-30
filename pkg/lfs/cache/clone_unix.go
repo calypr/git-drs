@@ -29,13 +29,20 @@ func TryCloneTempFromPath(path, dir string) (*os.File, func()) {
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, nil
 	}
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	src, err := openCloneSource(path)
 	if err != nil {
 		return nil, nil
 	}
-	src := os.NewFile(uintptr(fd), path)
 	defer src.Close()
 	return TryCloneTemp(src, dir)
+}
+
+func openCloneSource(path string) (*os.File, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), path), nil
 }
 
 func cloneFile(path, src string, mode os.FileMode, check func(string) error) error {
@@ -47,11 +54,10 @@ func cloneFile(path, src string, mode os.FileMode, check func(string) error) err
 		return fmt.Errorf("%s is not a regular file", path)
 	}
 
-	fd, err := unix.Open(src, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	source, err := openCloneSource(src)
 	if err != nil {
 		return err
 	}
-	source := os.NewFile(uintptr(fd), src)
 	defer source.Close()
 
 	clone, cleanup, err := stageClone(source, filepath.Dir(path))

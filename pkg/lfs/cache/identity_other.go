@@ -9,3 +9,8 @@ import "os"
 func ClonedFrom(_, _ string, _, _ os.FileInfo) bool {
 	return false
 }
+
+// SameCloneDevice cannot confirm clone compatibility on other platforms.
+func SameCloneDevice(_, _ os.FileInfo) bool {
+	return false
+}

@@ -113,8 +113,8 @@ Each line prints one marker and the file path:
   candidate for deduplication.
 - `m` — dedup skipped the file. The working file or cache failed verification,
   the working file is unavailable or reached through a symlink, the pointer
-  has no payload checksum, the cache is on a different filesystem, or dedup
-  cannot preserve the working file's metadata.
+  has no payload checksum, the cache is on a different filesystem, or the
+  working file or cache object has metadata dedup cannot safely clone.
 - `?` — the cache holds no object for the file.
 
 `--report` always exits successfully when the scan completes and prints the

@@ -22,6 +22,11 @@ func cloneRegularFile(src *os.File, path string, _ os.FileInfo) (*os.File, error
 	return dst, nil
 }
 
+// CheckCloneSourceMetadata allows Linux reflinks to use sources with metadata.
+func CheckCloneSourceMetadata(string) error {
+	return nil
+}
+
 func checkCloneMetadata(path string) error {
 	size, err := unix.Llistxattr(path, nil)
 	if err != nil && !errors.Is(err, unix.ENOTSUP) {

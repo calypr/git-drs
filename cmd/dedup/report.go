@@ -130,6 +130,11 @@ func classify(ctx context.Context, root, objectsRoot string, info lfs.LfsFileInf
 	if cache.ClonedFrom(pair.working, pair.object, pair.workingInfo, pair.objectInfo) {
 		return markerCloned, nil
 	}
+	if err := cache.CheckCloneSourceMetadata(pair.object); errors.Is(err, cache.ErrCloneMetadata) {
+		return markerModified, nil
+	} else if err != nil {
+		return 0, err
+	}
 	if err := cache.CheckCloneDestinationMetadata(pair.working, pair.workingInfo); errors.Is(err, cache.ErrCloneMetadata) {
 		return markerModified, nil
 	} else if err != nil {

@@ -25,3 +25,8 @@ func cloneFile(string, string, os.FileMode, func(string) error) error {
 func CheckCloneDestinationMetadata(string, os.FileInfo) error {
 	return ErrCloneUnsupported
 }
+
+// CheckCloneSourceMetadata reports that the platform cannot clone files.
+func CheckCloneSourceMetadata(string) error {
+	return ErrCloneUnsupported
+}

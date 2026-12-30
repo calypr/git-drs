@@ -41,6 +41,9 @@ func TestSavePlaceholderChecksumsBatchesMissingRecords(t *testing.T) {
 		files = append(files, pointerFile{Oid: oid, Placeholder: true})
 	}
 	files = append(files, files[0])
+	if !needsPlaceholderLookup(files, recordsRoot) {
+		t.Fatal("cached placeholders without local checksums must resolve remote metadata")
+	}
 
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -74,6 +77,9 @@ func TestSavePlaceholderChecksumsBatchesMissingRecords(t *testing.T) {
 	}
 	if got := requests.Load(); got != 1 {
 		t.Fatalf("lookup requests = %d, want 1", got)
+	}
+	if needsPlaceholderLookup(files, recordsRoot) {
+		t.Fatal("cached placeholders with saved checksums should work offline")
 	}
 	for _, file := range files {
 		obj, err := record.ReadObject(recordsRoot, file.Oid)

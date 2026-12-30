@@ -296,6 +296,10 @@ Common flags:
 ### `git drs pull`
 
 Hydrate tracked pointer files already present in the current checkout.
+Pull can restore cached files offline when the local cache and metadata are
+sufficient. It attempts a copy-on-write clone and copies the bytes if the
+filesystem cannot clone them. Use `git drs dedup` to reclaim space for files
+that were already hydrated as full copies.
 
 ```bash
 git drs pull

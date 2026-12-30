@@ -210,11 +210,10 @@ var Cmd = &cobra.Command{
 		var drsCtx *drs.Connection
 		var anvil terra.Resolver
 		var downloadOptions download.Options
-		// Cached payloads still need the remote's checkout mode (for example,
-		// AnVIL files must remain read-only). Only an all-worktree reuse can
-		// safely finish without constructing the configured remote.
-		needsRemote := len(plan.pendingDownloads) > 0 || len(plan.cachedFiles) > 0
-		if needsRemote {
+		readOnly := false
+		needsDownload := len(plan.pendingDownloads) > 0
+		needsRemote := needsDownload || (cachedPlaceholders && needsPlaceholderLookup(plan.cachedFiles, gitPaths.DRSObjectsDir()))
+		if needsRemote || len(plan.cachedFiles) > 0 {
 			cfg, err := loadCfg()
 			if err != nil {
 				return fmt.Errorf("error loading config: %v", err)
@@ -222,29 +221,38 @@ var Cmd = &cobra.Command{
 			var remote drs.Remote
 			if len(args) > 0 {
 				remote = drs.Remote(args[0])
+				if !needsRemote && cfg.GetRemote(remote) == nil {
+					return fmt.Errorf("resolve pull remote: remote %q not found in configuration", remote)
+				}
 			} else {
 				remote, err = resolveRemote(cfg, "")
-				if err != nil {
+				if err != nil && (needsRemote || !errors.Is(err, drs.ErrNoDefaultRemote)) {
 					return fmt.Errorf("resolve pull remote: %w", err)
 				}
 			}
-			drsCtx, err = newRemoteClient(cfg, remote, logg)
-			if err != nil {
-				return fmt.Errorf("create DRS client for remote %q: %w", remote, err)
+			readOnly = cfg.RemoteIsReadOnly(remote)
+			if needsRemote {
+				drsCtx, err = newRemoteClient(cfg, remote, logg)
+				if err != nil {
+					return fmt.Errorf("create DRS client for remote %q: %w", remote, err)
+				}
+				readOnly = drsCtx.IsReadOnly()
+				if !drsCtx.CanDownload() || !drsCtx.CanResolve() {
+					return fmt.Errorf("remote %q does not support resolving and downloading DRS objects", remote)
+				}
 			}
 			downloadOptions = download.NewOptions(cfg.Remotes[remote], objectsRoot, worktreeRoot)
 			downloadOptions.CommandAccessMethod = accessMethod
 			downloadOptions.HTTPConcurrency = jobs
-			if !drsCtx.CanDownload() || !drsCtx.CanResolve() {
-				return fmt.Errorf("remote %q does not support resolving and downloading DRS objects", remote)
-			}
-			if drsCtx.IsReadOnly() {
-				anvil, err = newTerraResolver(ctx, drsCtx.Endpoint, drsCtx.HubEndpoint)
-				if err != nil {
-					return err
-				}
+			if readOnly {
 				if method, ok := strictAccessMethod(accessMethod, downloadOptions.AccessMethodPolicy); ok {
 					return fmt.Errorf("access-method requirement %q cannot be enforced for read-only AnVIL remotes", method)
+				}
+				if needsDownload {
+					anvil, err = newTerraResolver(ctx, drsCtx.Endpoint, drsCtx.HubEndpoint)
+					if err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -252,7 +260,6 @@ var Cmd = &cobra.Command{
 		session := pullDownloadSession{
 			drs: drsCtx, options: downloadOptions, anvil: anvil, progress: progress,
 		}
-		readOnly := drsCtx != nil && drsCtx.IsReadOnly()
 		if cachedPlaceholders && len(plan.pendingDownloads) == 0 && alreadyHydratedInGit(ctx, pointers, worktreeRoot) {
 			if err := savePlaceholderChecksums(ctx, drsCtx, plan.cachedFiles, nil, objectsRoot, gitPaths.DRSObjectsDir()); err != nil {
 				return err

@@ -160,10 +160,9 @@ var Cmd = &cobra.Command{
 			return fmt.Errorf("failed to resolve LFS objects root: %w", err)
 		}
 		worktreeRoot := inventoryRoot
-		progress := transferprogress.NewPull(os.Stderr)
+		progress := transferprogress.NewPull(cmd.ErrOrStderr())
 		progress.OnPlan(toPullFiles(pointers))
 		progress.StartHeartbeat()
-		progress.OnStage("Checking local object cache")
 		defer func() {
 			if finishErr := progress.Finish(); retErr == nil && finishErr != nil {
 				retErr = fmt.Errorf("finalize pull progress: %w", finishErr)
@@ -186,8 +185,7 @@ var Cmd = &cobra.Command{
 			if len(pendingIndexFiles) == 0 {
 				return nil
 			}
-			progress.OnIndexRefreshStart()
-			if err := refreshPullFiles(flushCtx, worktreeRoot, pendingIndexFiles, pendingIndexReceipts); err != nil {
+			if err := refreshPullFiles(flushCtx, progress, worktreeRoot, pendingIndexFiles, pendingIndexReceipts); err != nil {
 				return err
 			}
 			pendingIndexFiles = nil
@@ -227,14 +225,12 @@ var Cmd = &cobra.Command{
 			} else {
 				remote, err = resolveRemote(cfg, "")
 				if err != nil {
-					logg.Error(fmt.Sprintf("Error getting remote: %v", err))
-					return err
+					return fmt.Errorf("resolve pull remote: %w", err)
 				}
 			}
 			drsCtx, err = newRemoteClient(cfg, remote, logg)
 			if err != nil {
-				logg.Error(fmt.Sprintf("error creating DRS client: %s", err))
-				return err
+				return fmt.Errorf("create DRS client for remote %q: %w", remote, err)
 			}
 			downloadOptions = download.NewOptions(cfg.Remotes[remote], objectsRoot, worktreeRoot)
 			downloadOptions.CommandAccessMethod = accessMethod
@@ -267,13 +263,13 @@ var Cmd = &cobra.Command{
 			return nil
 		}
 		if len(plan.cachedFiles) > 0 {
+			progress.OnStage("Restoring files from the local cache")
 			if err := finishCachedPullFiles(ctx, drsCtx, plan.cachedFiles, progress, objectsRoot, gitPaths.DRSObjectsDir(), worktreeRoot, readOnly); err != nil {
 				return err
 			}
 		}
 		if len(plan.worktreeFiles) > 0 {
-			progress.OnIndexRefreshStart()
-			if err := refreshPullFiles(ctx, worktreeRoot, plan.worktreeFiles, plan.worktreeReceipts); err != nil {
+			if err := refreshPullFiles(ctx, progress, worktreeRoot, plan.worktreeFiles, plan.worktreeReceipts); err != nil {
 				return err
 			}
 			for _, file := range plan.worktreeFiles {
@@ -287,7 +283,14 @@ var Cmd = &cobra.Command{
 			verifiedWorktreePaths[file.Name] = struct{}{}
 		}
 		var completionMu sync.Mutex
+		var failures pullFailures
+		if len(plan.pendingDownloads) > 0 {
+			progress.OnDownloadPlan()
+		}
 		for batch := range slices.Chunk(plan.pendingDownloads, pullDownloadBatchSize) {
+			if ctx.Err() != nil {
+				break
+			}
 			batchFiles := filesForPendingPulls(pointersByOID, batch, verifiedWorktreePaths)
 			checkoutIndex := newPullCheckoutIndex(worktreeRoot, batchFiles)
 			session.complete = func(ctx context.Context, pending pendingPullDownload, result pullDownloadResult) error {
@@ -311,20 +314,31 @@ var Cmd = &cobra.Command{
 				for _, file := range files {
 					progress.OnCompleted(toPullFile(file))
 				}
-				if len(pendingIndexFiles) >= pullIndexRefreshFileLimit {
-					return flushPendingIndex(ctx)
-				}
 				return nil
 			}
 			if err := runPullDownloadBatch(ctx, &session, batch, single); err != nil {
-				return err
+				if ctx.Err() == nil {
+					failures.add(err)
+					progress.OnBatchFailed(toPullFiles(batchFiles))
+					if errors.Is(err, download.ErrBatchRemoteUnavailable) {
+						break
+					}
+				}
+			}
+			if len(pendingIndexFiles) >= pullIndexRefreshFileLimit && ctx.Err() == nil {
+				if err := flushPendingIndex(ctx); err != nil {
+					return errors.Join(failures.err(), err)
+				}
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return errors.Join(err, failures.err())
+		}
 		if err := flushPendingIndex(ctx); err != nil {
-			return err
+			return errors.Join(failures.err(), err)
 		}
 
-		return nil
+		return failures.err()
 	},
 }
 
@@ -444,8 +458,7 @@ func finishCachedPullFiles(ctx context.Context, drsCtx *drs.Connection, files []
 	if err != nil {
 		return err
 	}
-	progress.OnIndexRefreshStart()
-	if err := refreshPullFiles(ctx, worktreeRoot, files, receipts); err != nil {
+	if err := refreshPullFiles(ctx, progress, worktreeRoot, files, receipts); err != nil {
 		return err
 	}
 	for _, file := range files {
@@ -454,10 +467,12 @@ func finishCachedPullFiles(ctx context.Context, drsCtx *drs.Connection, files []
 	return nil
 }
 
-func refreshPullFiles(ctx context.Context, worktreeRoot string, files []pointerFile, receipts []filter.IndexRefreshReceipt) error {
+func refreshPullFiles(ctx context.Context, progress *transferprogress.PullProgressRenderer, worktreeRoot string, files []pointerFile, receipts []filter.IndexRefreshReceipt) error {
 	if len(files) == 0 {
 		return nil
 	}
+	progress.OnIndexRefreshStart()
+	defer progress.OnIndexRefreshEnd()
 	return refreshGitIndexForHydratedFiles(ctx, worktreeRoot, files, receipts)
 }
 

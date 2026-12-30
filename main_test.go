@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
@@ -45,6 +46,67 @@ func TestVersionOutsideRepository(t *testing.T) {
 	require.Empty(t, entries, "version should not create repository or log files")
 }
 
+func TestDedupRunsNatively(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "git-drs")
+	output, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput()
+	require.NoError(t, err, "%s", output)
+
+	env := slices.DeleteFunc(os.Environ(), func(value string) bool {
+		return strings.HasPrefix(value, "GIT_")
+	})
+	env = append(env, "GIT_CEILING_DIRECTORIES="+filepath.Dir(dir),
+		"GIT_CONFIG_GLOBAL="+filepath.Join(dir, "git-config"), "GIT_CONFIG_NOSYSTEM=1")
+	repo := filepath.Join(dir, "repo")
+	require.NoError(t, os.Mkdir(repo, 0o755))
+	init := exec.Command("git", "init", "-q")
+	init.Dir, init.Env = repo, env
+	output, err = init.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+
+	run := func(args ...string) (string, string, int) {
+		t.Helper()
+		command := exec.Command(binary, args...)
+		command.Dir, command.Env = repo, env
+		var stdout, stderr bytes.Buffer
+		command.Stdout, command.Stderr = &stdout, &stderr
+		code := 0
+		if err := command.Run(); err != nil {
+			var exitErr *exec.ExitError
+			require.ErrorAs(t, err, &exitErr)
+			code = exitErr.ExitCode()
+		}
+		return stdout.String(), stderr.String(), code
+	}
+
+	stdout, stderr, code := run("dedup", "--help")
+	require.Equal(t, 0, code, stderr)
+	require.Contains(t, stdout, "--test")
+	require.Empty(t, stderr)
+
+	stdout, stderr, code = run("dedup", "--unknown-option")
+	require.Equal(t, 1, code, stderr)
+	require.Contains(t, stderr, "unknown flag")
+	require.Empty(t, stdout)
+
+	source := filepath.Join(dir, "clone-source")
+	destination := filepath.Join(repo, "clone-destination")
+	require.NoError(t, os.WriteFile(source, []byte("clone probe"), 0o600))
+	require.NoError(t, os.WriteFile(destination, nil, 0o600))
+	cloneErr := cache.CloneFile(destination, source, 0o600)
+	require.True(t, cloneErr == nil || errors.Is(cloneErr, cache.ErrCloneUnsupported), "clone probe: %v", cloneErr)
+
+	stdout, stderr, code = run("dedup", "--test")
+	if errors.Is(cloneErr, cache.ErrCloneUnsupported) {
+		require.Equal(t, 1, code, stderr)
+		require.Contains(t, stderr, "copy-on-write cloning is not supported")
+		require.Empty(t, stdout)
+	} else {
+		require.Equal(t, 0, code, stderr)
+		require.Contains(t, stdout, "de-duplication")
+		require.Empty(t, stderr)
+	}
+}
 func TestCLIRepositoryLogging(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "git-drs")
 	build := exec.Command("go", "build", "-o", binary, ".")

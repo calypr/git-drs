@@ -7,6 +7,7 @@ import (
 	"github.com/calypr/git-drs/cmd/bucket"
 	"github.com/calypr/git-drs/cmd/clean"
 	"github.com/calypr/git-drs/cmd/copyrecords"
+	"github.com/calypr/git-drs/cmd/dedup"
 	"github.com/calypr/git-drs/cmd/filter"
 	"github.com/calypr/git-drs/cmd/initialize"
 	"github.com/calypr/git-drs/cmd/install"
@@ -45,6 +46,7 @@ func init() {
 	RootCmd.AddCommand(filter.Cmd)
 	RootCmd.AddCommand(clean.Cmd)
 	RootCmd.AddCommand(copyrecords.Cmd)
+	RootCmd.AddCommand(dedup.Cmd)
 	RootCmd.AddCommand(smudge.Cmd)
 	RootCmd.AddCommand(remote.Cmd)
 	RootCmd.AddCommand(rm.Cmd)

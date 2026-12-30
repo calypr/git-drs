@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -98,6 +99,9 @@ func (p RepositoryPaths) DRSLogFile() string {
 	return filepath.Join(p.GitDir, "drs", "git-drs.log")
 }
 
+// ErrWorktreeSymlink identifies a path rejected for containing a symlink.
+var ErrWorktreeSymlink = errors.New("symlink component")
+
 // SafeWorktreePath validates a repository-relative path and rejects symlinked
 // components before a caller writes through it. Callers should re-check the
 // returned path immediately before opening it when the filesystem is mutable.
@@ -131,7 +135,7 @@ func SafeWorktreePath(root, relative string) (string, error) {
 func rejectSymlinkComponents(root, relative string) error {
 	current := root
 	if info, err := os.Lstat(current); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("worktree root is a symlink")
+		return fmt.Errorf("worktree root is a symlink: %w", ErrWorktreeSymlink)
 	}
 	for _, component := range strings.Split(relative, string(filepath.Separator)) {
 		current = filepath.Join(current, component)
@@ -143,7 +147,7 @@ func rejectSymlinkComponents(root, relative string) error {
 			return fmt.Errorf("inspect worktree path %s: %w", current, err)
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("worktree path %q contains symlink component", relative)
+			return fmt.Errorf("worktree path %q contains %w", relative, ErrWorktreeSymlink)
 		}
 	}
 	return nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"sync"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/calypr/git-drs/pkg/logger"
 
 	drsapi "github.com/calypr/syfon/apigen/drs"
+	"github.com/calypr/syfon/client/apierror"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -21,6 +23,17 @@ const (
 	MaxHTTPConcurrency    = 4
 	smallHTTPDownloadSize = 32 << 20
 )
+
+// ErrBatchRemoteUnavailable identifies a permanent failure shared by a batch.
+var ErrBatchRemoteUnavailable = errors.New("remote unavailable for download batch")
+
+func batchRemoteError(err error) error {
+	var response *apierror.APIError
+	if errors.As(err, &response) && (response.Status == http.StatusUnauthorized || response.Status == http.StatusForbidden) {
+		return fmt.Errorf("%w: %w", ErrBatchRemoteUnavailable, err)
+	}
+	return err
+}
 
 type Request struct {
 	OID         string
@@ -49,7 +62,12 @@ func Batch(ctx context.Context, remote *drs.Connection, options Options, anvil t
 	results := make([]Result, len(requests))
 	var startMu sync.Mutex
 	err := BatchEach(ctx, remote, options, anvil, requests, preferSingleLookup, BatchCallbacks{
-		Stage: onStage,
+		Stage: func(stage string) {
+			if stage == "" {
+				stage = "Waiting for download"
+			}
+			onStage(stage)
+		},
 		Start: func(_ context.Context, i int, external bool, planErr error) (context.Context, bool, error) {
 			if planErr != nil {
 				return nil, false, planErr
@@ -73,12 +91,14 @@ func Batch(ctx context.Context, remote *drs.Connection, options Options, anvil t
 // BatchCallbacks owns the lifetime of an individual destination. Acquire can
 // return a nil release without error when wait is false and a lock is busy.
 // Start can reuse a completed cache object even when planning failed.
+// A blank Stage clears planning status. BeginHTTP runs once the transfer has a slot.
 // Complete runs while the destination is still owned. Callbacks can run concurrently.
 type BatchCallbacks struct {
-	Stage    func(string)
-	Acquire  func(ctx context.Context, index int, wait bool) (release func(), err error)
-	Start    func(ctx context.Context, index int, globus bool, planErr error) (transferCtx context.Context, transfer bool, err error)
-	Complete func(ctx context.Context, index int, result Result) error
+	Stage     func(string)
+	Acquire   func(ctx context.Context, index int, wait bool) (release func(), err error)
+	Start     func(ctx context.Context, index int, globus bool, planErr error) (transferCtx context.Context, transfer bool, err error)
+	BeginHTTP func(ctx context.Context, index int) context.Context
+	Complete  func(ctx context.Context, index int, result Result) error
 }
 
 // BatchEach resolves access in bulk, then completes each successful object
@@ -93,7 +113,7 @@ func BatchEach(ctx context.Context, remote *drs.Connection, options Options, anv
 			plans[i] = resolvedDownload{request: request, err: planErr}
 		}
 	}
-	callbacks.Stage("Waiting for download")
+	callbacks.Stage("")
 
 	workers := max(1, min(options.HTTPConcurrency, MaxHTTPConcurrency))
 	destinations := make(map[string]struct{}, len(plans))
@@ -162,6 +182,9 @@ func downloadBatchItem(ctx context.Context, remote *drs.Connection, options Opti
 		if err := slots.Acquire(ctx, weight); err != nil {
 			return err
 		}
+		if !external && callbacks.BeginHTTP != nil {
+			transferCtx = callbacks.BeginHTTP(transferCtx, i)
+		}
 		transferCtx, cancel := context.WithCancel(transferCtx)
 		stop := context.AfterFunc(ctx, cancel)
 		err = transferBatchItem(transferCtx, remote, options, anvil, plan, external)
@@ -188,10 +211,10 @@ func transferBatchItem(ctx context.Context, remote *drs.Connection, options Opti
 	}
 	if plan.object == nil {
 		if err := TerraToCache(ctx, anvil, pointer.NormalizeDRSURI(request.OID), request.CachePath); err != nil {
-			return fmt.Errorf("download DRS URI %s to %s: %w", request.OID, request.CachePath, err)
+			return fmt.Errorf("download DRS URI %s: %w", request.OID, err)
 		}
 	} else if err := resolvedToCache(ctx, remote, options, request.OID, request.CachePath, plan.object, plan.access); err != nil {
-		return fmt.Errorf("download OID %s (DRS record %s) to %s: %w", request.OID, plan.object.Id, request.CachePath, err)
+		return fmt.Errorf("download OID %s (DRS record %s): %w", request.OID, plan.object.Id, err)
 	}
 	return nil
 }
@@ -278,6 +301,10 @@ func runGlobusItems(ctx context.Context, options Options, plans []resolvedDownlo
 }
 
 func resolveDownloadBatch(ctx context.Context, remote *drs.Connection, options Options, anvil terra.Resolver, requests []Request, preferSingleLookup bool, onStage func(string)) ([]resolvedDownload, error) {
+	if len(requests) > 0 && anvil == nil && (remote == nil || remote.Client == nil) {
+		return nil, fmt.Errorf("%w: DRS client unavailable", ErrBatchRemoteUnavailable)
+	}
+
 	contentResolver := options.lookupContent(ctx, remote, anvil)
 	if len(requests) == 1 && preferSingleLookup && anvil == nil &&
 		(requests[0].Placeholder || pointer.IsDRSURI(requests[0].OID) || !contentResolver.Enabled()) {
@@ -288,10 +315,6 @@ func resolveDownloadBatch(ctx context.Context, remote *drs.Connection, options O
 			return nil, fmt.Errorf("resolve DRS record and download access for %s: %w", request.OID, err)
 		}
 		return []resolvedDownload{{request: request, object: obj, access: access}}, nil
-	}
-
-	if len(requests) > 0 && anvil == nil && remote == nil {
-		return nil, fmt.Errorf("DRS client unavailable")
 	}
 
 	plans := make([]resolvedDownload, len(requests))
@@ -354,7 +377,7 @@ func resolveDownloadBatch(ctx context.Context, remote *drs.Connection, options O
 			}
 			oid := plans[i].request.OID
 			if err != nil {
-				plans[i].err = fmt.Errorf("look up DRS record by checksum for oid %s: %w", oid, err)
+				plans[i].err = fmt.Errorf("look up DRS record by checksum for oid %s: %w", oid, batchRemoteError(err))
 				continue
 			}
 			matches := records[oid]

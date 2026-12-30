@@ -3,6 +3,7 @@ package cache
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -82,31 +83,23 @@ func TestClonedFromDetectsCloneAndRejectsCopies(t *testing.T) {
 	}
 
 	// Before cloning the working file is a private copy, never the object.
-	shared, err := ClonedFrom(workingPath, objectPath, workingInfo, objectInfo)
-	if err != nil {
-		t.Fatalf("ClonedFrom: %v", err)
-	}
-	if shared {
+	if ClonedFrom(workingPath, objectPath, workingInfo, objectInfo) {
 		t.Fatal("private working copy reported as a clone")
 	}
 
 	// Clone the working file; the identity check must recognise the clone
 	// even though it has a distinct inode.
-	staged := filepath.Join(repo, "data", "staged.dat")
-	if err := CloneFile(staged, objectPath, workingInfo.Mode()); err != nil {
+	if err := CloneFile(workingPath, objectPath, workingInfo.Mode()); errors.Is(err, ErrCloneUnsupported) {
 		t.Skipf("test volume does not support file cloning: %v", err)
+	} else if err != nil {
+		t.Fatalf("clone working file: %v", err)
 	}
-	os.Rename(staged, workingPath)
 
 	workingInfo, err = os.Lstat(workingPath)
 	if err != nil {
 		t.Fatalf("stat working file after clone: %v", err)
 	}
-	shared, err = ClonedFrom(workingPath, objectPath, workingInfo, objectInfo)
-	if err != nil {
-		t.Fatalf("ClonedFrom after clone: %v", err)
-	}
-	if !shared {
+	if !ClonedFrom(workingPath, objectPath, workingInfo, objectInfo) {
 		t.Fatal("copy-on-write clone not recognised as sharing the object's blocks")
 	}
 
@@ -119,18 +112,14 @@ func TestClonedFromDetectsCloneAndRejectsCopies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat private copy: %v", err)
 	}
-	shared, err = ClonedFrom(privatePath, objectPath, privateInfo, objectInfo)
-	if err != nil {
-		t.Fatalf("ClonedFrom: %v", err)
-	}
-	if shared {
+	if ClonedFrom(privatePath, objectPath, privateInfo, objectInfo) {
 		t.Fatal("private byte copy reported as a clone")
 	}
 
 	// Size mismatches short-circuit before any block query.
 	tinyInfo := &fakeFileInfo{size: objectInfo.Size() + 1}
-	if shared, err := ClonedFrom(workingPath, objectPath, tinyInfo, objectInfo); err != nil || shared {
-		t.Fatalf("ClonedFrom with mismatched size = %v, %v", shared, err)
+	if ClonedFrom(workingPath, objectPath, tinyInfo, objectInfo) {
+		t.Fatal("different-size files reported as clones")
 	}
 }
 

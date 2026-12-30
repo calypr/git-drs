@@ -209,6 +209,55 @@ func TestDedupFileSkipsAlteredWorkingCopy(t *testing.T) {
 	}
 }
 
+func TestDedupPreservesValidWorkingFileWithCorruptCache(t *testing.T) {
+	repo, objectsRoot := newRepo(t, "keep.dat", 0o644)
+	requireCloneSupport(t, repo, objectsRoot)
+	bad := bytes.Repeat([]byte{'b'}, len(payload))
+	if err := os.WriteFile(cacheObject(objectsRoot), bad, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := run(t.Context(), &out, false, repo, ""); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(repo, "data", "keep.dat"))
+	if err != nil || string(data) != payload || !strings.Contains(out.String(), string(invalidCache)) {
+		t.Fatalf("working file = %q, read error = %v, dedup output = %q", data, err, out.String())
+	}
+}
+
+func TestReportRecognizesEditedClone(t *testing.T) {
+	repo, objectsRoot := newRepo(t, "keep.dat", 0o644)
+	requireCloneSupport(t, repo, objectsRoot)
+	working := filepath.Join(repo, "data", "keep.dat")
+	if err := cache.CloneFile(working, cacheObject(objectsRoot), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(working, bytes.Repeat([]byte{'b'}, len(payload)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := runReport(t.Context(), &out, false, repo, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(out.String()); got != "m data/keep.dat" {
+		t.Fatalf("report = %q, want a modified file", got)
+	}
+}
+
+func TestDedupHandlesLongFilename(t *testing.T) {
+	name := strings.Repeat("a", 240) + ".dat"
+	repo, objectsRoot := newRepo(t, name, 0o644)
+	requireCloneSupport(t, repo, objectsRoot)
+	var out bytes.Buffer
+	if err := run(t.Context(), &out, false, repo, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Success: data/"+name) {
+		t.Fatalf("dedup output = %q", out.String())
+	}
+}
+
 func TestDedupFileSkipsMissingObject(t *testing.T) {
 	repo, objectsRoot := newRepo(t, "missing.dat", 0o644)
 	chdir(t, repo)
@@ -502,25 +551,6 @@ func TestReportLeavesCheckoutUntouched(t *testing.T) {
 	}
 }
 
-func TestCachedObjectPathUsesStandardLFSLayout(t *testing.T) {
-	oid := "bd03c53838ef62fc3b0373bbffcd825b8300d7d1a97a07912a7218a9e994b8b8"
-	path, err := cachedObjectPath(filepath.Join(".git", "lfs", "objects"), oid)
-	if err != nil {
-		t.Fatalf("cachedObjectPath: %v", err)
-	}
-	want := filepath.Join(".git", "lfs", "objects", oid[:2], oid[2:4], oid)
-	if path != want {
-		t.Fatalf("got %q, want %q", path, want)
-	}
-	if _, err := cachedObjectPath(".git/lfs/objects", "not-an-oid"); err == nil {
-		t.Fatal("expected an error for an invalid OID")
-	}
-}
-
-// scopedRepo builds a repository whose tracked files live under nested
-// directories: data/keep.dat, data/nested/deep.dat, and other/top.dat. Every
-// pointer is committed, its cache object is present, and the working files are
-// hydrated, mirroring newRepo.
 func scopedRepo(t *testing.T) (repo, objectsRoot string) {
 	t.Helper()
 	repo = t.TempDir()
@@ -694,42 +724,42 @@ func TestResolveScopeRejectsInvalidPaths(t *testing.T) {
 	}
 	chdir(t, repo)
 
-	for _, argument := range []string{".", "./", "..", filepath.Join("..", "elsewhere")} {
-		if _, _, err := resolveScope(argument); err == nil {
+	for _, argument := range []string{"..", filepath.Join("..", "elsewhere")} {
+		if _, err := resolveScope(repo, argument); err == nil {
 			t.Fatalf("resolveScope(%q): expected an error", argument)
 		}
 	}
-	if _, _, err := resolveScope("missing-dir"); err == nil {
+	if _, err := resolveScope(repo, "missing-dir"); err == nil {
 		t.Fatal("resolveScope(missing-dir): expected an error")
 	}
 
-	root, scope, err := resolveScope("data/nested")
+	scope, err := resolveScope(repo, "data/nested")
 	if err != nil {
 		t.Fatalf("resolveScope(data/nested): %v", err)
 	}
-	if scope != "data/nested" || root != repo {
-		t.Fatalf("resolveScope(data/nested) = %q, %q", root, scope)
+	if scope != "data/nested" {
+		t.Fatalf("resolveScope(data/nested) = %q", scope)
 	}
 
 	// Absolute paths resolve to the same repo-relative scope.
 	abs := filepath.Join(repo, "data")
-	root, scope, err = resolveScope(abs)
+	scope, err = resolveScope(repo, abs)
 	if err != nil {
 		t.Fatalf("resolveScope(absolute): %v", err)
 	}
-	if scope != "data" || root != repo {
-		t.Fatalf("resolveScope(absolute) = %q, %q", root, scope)
+	if scope != "data" {
+		t.Fatalf("resolveScope(absolute) = %q", scope)
 	}
 }
 
 func TestResolveScopeRejectsPathOutsideRepository(t *testing.T) {
-	_, _ = scopedRepo(t)
+	repo, _ := scopedRepo(t)
 	outside, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatalf("eval symlinks: %v", err)
 	}
 
-	if _, _, err := resolveScope(outside); err == nil {
+	if _, err := resolveScope(repo, outside); err == nil {
 		t.Fatal("resolveScope(outside repo): expected an error")
 	}
 }

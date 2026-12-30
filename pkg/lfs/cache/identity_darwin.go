@@ -43,16 +43,16 @@ const objectIDWordOffset = 16
 // blocks diverge, so a clone that has been rewritten is still recognised as
 // having come from the same object. File systems or volumes that cannot
 // answer the query yield false.
-func shareBlocks(pathA, pathB string) (bool, error) {
+func shareBlocks(pathA, pathB string) bool {
 	idA, err := apfsObjectID(pathA)
 	if err != nil {
-		return false, nil
+		return false
 	}
 	idB, err := apfsObjectID(pathB)
 	if err != nil {
-		return false, nil
+		return false
 	}
-	return idA != 0 && idA == idB, nil
+	return idA != 0 && idA == idB
 }
 
 // apfsObjectID returns the APFS object identifier of path by requesting the

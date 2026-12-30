@@ -64,7 +64,7 @@ the committed pointer even when the working tree contains the payload.
 
 `git drs dedup` re-creates working files as copy-on-write clones of the Git LFS
 objects already in the local cache, so a checkout stops duplicating payload
-bytes. Run it from a checkout whose files are unchanged.
+bytes. It skips edited files, so it can run in a dirty checkout.
 
 ```bash
 git drs dedup --test
@@ -87,8 +87,9 @@ each working file it clones and each file it skips, then summarizes the count
 and total bytes. Cloning is cheap, so every tracked file whose contents match
 its pointer is cloned, even when it already is a clone; use `--report` to see
 which files are already clones. Files are skipped, not modified, when their
-contents no longer match their pointer, when the cache holds no object for
-them, or when the file system cannot create clones. macOS and Linux file
+contents or cached bytes no longer match their pointer, when the cache holds
+no object for them, when the pointer has no payload checksum, or when the
+file system cannot create clones. macOS and Linux file
 systems with copy-on-write cloning are supported; other platforms report that
 de-duplication is unsupported.
 
@@ -103,14 +104,13 @@ git drs dedup --report --summary
 Each line prints one marker and the file path:
 
 - `c` — the working file is already a clone of its cache object. Clones are
-  recognised by their shared physical blocks (on macOS and on Linux file
-  systems that support reflinks), not by file identity, so an already-cloned
-  file is reported even after its inode has changed. `git drs dedup`
+  recognised on supported macOS and Linux file systems after both copies
+  pass checksum verification. `git drs dedup`
   re-clones such files anyway, because cloning is cheap.
 - `d` — the working file matches its pointer and cache object, so it is a
   candidate for deduplication.
-- `m` — the working file has been modified, or the cache object has a
-  different size, so it cannot be safely deduplicated.
+- `m` — dedup skipped the file. The working file or cache failed verification,
+  the working file is unavailable, or the pointer has no payload checksum.
 - `?` — the cache holds no object for the file.
 
 `--report` always exits successfully when the scan completes and prints the

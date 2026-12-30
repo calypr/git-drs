@@ -14,13 +14,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
+	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/lfs"
 	"github.com/calypr/git-drs/pkg/lfs/cache"
-	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
 )
 
@@ -30,7 +29,6 @@ var (
 	summaryMode bool
 )
 
-// Cmd is the cobra command registered in cmd/root.go.
 var Cmd = &cobra.Command{
 	Use:   "dedup [path]",
 	Short: "Deduplicate Git LFS files",
@@ -44,8 +42,8 @@ system support copy-on-write cloning without touching any working files.
 
 Use --report to scan the checkout without modifying it. Each tracked file is
 printed as "<marker> <path>" where the marker is c for a file that already is
-its cached object, d for a duplicate that dedup would clone, m for a modified
-working copy, and ? for a file with no cached object. Add --summary to also
+its cached object, d for a duplicate that dedup would clone, m for a file that cannot
+be verified, and ? for a file with no cached object. Add --summary to also
 print per-marker counts.
 
 An optional path argument limits the run to the tracked files under that
@@ -57,13 +55,13 @@ directory; without it, the whole checkout is scanned.`,
 		if summaryMode && !reportMode {
 			return errors.New("--summary requires --report")
 		}
-		root, err := os.Getwd()
+		root, err := git.WorktreeRoot(cmd.Context())
 		if err != nil {
 			return fmt.Errorf("dedup: resolve worktree: %w", err)
 		}
-		scope := ""
+		scope := "."
 		if len(args) == 1 {
-			root, scope, err = resolveScope(args[0])
+			scope, err = resolveScope(root, args[0])
 			if err != nil {
 				return err
 			}
@@ -84,61 +82,36 @@ func init() {
 		"with --report, print per-marker counts")
 }
 
-// resolveScope normalizes a positional base path into a repository-relative
-// slash path and returns the repository root. It rejects empty scopes, the
-// repository root itself, and any path that escapes the repository.
-func resolveScope(argument string) (root, scope string, err error) {
+// resolveScope returns an existing directory relative to the current worktree.
+func resolveScope(root, argument string) (string, error) {
 	if strings.TrimSpace(argument) == "" {
-		return "", "", errors.New("dedup: path argument must not be empty")
+		return "", errors.New("dedup: path argument must not be empty")
 	}
 	abs, err := filepath.Abs(argument)
 	if err != nil {
-		return "", "", fmt.Errorf("dedup: resolve path %q: %w", argument, err)
+		return "", fmt.Errorf("dedup: resolve path %q: %w", argument, err)
 	}
-	root, err = repositoryRoot(abs)
+	abs, err = filepath.EvalSymlinks(abs)
 	if err != nil {
-		return "", "", err
+		return "", fmt.Errorf("dedup: resolve path %q: %w", argument, err)
 	}
-	rel, err := filepath.Rel(root, abs)
+	info, err := os.Stat(abs)
 	if err != nil {
-		return "", "", fmt.Errorf("dedup: resolve path %q: %w", argument, err)
-	}
-	scope = filepath.ToSlash(rel)
-	if scope == "." || scope == ".." || strings.HasPrefix(scope, "../") || strings.HasPrefix(scope, "/") {
-		return "", "", fmt.Errorf("dedup: path %q is outside the repository", argument)
-	}
-	return root, scope, nil
-}
-
-// repositoryRoot returns the absolute repository root containing dir.
-func repositoryRoot(dir string) (string, error) {
-	info, err := os.Stat(dir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("dedup: path %q does not exist", dir)
-		}
-		return "", fmt.Errorf("dedup: inspect path %q: %w", dir, err)
+		return "", fmt.Errorf("dedup: inspect path %q: %w", argument, err)
 	}
 	if !info.IsDir() {
-		return "", fmt.Errorf("dedup: path %q is not a directory", dir)
+		return "", fmt.Errorf("dedup: path %q is not a directory", argument)
 	}
-	out, err := exec.CommandContext(context.Background(), "git", "rev-parse", "--path-format=absolute", "--show-toplevel").Output()
-	if err != nil {
-		return "", fmt.Errorf("dedup: %q is not inside a Git repository", dir)
+	rel, err := filepath.Rel(root, abs)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("dedup: path %q is outside the repository", argument)
 	}
-	root := strings.TrimSpace(string(out))
-	if root == "" {
-		return "", fmt.Errorf("dedup: %q is not inside a Git repository", dir)
-	}
-	return filepath.Clean(root), nil
+	return filepath.ToSlash(rel), nil
 }
 
-// inventoryTrackedFiles lists the LFS-tracked files of the checkout, limited
-// to the scoped directory when one is given. Scoped results are always
-// recursive.
 func inventoryTrackedFiles(ctx context.Context, root, scope string) (map[string]lfs.LfsFileInfo, error) {
 	if scope == "" {
-		return lfs.GetTrackedLfsFilesAt(logger.GetLogger(), root)
+		scope = "."
 	}
 	return lfs.GetTrackedLfsFilesInDirectory(ctx, root, scope, true)
 }
@@ -172,15 +145,15 @@ func run(ctx context.Context, stdout io.Writer, test bool, root, scope string) e
 		kind, err := dedupFile(ctx, root, objectsRoot, info)
 		switch {
 		case err != nil:
-			report.record(skippedOutcome, path, info.Size, err.Error())
+			report.record(path, info.Size, err.Error())
 			failures = append(failures, fmt.Errorf("%s: %w", path, err))
 		case kind == cloned:
-			report.record(cloned, path, info.Size, "")
+			report.record(path, info.Size, "")
 		default:
-			report.record(skippedOutcome, path, info.Size, kind.String())
+			report.record(path, info.Size, string(kind))
 		}
 	}
-	report.write()
+	report.write(len(failures))
 	return errors.Join(failures...)
 }
 
@@ -193,22 +166,10 @@ func probeSupport(root string) error {
 	}
 	defer os.RemoveAll(probeDir)
 
-	// Clone from a path outside the probe directory so the clone source and
-	// destination stay on the volume being checked.
-	source, err := os.CreateTemp("", "git-drs-dedup-probe-source-")
-	if err != nil {
+	sourcePath := filepath.Join(probeDir, "source")
+	if err := os.WriteFile(sourcePath, []byte("git-drs dedup support probe"), 0o600); err != nil {
 		return fmt.Errorf("dedup: check copy-on-write support: %w", err)
 	}
-	sourcePath := source.Name()
-	defer os.Remove(sourcePath)
-	if _, err := source.WriteString("git-drs dedup support probe"); err != nil {
-		source.Close()
-		return fmt.Errorf("dedup: check copy-on-write support: %w", err)
-	}
-	if err := source.Close(); err != nil {
-		return fmt.Errorf("dedup: check copy-on-write support: %w", err)
-	}
-
 	destination := filepath.Join(probeDir, "clone")
 	if err := os.WriteFile(destination, nil, 0o600); err != nil {
 		return fmt.Errorf("dedup: check copy-on-write support: %w", err)

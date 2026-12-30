@@ -6,6 +6,6 @@ import "os"
 
 // ClonedFrom always reports distinct files on platforms without a way to
 // inspect physical block mappings.
-func ClonedFrom(_, _ string, _, _ os.FileInfo) (bool, error) {
-	return false, nil
+func ClonedFrom(_, _ string, _, _ os.FileInfo) bool {
+	return false
 }

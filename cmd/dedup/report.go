@@ -2,17 +2,12 @@ package dedup
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"sort"
-	"strings"
 
 	"github.com/calypr/git-drs/pkg/lfs"
 	"github.com/calypr/git-drs/pkg/lfs/cache"
-	"github.com/calypr/git-drs/pkg/lfs/pointer"
 )
 
 // sortedPaths returns the tracked paths in a stable order so that repeated runs
@@ -38,12 +33,10 @@ func newReport(w io.Writer) *report {
 	return &report{w: w}
 }
 
-func (r *report) record(kind outcome, path string, size int64, reason string) {
+func (r *report) record(path string, size int64, reason string) {
 	if reason == "" {
-		if kind == cloned {
-			r.cloned++
-			r.dedupBytes += size
-		}
+		r.cloned++
+		r.dedupBytes += size
 		_, _ = fmt.Fprintf(r.w, "Success: %s (Size: %d)\n", path, size)
 		return
 	}
@@ -51,13 +44,17 @@ func (r *report) record(kind outcome, path string, size int64, reason string) {
 	_, _ = fmt.Fprintf(r.w, "Skipped: %s (Size: %d): %s\n", path, size, reason)
 }
 
-func (r *report) write() {
+func (r *report) write(failed int) {
 	files := "files"
 	if r.cloned == 1 {
 		files = "file"
 	}
-	_, _ = fmt.Fprintf(r.w, "\nFinished successfully.\n  De-duplicated  size: %d bytes\n  count: %d %s, skipped: %d\n",
-		r.dedupBytes, r.cloned, files, r.skipped)
+	status := "Finished successfully."
+	if failed > 0 {
+		status = fmt.Sprintf("Finished with %d error(s).", failed)
+	}
+	_, _ = fmt.Fprintf(r.w, "\n%s\n  De-duplicated  size: %d bytes\n  count: %d %s, skipped: %d\n",
+		status, r.dedupBytes, r.cloned, files, r.skipped)
 }
 
 // reportMarker identifies the --report status of one tracked file.
@@ -116,53 +113,26 @@ func runReport(ctx context.Context, stdout io.Writer, summary bool, root, scope 
 // classify decides the --report marker for one tracked file without touching
 // the working tree.
 func classify(ctx context.Context, root, objectsRoot string, info lfs.LfsFileInfo) (reportMarker, error) {
-	oid := strings.TrimSpace(info.Oid)
-	if oid == "" {
-		return markerMissing, nil
-	}
-	objectPath, err := cachedObjectPath(objectsRoot, oid)
+	pair, result, err := inspectFile(ctx, root, objectsRoot, info)
 	if err != nil {
-		return markerMissing, nil
-	}
-	objectInfo, err := os.Stat(objectPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return markerMissing, nil
-		}
 		return 0, err
 	}
-
-	path := filepath.Join(root, filepath.FromSlash(info.Name))
-	workingInfo, err := os.Lstat(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return markerMissing, nil
-		}
-		return 0, err
-	}
-	if !workingInfo.Mode().IsRegular() {
+	switch result {
+	case missingObject:
+		return markerMissing, nil
+	case eligible:
+	default:
 		return markerModified, nil
 	}
-	cloned, err := cache.ClonedFrom(path, objectPath, workingInfo, objectInfo)
+	matches, err := cache.FileMatchesSHA256Context(ctx, pair.object, pair.checksum)
 	if err != nil {
 		return 0, err
 	}
-	if cloned {
+	if !matches {
+		return markerModified, nil
+	}
+	if cache.ClonedFrom(pair.working, pair.object, pair.workingInfo, pair.objectInfo) {
 		return markerCloned, nil
-	}
-	if workingInfo.Size() != info.Size || workingInfo.Size() != objectInfo.Size() {
-		return markerModified, nil
-	}
-	if !pointer.IsDRSURI(oid) {
-		// A DRS URI pointer names the object without a payload checksum, so the
-		// size match above is the only verification available for those.
-		match, err := cache.FileMatchesSHA256Context(ctx, path, oid)
-		if err != nil {
-			return 0, err
-		}
-		if !match {
-			return markerModified, nil
-		}
 	}
 	return markerDuplicate, nil
 }

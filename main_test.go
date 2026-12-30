@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
@@ -81,10 +82,23 @@ func TestDedupRunsNatively(t *testing.T) {
 	require.Contains(t, stderr, "unknown flag")
 	require.Empty(t, stdout)
 
+	source := filepath.Join(dir, "clone-source")
+	destination := filepath.Join(repo, "clone-destination")
+	require.NoError(t, os.WriteFile(source, []byte("clone probe"), 0o600))
+	require.NoError(t, os.WriteFile(destination, nil, 0o600))
+	cloneErr := cache.CloneFile(destination, source, 0o600)
+	require.True(t, cloneErr == nil || errors.Is(cloneErr, cache.ErrCloneUnsupported), "clone probe: %v", cloneErr)
+
 	stdout, stderr, code = run("dedup", "--test")
-	require.Equal(t, 0, code, stderr)
-	require.Contains(t, stdout, "de-duplication")
-	require.Empty(t, stderr)
+	if errors.Is(cloneErr, cache.ErrCloneUnsupported) {
+		require.Equal(t, 1, code, stderr)
+		require.Contains(t, stderr, "copy-on-write cloning is not supported")
+		require.Empty(t, stdout)
+	} else {
+		require.Equal(t, 0, code, stderr)
+		require.Contains(t, stdout, "de-duplication")
+		require.Empty(t, stderr)
+	}
 }
 func TestCLIRepositoryLogging(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "git-drs")

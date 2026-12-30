@@ -84,8 +84,33 @@ func chdir(t *testing.T, dir string) {
 	t.Cleanup(func() { _ = os.Chdir(previous) })
 }
 
+func cloneSupport(t *testing.T, repo, objectsRoot string) error {
+	t.Helper()
+	file, err := os.CreateTemp(filepath.Join(repo, "data"), ".clone-probe-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := file.Name()
+	t.Cleanup(func() { _ = os.Remove(path) })
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return cache.CloneFile(path, cacheObject(objectsRoot), 0o600)
+}
+
+func requireCloneSupport(t *testing.T, repo, objectsRoot string) {
+	t.Helper()
+	if err := cloneSupport(t, repo, objectsRoot); err != nil {
+		if errors.Is(err, cache.ErrCloneUnsupported) {
+			t.Skipf("test volume does not support file cloning: %v", err)
+		}
+		t.Fatalf("check clone support: %v", err)
+	}
+}
+
 func TestDedupFileClonesWorkingCopyAndPreservesMode(t *testing.T) {
-	repo, _ := newRepo(t, "keep.dat", 0o755)
+	repo, objectsRoot := newRepo(t, "keep.dat", 0o755)
+	requireCloneSupport(t, repo, objectsRoot)
 	chdir(t, repo)
 
 	before, err := os.Stat(filepath.Join(repo, "data", "keep.dat"))
@@ -120,6 +145,43 @@ func TestDedupFileClonesWorkingCopyAndPreservesMode(t *testing.T) {
 	}
 	if string(contents) != payload {
 		t.Fatalf("working file no longer holds the payload: %q", contents)
+	}
+}
+
+func TestDedupFileSkipsUnsupportedClone(t *testing.T) {
+	repo, objectsRoot := newRepo(t, "keep.dat", 0o755)
+	err := cloneSupport(t, repo, objectsRoot)
+	if err == nil {
+		t.Skip("test volume supports file cloning")
+	}
+	if !errors.Is(err, cache.ErrCloneUnsupported) {
+		t.Fatalf("check clone support: %v", err)
+	}
+	chdir(t, repo)
+
+	path := filepath.Join(repo, "data", "keep.dat")
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := run(context.Background(), &out, false, repo, ""); err != nil {
+		t.Fatalf("dedup: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "Skipped: data/keep.dat") ||
+		!strings.Contains(out.String(), "copy-on-write cloning is not supported") {
+		t.Fatalf("expected an unsupported-clone report:\n%s", out.String())
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) || after.Mode().Perm() != before.Mode().Perm() || string(contents) != payload {
+		t.Fatal("unsupported clone changed the working file")
 	}
 }
 
@@ -175,6 +237,7 @@ func TestDedupFileSkipsMissingObject(t *testing.T) {
 // every eligible file).
 func TestDedupFileClonesTheCachedObject(t *testing.T) {
 	repo, objectsRoot := newRepo(t, "clone.dat", 0o644)
+	requireCloneSupport(t, repo, objectsRoot)
 	chdir(t, repo)
 
 	var out bytes.Buffer
@@ -583,13 +646,11 @@ func TestReportScopedSummaryCounts(t *testing.T) {
 
 func TestDedupScopedClonesOnlyScopedFiles(t *testing.T) {
 	repo, objectsRoot := scopedRepo(t)
+	requireCloneSupport(t, repo, objectsRoot)
 	chdir(t, repo)
 
 	var out bytes.Buffer
 	if err := run(context.Background(), &out, false, repo, "data"); err != nil {
-		if errors.Is(err, cache.ErrCloneUnsupported) {
-			t.Skipf("test volume does not support file cloning: %v", err)
-		}
 		t.Fatalf("scoped dedup: %v\n%s", err, out.String())
 	}
 	if !strings.Contains(out.String(), "Success: data/keep.dat") || !strings.Contains(out.String(), "Success: data/nested/deep.dat") {
@@ -675,13 +736,11 @@ func TestResolveScopeRejectsPathOutsideRepository(t *testing.T) {
 
 func TestDedupReclonesExistingClone(t *testing.T) {
 	repo, objectsRoot := newRepo(t, "clone.dat", 0o644)
+	requireCloneSupport(t, repo, objectsRoot)
 	chdir(t, repo)
 
 	var out bytes.Buffer
 	if err := run(context.Background(), &out, false, repo, ""); err != nil {
-		if errors.Is(err, cache.ErrCloneUnsupported) {
-			t.Skipf("test volume does not support file cloning: %v", err)
-		}
 		t.Fatalf("first dedup run: %v\n%s", err, out.String())
 	}
 	if !strings.Contains(out.String(), "Success: data/clone.dat") {

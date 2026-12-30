@@ -9,10 +9,9 @@ import (
 	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/drs/terra"
 	"github.com/calypr/git-drs/pkg/git"
-	"github.com/calypr/git-drs/pkg/lfs/cache"
-
 	"github.com/calypr/git-drs/pkg/git/filter"
-
+	"github.com/calypr/git-drs/pkg/lfs/cache"
+	"github.com/calypr/git-drs/pkg/lfs/pointer"
 	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/calypr/git-drs/pkg/transfer/download"
 	"github.com/spf13/cobra"
@@ -22,11 +21,10 @@ import (
 var Cmd = &cobra.Command{
 	Use:   "smudge -- <path>",
 	Short: "Smudge a file by converting an LFS pointer to file content (invoked by git)",
-	Long: `git drs smudge reads potential LFS pointer content from stdin. If the input
-is a valid LFS pointer, it restores file content from the local LFS object cache
-or downloads it from the configured DRS remote. If no DRS remote is configured,
-the pointer is passed through unchanged. If the input is not an LFS pointer,
-content is passed through unchanged.
+	Long: `By default, git drs smudge passes input through unchanged, even when
+the local LFS cache contains the file. When hydration is enabled, it replaces
+pointers with cached content or downloads missing files from the configured
+DRS remote. Without a remote, uncached pointers pass through unchanged.
 
 This command mirrors 'git lfs smudge' and is intended to be configured as the
 git smudge filter:
@@ -51,49 +49,39 @@ func runSmudge(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("smudge: resolve LFS objects root: %w", err)
 	}
 
-	cfg, err := drs.LoadConfig()
-	if err != nil {
-		return fmt.Errorf("smudge: load config: %w", err)
-	}
-
-	remote, err := cfg.GetDefaultRemote()
-	if err != nil {
-		if errors.Is(err, drs.ErrNoDefaultRemote) {
-			logger.Debug("smudge: no default remote configured; passing through pointer", "pathname", pathname)
-			return filter.SmudgeContentWithObjectsRoot(ctx, objectsRoot, pathname, os.Stdin, os.Stdout, logger, nil)
+	downloadOnMiss := func(callCtx context.Context, oid, cachePath string) error {
+		cfg, err := drs.LoadConfig()
+		if err != nil {
+			return fmt.Errorf("smudge: load config: %w", err)
 		}
-		return fmt.Errorf("smudge: get default remote: %w", err)
-	}
 
-	drsCtx, err := drs.New(cfg, remote, logger)
-	if err != nil {
-		return fmt.Errorf("smudge: create DRS client: %w", err)
-	}
-	worktreeRoot, err := git.WorktreeRoot(ctx)
-	if err != nil {
-		return fmt.Errorf("smudge: resolve worktree root: %w", err)
-	}
-	options := download.NewOptions(cfg.Remotes[remote], objectsRoot, worktreeRoot)
+		remote, err := cfg.GetDefaultRemote()
+		if err != nil {
+			if errors.Is(err, drs.ErrNoDefaultRemote) {
+				return filter.ErrSmudgeDownloadUnavailable
+			}
+			return fmt.Errorf("smudge: get default remote: %w", err)
+		}
 
-	var downloadFn filter.SmudgeDownloadFunc
-	if !filter.ShouldSkipSmudge() {
-		var terraResolver terra.Resolver
+		drsCtx, err := drs.New(cfg, remote, logger)
+		if err != nil {
+			return fmt.Errorf("smudge: create DRS client: %w", err)
+		}
 		if drsCtx.RemoteType == drs.TerraServerType {
-			terraResolver, err = terra.New(ctx, drsCtx.Endpoint, drsCtx.HubEndpoint)
+			terraResolver, err := terra.New(callCtx, drsCtx.Endpoint, drsCtx.HubEndpoint)
 			if err != nil {
 				return fmt.Errorf("smudge: create Terra resolver: %w", err)
 			}
+			return download.TerraToCache(callCtx, terraResolver, pointer.NormalizeDRSURI(oid), cachePath)
 		}
-		downloadFn = func(callCtx context.Context, oid, cachePath string) error {
-			if terraResolver != nil {
-				if len(oid) >= 2 && oid[:2] == "//" {
-					oid = "drs:" + oid
-				}
-				return download.TerraToCache(callCtx, terraResolver, oid, cachePath)
-			}
-			return download.ToCache(download.WithResumableDownload(callCtx), drsCtx, options, oid, cachePath)
+
+		worktreeRoot, err := git.WorktreeRoot(callCtx)
+		if err != nil {
+			return fmt.Errorf("smudge: resolve worktree root: %w", err)
 		}
+		options := download.NewOptions(cfg.Remotes[remote], objectsRoot, worktreeRoot)
+		return download.ToCache(download.WithResumableDownload(callCtx), drsCtx, options, oid, cachePath)
 	}
 
-	return filter.SmudgeContentWithObjectsRoot(ctx, objectsRoot, pathname, os.Stdin, os.Stdout, logger, downloadFn)
+	return filter.SmudgeCheckout(ctx, objectsRoot, pathname, os.Stdin, os.Stdout, logger, downloadOnMiss)
 }

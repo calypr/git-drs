@@ -128,10 +128,6 @@ func makeSmudgeHandlerWithRoot(objectsRoot string, log *slog.Logger, load func(c
 	}
 	return func(ctx context.Context, req filter.FilterRequest, ptr io.Reader, dst io.Writer) error {
 		log.Debug("smudge handler invoked", "pathname", req.Pathname)
-		var downloadFn filter.SmudgeDownloadFunc
-		if !filter.ShouldSkipSmudge() {
-			downloadFn = downloadOnMiss
-		}
-		return filter.SmudgeContentWithObjectsRoot(ctx, objectsRoot, req.Pathname, ptr, dst, log, downloadFn)
+		return filter.SmudgeCheckout(ctx, objectsRoot, req.Pathname, ptr, dst, log, downloadOnMiss)
 	}
 }

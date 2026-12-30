@@ -20,6 +20,14 @@ type SmudgeDownloadFunc func(ctx context.Context, oid, cachePath string) error
 // downloader can be initialized for a cache miss.
 var ErrSmudgeDownloadUnavailable = errors.New("smudge downloader unavailable")
 
+// SmudgeCheckout passes skipped input through unchanged, even on a cache hit.
+func SmudgeCheckout(ctx context.Context, objectsRoot, pathname string, ptr io.Reader, dst io.Writer, logger *slog.Logger, download SmudgeDownloadFunc) error {
+	if ShouldSkipSmudge() {
+		return writeSmudgePassthrough(nil, ptr, dst)
+	}
+	return SmudgeContentWithObjectsRoot(ctx, objectsRoot, pathname, ptr, dst, logger, download)
+}
+
 func SmudgeContent(ctx context.Context, pathname string, ptr io.Reader, dst io.Writer, logger *slog.Logger, download SmudgeDownloadFunc) error {
 	ptrBytes, tooLarge, err := readSmudgePointer(ptr)
 	if err != nil {

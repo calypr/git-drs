@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -280,49 +281,6 @@ func TestDedupFileSkipsMissingObject(t *testing.T) {
 	}
 }
 
-// TestDedupFileClonesTheCachedObject checks the clone itself: after a run the
-// working file must hold the object bytes, no staging file may be left behind,
-// and re-running must succeed again (cloning is cheap, so dedup re-clones
-// every eligible file).
-func TestDedupFileClonesTheCachedObject(t *testing.T) {
-	repo, objectsRoot := newRepo(t, "clone.dat", 0o644)
-	requireCloneSupport(t, repo, objectsRoot)
-	chdir(t, repo)
-
-	var out bytes.Buffer
-	if err := run(context.Background(), &out, dedupMode, repo, ""); err != nil {
-		t.Fatalf("dedup: %v\n%s", err, out.String())
-	}
-	contents, err := os.ReadFile(cacheObject(objectsRoot))
-	if err != nil {
-		t.Fatalf("read cache object: %v", err)
-	}
-	hydrated, err := os.ReadFile(filepath.Join(repo, "data", "clone.dat"))
-	if err != nil {
-		t.Fatalf("read working file: %v", err)
-	}
-	if !bytes.Equal(contents, hydrated) {
-		t.Fatalf("working file does not match the cached object: %q vs %q", hydrated, contents)
-	}
-	entries, err := os.ReadDir(filepath.Join(repo, "data"))
-	if err != nil {
-		t.Fatalf("read data directory: %v", err)
-	}
-	for _, entry := range entries {
-		if strings.Contains(entry.Name(), ".git-drs-dedup-") {
-			t.Fatalf("dedup left a staging file behind: %s", entry.Name())
-		}
-	}
-
-	out.Reset()
-	if err := run(context.Background(), &out, dedupMode, repo, ""); err != nil {
-		t.Fatalf("second dedup run: %v\n%s", err, out.String())
-	}
-	if !strings.Contains(out.String(), "Success: data/clone.dat") {
-		t.Fatalf("expected the second run to re-clone the file:\n%s", out.String())
-	}
-}
-
 func TestDedupIgnoresUntrackedAndUnmanagedFiles(t *testing.T) {
 	repo, _ := newRepo(t, "tracked.dat", 0o644)
 	chdir(t, repo)
@@ -532,6 +490,9 @@ func TestReportLeavesCheckoutUntouched(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read working file: %v", err)
 	}
+	rootEntries := directoryNames(t, repo)
+	dataDir := filepath.Join(repo, "data")
+	dataEntries := directoryNames(t, dataDir)
 	var out bytes.Buffer
 	if err := run(context.Background(), &out, reportOnlyMode, repo, ""); err != nil {
 		if errors.Is(err, cache.ErrCloneUnsupported) {
@@ -546,15 +507,25 @@ func TestReportLeavesCheckoutUntouched(t *testing.T) {
 	if !bytes.Equal(before, after) {
 		t.Fatal("--report modified a working file")
 	}
-	entries, err := os.ReadDir(filepath.Join(repo, "data"))
+	if got := directoryNames(t, repo); !slices.Equal(got, rootEntries) {
+		t.Fatalf("report changed worktree root entries: got %v, want %v", got, rootEntries)
+	}
+	if got := directoryNames(t, dataDir); !slices.Equal(got, dataEntries) {
+		t.Fatalf("report changed data directory entries: got %v, want %v", got, dataEntries)
+	}
+}
+
+func directoryNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
 	if err != nil {
-		t.Fatalf("read data directory: %v", err)
+		t.Fatal(err)
 	}
-	for _, entry := range entries {
-		if strings.Contains(entry.Name(), ".git-drs-dedup-") {
-			t.Fatalf("report left a staging file behind: %s", entry.Name())
-		}
+	names := make([]string, len(entries))
+	for i, entry := range entries {
+		names[i] = entry.Name()
 	}
+	return names
 }
 
 func scopedRepo(t *testing.T) (repo, objectsRoot string) {
@@ -771,63 +742,48 @@ func TestResolveScopeRejectsPathOutsideRepository(t *testing.T) {
 }
 
 func TestDedupReclonesExistingClone(t *testing.T) {
-	repo, objectsRoot := newRepo(t, "clone.dat", 0o644)
+	const mode = 0o755
+	repo, objectsRoot := newRepo(t, "clone.dat", mode)
 	requireCloneSupport(t, repo, objectsRoot)
-	chdir(t, repo)
 
+	dir := filepath.Join(repo, "data")
+	workingPath := filepath.Join(dir, "clone.dat")
+	before := directoryNames(t, dir)
 	var out bytes.Buffer
-	if err := run(context.Background(), &out, dedupMode, repo, ""); err != nil {
-		t.Fatalf("first dedup run: %v\n%s", err, out.String())
-	}
-	if !strings.Contains(out.String(), "Success: data/clone.dat") {
-		t.Fatalf("expected the first run to clone the file:\n%s", out.String())
-	}
-
-	// Cloning is cheap, so dedup clones every eligible file even when it is
-	// already a clone; the second run must succeed again and preserve both
-	// the contents and the mode.
-	workingPath := filepath.Join(repo, "data", "clone.dat")
-	infoBefore, err := os.Lstat(workingPath)
-	if err != nil {
-		t.Fatalf("stat working file: %v", err)
-	}
-	contentsBefore, err := os.ReadFile(workingPath)
-	if err != nil {
-		t.Fatalf("read working file: %v", err)
-	}
-	objectContents, err := os.ReadFile(cacheObject(objectsRoot))
-	if err != nil {
-		t.Fatalf("read cache object: %v", err)
-	}
-
-	out.Reset()
-	if err := run(context.Background(), &out, dedupMode, repo, ""); err != nil {
-		t.Fatalf("second dedup run: %v\n%s", err, out.String())
-	}
-	if !strings.Contains(out.String(), "Success: data/clone.dat") {
-		t.Fatalf("expected the second run to re-clone the file:\n%s", out.String())
-	}
-
-	infoAfter, err := os.Lstat(workingPath)
-	if err != nil {
-		t.Fatalf("stat working file after re-clone: %v", err)
-	}
-	if infoAfter.Mode().Perm() != infoBefore.Mode().Perm() {
-		t.Fatalf("re-clone changed the mode: %v -> %v", infoBefore.Mode().Perm(), infoAfter.Mode().Perm())
-	}
-	contentsAfter, err := os.ReadFile(workingPath)
-	if err != nil {
-		t.Fatalf("read working file after re-clone: %v", err)
-	}
-	if !bytes.Equal(contentsAfter, contentsBefore) || !bytes.Equal(contentsAfter, objectContents) {
-		t.Fatal("re-clone changed the file contents")
+	for attempt := 1; attempt <= 2; attempt++ {
+		out.Reset()
+		if err := run(t.Context(), &out, dedupMode, repo, ""); err != nil {
+			t.Fatalf("dedup run %d: %v\n%s", attempt, err, out.String())
+		}
+		if !strings.Contains(out.String(), "Success: data/clone.dat") {
+			t.Fatalf("dedup run %d must clone the file:\n%s", attempt, out.String())
+		}
+		info, err := os.Stat(workingPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != mode {
+			t.Fatalf("dedup run %d: mode = %v, want %v", attempt, got, os.FileMode(mode))
+		}
+		for _, path := range []string{workingPath, cacheObject(objectsRoot)} {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(data) != payload {
+				t.Fatalf("dedup run %d: %s = %q, want %q", attempt, path, data, payload)
+			}
+		}
+		if got := directoryNames(t, dir); !slices.Equal(got, before) {
+			t.Fatalf("dedup run %d changed directory entries: got %v, want %v", attempt, got, before)
+		}
 	}
 
 	out.Reset()
-	if err := run(context.Background(), &out, reportOnlyMode, repo, ""); err != nil {
+	if err := run(t.Context(), &out, reportOnlyMode, repo, ""); err != nil {
 		t.Fatalf("report after clone: %v\n%s", err, out.String())
 	}
-	if !strings.HasPrefix(strings.TrimSpace(out.String()), "c data/clone.dat") {
-		t.Fatalf("expected the c marker after cloning:\n%s", out.String())
+	if got := strings.TrimSpace(out.String()); got != "c data/clone.dat" {
+		t.Fatalf("report after clone = %q, want the clone marker", got)
 	}
 }

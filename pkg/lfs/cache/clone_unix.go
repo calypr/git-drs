@@ -87,6 +87,48 @@ func CloneFile(path, src string, mode os.FileMode) error {
 	return nil
 }
 
+// CloneFileOverwrite replaces path with a copy-on-write clone of src,
+// preserving the permission bits of the file already at path. The clone is
+// staged next to the destination and renamed into place, so a failed clone
+// leaves the original file untouched. Cloning is cheap, so callers that only
+// need the file deduplicated can use this without first checking whether it
+// already is a clone.
+func CloneFileOverwrite(path, src string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
+	}
+	source, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	sourceInfo, err := source.Stat()
+	if err != nil {
+		return err
+	}
+	if !sourceInfo.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", src)
+	}
+
+	staged, err := stageClone(source, sourceInfo, path)
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(staged, info.Mode().Perm()); err != nil {
+		_ = os.Remove(staged)
+		return fmt.Errorf("set clone mode: %w", err)
+	}
+	if err := os.Rename(staged, path); err != nil {
+		_ = os.Remove(staged)
+		return fmt.Errorf("replace %s: %w", path, err)
+	}
+	return nil
+}
+
 // stageClone creates a copy-on-write clone of source at a temporary path in the
 // directory holding path. The macOS clone syscall refuses an existing target,
 // so the staging name is retried until a free one is found.

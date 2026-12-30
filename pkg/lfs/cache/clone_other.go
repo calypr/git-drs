@@ -21,3 +21,9 @@ func TryCloneTempFromPath(_, _ string) (*os.File, func()) {
 func CloneFile(string, string, os.FileMode) error {
 	return fmt.Errorf("%w: unsupported platform", ErrCloneUnsupported)
 }
+
+// CloneFileOverwrite reports that this platform cannot create
+// copy-on-write clones.
+func CloneFileOverwrite(string, string) error {
+	return fmt.Errorf("%w: unsupported platform", ErrCloneUnsupported)
+}

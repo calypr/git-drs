@@ -19,8 +19,6 @@ type outcome int
 const (
 	// cloned means the working file is now a copy-on-write clone of its object.
 	cloned outcome = iota
-	// alreadyCloned means the working file already is its cached object.
-	alreadyCloned
 	// missingObject means the cache holds no object for the pointer.
 	missingObject
 	// altered means the working file no longer matches its pointer.
@@ -35,8 +33,6 @@ func (o outcome) String() string {
 	switch o {
 	case cloned:
 		return "cloned"
-	case alreadyCloned:
-		return "already a clone of the cached object"
 	case missingObject:
 		return "Git LFS object file does not exist"
 	case altered:
@@ -51,14 +47,16 @@ func (o outcome) String() string {
 }
 
 // dedupFile re-creates one working file as a clone of its cached LFS object.
-// The returned outcome describes a skip; a non-nil error is reported as a
-// failure and aborts nothing else.
+// Cloning is cheap, so every eligible file is cloned even if it already is a
+// clone (the way git-lfs dedup behaves); --report is where already-cloned
+// files are identified. The returned outcome describes a skip; a non-nil
+// error is reported as a failure and aborts nothing else.
 func dedupFile(ctx context.Context, root, objectsRoot string, info lfs.LfsFileInfo) (outcome, error) {
 	oid := strings.TrimSpace(info.Oid)
 	if oid == "" {
 		return missingObject, nil
 	}
-	objectPath, err := cache.ObjectPath(objectsRoot, oid)
+	objectPath, err := cachedObjectPath(objectsRoot, oid)
 	if err != nil {
 		return missingObject, err
 	}
@@ -82,9 +80,6 @@ func dedupFile(ctx context.Context, root, objectsRoot string, info lfs.LfsFileIn
 		// Symlinks and other special files are not payload containers.
 		return skippedOutcome, nil
 	}
-	if sameFile(workingInfo, objectInfo) {
-		return alreadyCloned, nil
-	}
 	if workingInfo.Size() != info.Size || workingInfo.Size() != objectInfo.Size() {
 		return altered, nil
 	}
@@ -99,7 +94,7 @@ func dedupFile(ctx context.Context, root, objectsRoot string, info lfs.LfsFileIn
 			return altered, nil
 		}
 	}
-	if err := cache.CloneFile(path, objectPath, workingInfo.Mode()); err != nil {
+	if err := cache.CloneFileOverwrite(path, objectPath); err != nil {
 		if errors.Is(err, cache.ErrCloneUnsupported) {
 			return unsupported, nil
 		}

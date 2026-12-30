@@ -71,11 +71,49 @@ git drs dedup --test
 git drs dedup
 ```
 
+Pass a path as the first argument to limit the run to the tracked files under
+that directory, recursively. The path may be absolute or relative to the
+current directory; the whole checkout is scanned when no path is given. Paths
+that escape the repository are rejected.
+
+```bash
+git drs dedup data/samples
+git drs dedup --report --summary data
+```
+
 Use `--test` or `-t` to check whether the platform and file system support
 copy-on-write cloning without touching any working files. The command reports
 each working file it clones and each file it skips, then summarizes the count
-and total bytes. Files are skipped, not modified, when their contents no longer
-match their pointer, when the cache holds no object for them, or when the file
-system cannot create clones. macOS and Linux file systems with copy-on-write
-cloning are supported; other platforms report that de-duplication is
-unsupported.
+and total bytes. Cloning is cheap, so every tracked file whose contents match
+its pointer is cloned, even when it already is a clone; use `--report` to see
+which files are already clones. Files are skipped, not modified, when their
+contents no longer match their pointer, when the cache holds no object for
+them, or when the file system cannot create clones. macOS and Linux file
+systems with copy-on-write cloning are supported; other platforms report that
+de-duplication is unsupported.
+
+Use `--report` to scan without touching any working file and list every
+tracked file with a status marker:
+
+```bash
+git drs dedup --report
+git drs dedup --report --summary
+```
+
+Each line prints one marker and the file path:
+
+- `c` — the working file is already a clone of its cache object. Clones are
+  recognised by their shared physical blocks (on macOS and on Linux file
+  systems that support reflinks), not by file identity, so an already-cloned
+  file is reported even after its inode has changed. `git drs dedup`
+  re-clones such files anyway, because cloning is cheap.
+- `d` — the working file matches its pointer and cache object, so it is a
+  candidate for deduplication.
+- `m` — the working file has been modified, or the cache object has a
+  different size, so it cannot be safely deduplicated.
+- `?` — the cache holds no object for the file.
+
+`--report` always exits successfully when the scan completes and prints the
+same unsupported-platform message as `--test` when deduplication is not
+possible. Add `--summary` to print one line with per-marker counts after the
+file list; `--summary` requires `--report`.

@@ -5,6 +5,7 @@ package cache
 import (
 	"os"
 	"slices"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -69,4 +70,8 @@ func sharedBlocks(path string) []blockRange {
 		}
 		start = next
 	}
+}
+
+func cacheChangeTime(stat *syscall.Stat_t) int64 {
+	return int64(stat.Ctim.Sec)*1e9 + int64(stat.Ctim.Nsec)
 }

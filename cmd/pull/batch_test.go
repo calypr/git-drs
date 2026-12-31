@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/git/filter"
 	"github.com/calypr/git-drs/pkg/lfs/cache"
@@ -331,7 +332,9 @@ func TestPullHydratesCompletedBatchBeforeLaterFailure(t *testing.T) {
 			if err := os.WriteFile(pending.cachePath, payload, 0o600); err != nil {
 				return err
 			}
-			rememberVerifiedPath(pending.cachePath, pending.file)
+			if state, err := pending.object.Inspect(ctx, pending.cachePath); err != nil || !state.Complete {
+				return fmt.Errorf("test payload did not verify: %v", err)
+			}
 			if err := session.finishObject(ctx, pending, pullDownloadResult{}); err != nil {
 				return err
 			}
@@ -368,14 +371,16 @@ func TestPullHydratesCompletedBatchBeforeLaterFailure(t *testing.T) {
 func TestPullHydratesVerifiedCacheWithoutConnecting(t *testing.T) {
 	gitDRS := buildGitDRSBinaryForTest(t)
 	for _, tc := range []struct {
-		name     string
-		terra    bool
-		drsURI   bool
-		route    string
-		mixed    bool
-		wantMode os.FileMode
+		name        string
+		terra       bool
+		drsURI      bool
+		route       string
+		mixed       bool
+		placeholder bool
+		wantMode    os.FileMode
 	}{
 		{name: "no configured remote", wantMode: 0o644},
+		{name: "cached placeholder on repeat pull", placeholder: true, wantMode: 0o644},
 		{name: "configured Terra remote", terra: true, wantMode: 0o444},
 		{name: "cached DRS reference on Terra", terra: true, drsURI: true, wantMode: 0o444},
 		{name: "read-only reference with no configured remote", drsURI: true, route: "drs=ro", wantMode: 0o444},
@@ -410,6 +415,15 @@ func TestPullHydratesVerifiedCacheWithoutConnecting(t *testing.T) {
 			payload := []byte("verified cached bytes")
 			oid := fmt.Sprintf("%x", sha256.Sum256(payload))
 			ptr := pointer.FormatLFS(oid, int64(len(payload)))
+			if tc.placeholder {
+				checksum := oid
+				oid = strings.Repeat("a", 64)
+				ptr = pointer.FormatLFS(oid, int64(len(payload))) + pointer.PlaceholderMarker + oid + "\n"
+				obj := &drsapi.DrsObject{Id: "placeholder", Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: checksum}}}
+				if err := record.WriteObject(git.DRSObjectsPath, obj, oid); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.drsURI {
 				const uri = "drs://example.invalid/object"
 				ptr = fmt.Sprintf("version https://calypr.github.io/spec/v1\noid %s\nsize %d\nsha256 %s\n", uri, len(payload), oid)
@@ -485,6 +499,20 @@ func TestPullHydratesVerifiedCacheWithoutConnecting(t *testing.T) {
 			}
 			if got := runGitOutputTest(t, repo, "status", "--porcelain"); got != "" {
 				t.Fatalf("Git reported changes after hydration: %s", got)
+			}
+			if tc.placeholder {
+				tracePath := filepath.Join(t.TempDir(), "git-trace")
+				t.Setenv("GIT_TRACE", tracePath)
+				if err := Cmd.RunE(Cmd, nil); err != nil || connections != 0 {
+					t.Fatalf("repeat pull error = %v, remote connections = %d", err, connections)
+				}
+				trace, err := os.ReadFile(tracePath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if bytes.Contains(trace, []byte("git add --pathspec-from-file")) {
+					t.Fatal("repeat pull ran checkout and index refresh for an already hydrated placeholder")
+				}
 			}
 		})
 	}

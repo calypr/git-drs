@@ -47,6 +47,10 @@ func TestCachedVerificationSkipsUnchangedFileAndRejectsModification(t *testing.T
 	if err := os.WriteFile(path, content, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	modified := time.Unix(1700000000, 0)
+	if err := os.Chtimes(path, modified, modified); err != nil {
+		t.Fatal(err)
+	}
 	state, err := file.Inspect(t.Context(), path)
 	if err != nil || !state.Complete {
 		t.Fatalf("first verification = %+v, %v", state, err)
@@ -57,11 +61,17 @@ func TestCachedVerificationSkipsUnchangedFileAndRejectsModification(t *testing.T
 	if err := os.WriteFile(path, []byte("corrupt content!"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	modified := state.Info.ModTime().Add(2 * time.Second)
 	if err := os.Chtimes(path, modified, modified); err != nil {
 		t.Fatal(err)
 	}
-	if info, err := os.Stat(path); err != nil || file.hasVerification(path, info) {
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(state.Info.ModTime()) || !os.SameFile(info, state.Info) || info.Size() != state.Info.Size() {
+		t.Fatal("rewrite did not preserve the original receipt's file identity")
+	}
+	if file.hasVerification(path, info) || state.MatchesVerifiedFile(info, file.SHA256) {
 		t.Fatal("modified cache retained its verification")
 	}
 	state, err = file.Inspect(t.Context(), path)

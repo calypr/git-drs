@@ -31,8 +31,9 @@ func ObjectFromPointer(p pointer.Pointer) (Object, error) {
 }
 
 type ObjectState struct {
-	Info     os.FileInfo
-	Complete bool
+	Info           os.FileInfo
+	Complete       bool
+	verifiedSHA256 string
 }
 
 func (s ObjectState) Changed(path string) (bool, error) {
@@ -43,8 +44,31 @@ func (s ObjectState) Changed(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return s.Info == nil || !os.SameFile(info, s.Info) || info.Size() != s.Info.Size() ||
-		!info.ModTime().Equal(s.Info.ModTime()), nil
+	return !s.sameFile(info), nil
+}
+
+func sameFileAndModTime(before, after os.FileInfo) bool {
+	return before != nil && after != nil && os.SameFile(before, after) &&
+		before.Size() == after.Size() && before.ModTime().Equal(after.ModTime())
+}
+
+func (s ObjectState) sameFile(info os.FileInfo) bool {
+	if !sameFileAndModTime(s.Info, info) {
+		return false
+	}
+	_, _, before := cacheFileIdentity(s.Info)
+	_, _, after := cacheFileIdentity(info)
+	return before == after
+}
+
+// MatchesVerifiedFile checks that an open file still matches the inspected
+// snapshot and was checked against the requested checksum.
+func (s ObjectState) MatchesVerifiedFile(info os.FileInfo, checksum string) bool {
+	if checksum == "" || s.verifiedSHA256 != checksum || !s.sameFile(info) {
+		return false
+	}
+	_, inode, _ := cacheFileIdentity(info)
+	return inode != 0
 }
 
 // Inspect checks the payload and its transfer checkpoint before reusing a
@@ -76,6 +100,7 @@ func (o Object) InspectWithProgress(ctx context.Context, path string, onProgress
 	want := o.SHA256
 	if want == "" || o.hasVerification(path, info) {
 		state.Complete = true
+		state.verifiedSHA256 = want
 		return state, nil
 	}
 	src, err := os.Open(path)
@@ -87,7 +112,7 @@ func (o Object) InspectWithProgress(ctx context.Context, path string, onProgress
 	if err != nil {
 		return state, err
 	}
-	if !os.SameFile(info, opened) || !opened.Mode().IsRegular() {
+	if !state.sameFile(opened) || !opened.Mode().IsRegular() {
 		return state, nil
 	}
 	hasher := sha256.New()
@@ -111,6 +136,7 @@ func (o Object) InspectWithProgress(ctx context.Context, path string, onProgress
 	}
 	state.Complete = n == info.Size() && hex.EncodeToString(hasher.Sum(nil)) == want
 	if state.Complete {
+		state.verifiedSHA256 = want
 		o.RememberVerified(path, info)
 	}
 	return state, nil
@@ -138,6 +164,7 @@ type verification struct {
 	SHA256     string `json:"sha256"`
 	Size       int64  `json:"size"`
 	ModifiedNS int64  `json:"modified_ns"`
+	ChangedNS  int64  `json:"changed_ns"`
 	Device     uint64 `json:"device"`
 	Inode      uint64 `json:"inode"`
 }
@@ -145,9 +172,9 @@ type verification struct {
 func verificationPath(path string) string { return path + ".git-drs-verified.json" }
 
 func (o Object) verification(info os.FileInfo) verification {
-	device, inode := cacheFileIdentity(info)
-	return verification{Version: 1, OID: o.OID, SHA256: o.SHA256, Size: o.Size,
-		ModifiedNS: info.ModTime().UnixNano(), Device: device, Inode: inode}
+	device, inode, changed := cacheFileIdentity(info)
+	return verification{Version: 2, OID: o.OID, SHA256: o.SHA256, Size: o.Size,
+		ModifiedNS: info.ModTime().UnixNano(), ChangedNS: changed, Device: device, Inode: inode}
 }
 
 func (o Object) hasVerification(path string, info os.FileInfo) bool {

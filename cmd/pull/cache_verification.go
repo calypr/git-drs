@@ -2,7 +2,6 @@ package pull
 
 import (
 	"fmt"
-	"os"
 
 	"github.com/calypr/git-drs/pkg/lfs/cache"
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
@@ -18,14 +17,4 @@ func (file pointerFile) cacheObject() (cache.Object, error) {
 		return cache.Object{}, fmt.Errorf("invalid pointer for %s: %w", file.Name, err)
 	}
 	return object, nil
-}
-
-func rememberVerifiedPath(path string, file pointerFile) {
-	object, err := file.cacheObject()
-	if err != nil {
-		return
-	}
-	if info, err := os.Stat(path); err == nil {
-		object.RememberVerified(path, info)
-	}
 }

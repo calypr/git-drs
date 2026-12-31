@@ -88,12 +88,20 @@ func (o Object) Publish(ctx context.Context, path string, onProgress func(int64)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if changed, err := state.Changed(stage); err != nil {
+		return err
+	} else if changed {
+		return fmt.Errorf("staged cache object changed before publication")
+	}
 	if err := InstallDownload(stage, path); err != nil {
 		return err
 	}
 	_ = os.Remove(stage + checkpointSuffix)
 	_ = os.Remove(verificationPath(stage))
-	o.RememberVerified(path, state.Info)
+	// Rename can update ctime. Bind the receipt to the installed inode.
+	if info, err := os.Stat(path); err == nil && sameFileAndModTime(state.Info, info) {
+		o.RememberVerified(path, info)
+	}
 	return nil
 }
 

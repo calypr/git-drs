@@ -183,7 +183,8 @@ var Cmd = &cobra.Command{
 			return err
 		}
 		cachedPlaceholders := hasPlaceholderPointer(plan.cachedFiles)
-		if !cachedPlaceholders && len(plan.pendingDownloads) == 0 && alreadyHydratedInGit(ctx, pointers, worktreeRoot) {
+		alreadyHydrated := len(plan.pendingDownloads) == 0 && alreadyHydratedInGit(ctx, pointers, worktreeRoot)
+		if alreadyHydrated && !cachedPlaceholders {
 			for _, file := range pointers {
 				progress.OnCompleted(toPullFile(file))
 			}
@@ -246,13 +247,15 @@ var Cmd = &cobra.Command{
 
 		if len(localCached) > 0 {
 			progress.OnStage("Restoring files from the local cache")
-			if err := finishCachedPullFiles(ctx, nil, localCached, progress, objectsRoot, gitPaths.DRSObjectsDir(), worktreeRoot, readOnly); err != nil {
+			if err := finishCachedPullFiles(ctx, nil, localCached, progress, objectsRoot, gitPaths.DRSObjectsDir(), worktreeRoot, readOnly, alreadyHydrated); err != nil {
 				return err
 			}
 		}
 		if len(plan.worktreeFiles) > 0 {
-			if err := refreshPullFiles(ctx, progress, worktreeRoot, plan.worktreeFiles, plan.worktreeReceipts); err != nil {
-				return err
+			if !alreadyHydrated {
+				if err := refreshPullFiles(ctx, progress, worktreeRoot, plan.worktreeFiles, plan.worktreeReceipts); err != nil {
+					return err
+				}
 			}
 			for _, file := range plan.worktreeFiles {
 				progress.OnCompleted(toPullFile(file))
@@ -274,7 +277,7 @@ var Cmd = &cobra.Command{
 		readOnly = drsCtx.IsReadOnly()
 		if len(cachedNeedingMetadata) > 0 {
 			progress.OnStage("Restoring files from the local cache")
-			if err := finishCachedPullFiles(ctx, drsCtx, cachedNeedingMetadata, progress, objectsRoot, gitPaths.DRSObjectsDir(), worktreeRoot, readOnly); err != nil {
+			if err := finishCachedPullFiles(ctx, drsCtx, cachedNeedingMetadata, progress, objectsRoot, gitPaths.DRSObjectsDir(), worktreeRoot, readOnly, alreadyHydrated); err != nil {
 				return err
 			}
 		}
@@ -476,16 +479,18 @@ func filesForPendingPulls(byOID map[string][]pointerFile, pending []pendingPullD
 	return selected
 }
 
-func finishCachedPullFiles(ctx context.Context, drsCtx *drs.Connection, files []pointerFile, progress *transferprogress.PullProgressRenderer, objectsRoot, drsObjectsRoot, worktreeRoot string, readOnly bool) error {
+func finishCachedPullFiles(ctx context.Context, drsCtx *drs.Connection, files []pointerFile, progress *transferprogress.PullProgressRenderer, objectsRoot, drsObjectsRoot, worktreeRoot string, readOnly, alreadyHydrated bool) error {
 	if err := savePlaceholderChecksums(ctx, drsCtx, files, nil, objectsRoot, drsObjectsRoot); err != nil {
 		return err
 	}
-	receipts, err := checkoutDownloadedFiles(ctx, files, progress, readOnly, objectsRoot)
-	if err != nil {
-		return err
-	}
-	if err := refreshPullFiles(ctx, progress, worktreeRoot, files, receipts); err != nil {
-		return err
+	if !alreadyHydrated {
+		receipts, err := checkoutDownloadedFiles(ctx, files, progress, readOnly, objectsRoot)
+		if err != nil {
+			return err
+		}
+		if err := refreshPullFiles(ctx, progress, worktreeRoot, files, receipts); err != nil {
+			return err
+		}
 	}
 	for _, file := range files {
 		progress.OnCompleted(toPullFile(file))

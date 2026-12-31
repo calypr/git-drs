@@ -190,7 +190,7 @@ func checkoutWithIndexedPointers(ctx context.Context, files []pointerFile, progr
 		if err != nil {
 			return nil, fmt.Errorf("failed to read cached object %s: %w", srcPath, err)
 		}
-		receipt, hasReceipt, err := replaceCheckoutFile(ctx, dstPath, src, f, mode, func(n int64) { progress.OnCheckoutProgress(f.Name, n) })
+		receipt, hasReceipt, err := replaceCheckoutFile(ctx, dstPath, src, f, state, mode, func(n int64) { progress.OnCheckoutProgress(f.Name, n) })
 		if err != nil {
 			return nil, fmt.Errorf("failed to checkout %s: %w", f.Name, err)
 		}
@@ -290,7 +290,7 @@ func (w *checkoutProgressWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func replaceCheckoutFile(ctx context.Context, dstPath string, src io.ReadCloser, pointer pointerFile, mode os.FileMode, onProgress func(int64)) (filter.IndexRefreshReceipt, bool, error) {
+func replaceCheckoutFile(ctx context.Context, dstPath string, src io.ReadCloser, pointer pointerFile, verified cache.ObjectState, mode os.FileMode, onProgress func(int64)) (filter.IndexRefreshReceipt, bool, error) {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 	defer func() {
@@ -301,13 +301,23 @@ func replaceCheckoutFile(ctx context.Context, dstPath string, src io.ReadCloser,
 	if err := ctx.Err(); err != nil {
 		return filter.IndexRefreshReceipt{}, false, err
 	}
+	expectedSHA, err := pointer.pointer().ExpectedSHA256()
+	if err != nil {
+		return filter.IndexRefreshReceipt{}, false, err
+	}
 	dir := filepath.Dir(dstPath)
 	hasher := sha256.New()
 	var stage *os.File
 	var cleanup func()
+	useVerifiedClone := false
 	if file, ok := src.(*os.File); ok {
 		if offset, err := file.Seek(0, io.SeekCurrent); err == nil && offset == 0 {
 			stage, cleanup = cache.TryCloneTemp(file, dir)
+			if stage != nil && expectedSHA != "" {
+				if after, err := file.Stat(); err == nil {
+					useVerifiedClone = verified.MatchesVerifiedFile(after, expectedSHA)
+				}
+			}
 		}
 	}
 	var read io.Reader = src
@@ -325,8 +335,19 @@ func replaceCheckoutFile(ctx context.Context, dstPath string, src io.ReadCloser,
 		write = io.MultiWriter(stage, hasher)
 	}
 	stagePath := stage.Name()
-	writer := &checkoutProgressWriter{ctx: ctx, dst: write, onProgress: onProgress}
-	copied, err := io.Copy(writer, read)
+	var copied int64
+	actual := expectedSHA
+	if useVerifiedClone {
+		var info os.FileInfo
+		info, err = stage.Stat()
+		if err == nil {
+			copied = info.Size()
+		}
+	} else {
+		writer := &checkoutProgressWriter{ctx: ctx, dst: write, onProgress: onProgress}
+		copied, err = io.Copy(writer, read)
+		actual = hex.EncodeToString(hasher.Sum(nil))
+	}
 	if err != nil {
 		stage.Close()
 		return filter.IndexRefreshReceipt{}, false, err
@@ -343,11 +364,6 @@ func replaceCheckoutFile(ctx context.Context, dstPath string, src io.ReadCloser,
 	src = nil
 	if pointer.Size >= 0 && copied != pointer.Size {
 		return filter.IndexRefreshReceipt{}, false, fmt.Errorf("checkout size mismatch: expected %d, got %d", pointer.Size, copied)
-	}
-	actual := hex.EncodeToString(hasher.Sum(nil))
-	expectedSHA, err := pointer.pointer().ExpectedSHA256()
-	if err != nil {
-		return filter.IndexRefreshReceipt{}, false, err
 	}
 	if expectedSHA != "" && actual != expectedSHA {
 		return filter.IndexRefreshReceipt{}, false, fmt.Errorf("checkout sha256 mismatch: expected %s, got %s", expectedSHA, actual)

@@ -5,6 +5,7 @@ package cache
 import (
 	"encoding/binary"
 	"os"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -47,4 +48,8 @@ func physicalRange(file *os.File, offset, length int64) (address, contiguous int
 		return -1, 0
 	}
 	return int64(binary.NativeEndian.Uint64(query[12:20])), int64(binary.NativeEndian.Uint64(query[4:12]))
+}
+
+func cacheChangeTime(stat *syscall.Stat_t) int64 {
+	return int64(stat.Ctimespec.Sec)*1e9 + int64(stat.Ctimespec.Nsec)
 }

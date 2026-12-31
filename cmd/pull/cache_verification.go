@@ -20,11 +20,6 @@ func (file pointerFile) cacheObject() (cache.Object, error) {
 	return object, nil
 }
 
-func expectedPointerSHA256(file pointerFile) string {
-	checksum, _ := file.pointer().ExpectedSHA256()
-	return checksum
-}
-
 func rememberVerifiedPath(path string, file pointerFile) {
 	object, err := file.cacheObject()
 	if err != nil {

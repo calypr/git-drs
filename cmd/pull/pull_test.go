@@ -36,6 +36,7 @@ import (
 	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/lfs"
 	"github.com/calypr/git-drs/pkg/lfs/cache"
+	gitpointer "github.com/calypr/git-drs/pkg/lfs/pointer"
 
 	"github.com/calypr/git-drs/pkg/git/filter"
 
@@ -204,6 +205,17 @@ func TestPullPlanRejectsConflictingPointerChecksum(t *testing.T) {
 	_, err := planPullSources(t.Context(), dir, dir, []pointerFile{file})
 	if err == nil || !strings.Contains(err.Error(), "conflicts with SHA-256 object ID") {
 		t.Fatalf("pull plan error = %v; want pointer validation error", err)
+	}
+}
+
+func TestPullWorktreeReuseRejectsConflictingPointerChecksum(t *testing.T) {
+	file := pointerFile{Name: "data.bin", Oid: strings.Repeat("a", 64), Size: 7, SHA256: strings.Repeat("b", 64)}
+	_, err := verifiedHydratedWorktreeReceipts(t.Context(), t.TempDir(), []pointerFile{file})
+	if err == nil || !strings.Contains(err.Error(), "conflicts with SHA-256 object ID") {
+		t.Fatalf("worktree reuse error = %v; want pointer validation error", err)
+	}
+	if checkoutPointerBytesMatch([]byte(gitpointer.FormatLFS(file.Oid, file.Size)), file) {
+		t.Fatal("a pointer with conflicting checksums matched the checkout")
 	}
 }
 

@@ -208,9 +208,18 @@ func checkoutWithIndexedPointers(ctx context.Context, files []pointerFile, progr
 // indexed pointer still matches before allowing an index refresh.
 func verifiedHydratedWorktreeReceipts(ctx context.Context, worktreeRoot string, files []pointerFile) (map[string]filter.IndexRefreshReceipt, error) {
 	paths := make([]string, 0, len(files))
+	checksums := make(map[string]string, len(files))
 	for _, file := range files {
-		if file.Name != "" && expectedPointerSHA256(file) != "" {
+		if file.Name == "" {
+			continue
+		}
+		checksum, err := file.pointer().ExpectedSHA256()
+		if err != nil {
+			return nil, fmt.Errorf("invalid pointer for %s: %w", file.Name, err)
+		}
+		if checksum != "" {
 			paths = append(paths, file.Name)
+			checksums[file.Name] = checksum
 		}
 	}
 	receipts := make(map[string]filter.IndexRefreshReceipt, len(paths))
@@ -225,7 +234,7 @@ func verifiedHydratedWorktreeReceipts(ctx context.Context, worktreeRoot string, 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		expected := expectedPointerSHA256(file)
+		expected := checksums[file.Name]
 		if expected == "" {
 			continue
 		}
@@ -434,7 +443,11 @@ func checkoutPointerBytesMatch(content []byte, file pointerFile) bool {
 	} else if !strings.EqualFold(hash.NormalizeChecksum(oid), hash.NormalizeChecksum(wantOID)) {
 		return false
 	}
-	if wantSHA := expectedPointerSHA256(file); wantSHA != "" {
+	wantSHA, err := file.pointer().ExpectedSHA256()
+	if err != nil {
+		return false
+	}
+	if wantSHA != "" {
 		for _, line := range strings.Split(string(content), "\n") {
 			fields := strings.Fields(line)
 			if len(fields) == 2 && strings.EqualFold(fields[0], "sha256") && !strings.EqualFold(hash.NormalizeChecksum(fields[1]), hash.NormalizeChecksum(wantSHA)) {

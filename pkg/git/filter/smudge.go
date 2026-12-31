@@ -112,7 +112,7 @@ func smudgeContentBytes(ctx context.Context, objectsRoot, pathname string, ptrBy
 		return fmt.Errorf("smudge: resolve cache path: %w", err)
 	}
 
-	state, validateErr := object.Inspect(ctx, cachePath)
+	state, validateErr := object.InspectAndRecover(ctx, cachePath)
 	if validateErr == nil && state.Complete {
 		return copyObjectToWriter(cachePath, dst)
 	}

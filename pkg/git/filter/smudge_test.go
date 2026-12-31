@@ -180,6 +180,55 @@ func TestSmudgeLeavesPreallocatedUnfinishedObjectAsPointer(t *testing.T) {
 	}
 }
 
+func TestSmudgeRecoversVerifiedCacheWithoutDownloader(t *testing.T) {
+	const payload = "payload"
+	for _, tc := range []struct {
+		name   string
+		staged bool
+		bytes  string
+		want   string
+	}{
+		{name: "completed stage", staged: true, bytes: payload, want: payload},
+		{name: "stale checkpoint", bytes: payload, want: payload},
+		{name: "same-size corrupt stage", staged: true, bytes: "corrupt"},
+		{name: "same-size corrupt canonical file", bytes: "corrupt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			oid := checksumForTestContent(payload)
+			path, err := cache.ObjectPath(root, oid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := path
+			if tc.staged {
+				target = cache.StagePath(path)
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(target, []byte(tc.bytes), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			checkpoint := fmt.Sprintf(`{"identity":"git-drs:sha256:%s","size":%d,"complete":%t}`, oid, len(payload), tc.staged)
+			if err := os.WriteFile(target+".syfon-download.json", []byte(checkpoint), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ptr := gitpointer.FormatLFS(oid, int64(len(payload)))
+			want := tc.want
+			if want == "" {
+				want = ptr
+			}
+
+			var out bytes.Buffer
+			err = SmudgeContentWithObjectsRoot(t.Context(), root, "file.bin", strings.NewReader(ptr), &out, nil, nil)
+			if err != nil || out.String() != want {
+				t.Fatalf("smudge = %q, %v; want %q", &out, err, want)
+			}
+		})
+	}
+}
+
 func TestSmudgeRetainsInterruptedDownloadOutsideCanonicalCache(t *testing.T) {
 	const payload = "interrupted payload"
 	oid := checksumForTestContent(payload)

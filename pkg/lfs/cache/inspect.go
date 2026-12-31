@@ -79,6 +79,10 @@ func (o Object) Inspect(ctx context.Context, path string) (ObjectState, error) {
 
 // InspectWithProgress reports bytes hashed when a fresh verification is needed.
 func (o Object) InspectWithProgress(ctx context.Context, path string, onProgress func(int64)) (ObjectState, error) {
+	return o.inspect(ctx, path, onProgress, false)
+}
+
+func (o Object) inspect(ctx context.Context, path string, onProgress func(int64), verifyWithCheckpoint bool) (ObjectState, error) {
 	var state ObjectState
 	if err := ctx.Err(); err != nil {
 		return state, err
@@ -94,11 +98,11 @@ func (o Object) InspectWithProgress(ctx context.Context, path string, onProgress
 	if !info.Mode().IsRegular() {
 		return state, fmt.Errorf("cached object path is not a regular file: %s", path)
 	}
-	if (o.Size >= 0 && info.Size() != o.Size) || IncompleteDownloadCheckpoint(path, -1) {
+	if (o.Size >= 0 && info.Size() != o.Size) || (!verifyWithCheckpoint && IncompleteDownloadCheckpoint(path, -1)) {
 		return state, nil
 	}
 	want := o.SHA256
-	if want == "" || o.hasVerification(path, info) {
+	if want == "" || (!verifyWithCheckpoint && o.hasVerification(path, info)) {
 		state.Complete = true
 		state.verifiedSHA256 = want
 		return state, nil
@@ -131,7 +135,7 @@ func (o Object) InspectWithProgress(ctx context.Context, path string, onProgress
 		onProgress(n)
 	}
 	changed, err := state.Changed(path)
-	if err != nil || changed || IncompleteDownloadCheckpoint(path, -1) {
+	if err != nil || changed || (!verifyWithCheckpoint && IncompleteDownloadCheckpoint(path, -1)) {
 		return state, err
 	}
 	state.Complete = n == info.Size() && hex.EncodeToString(hasher.Sum(nil)) == want

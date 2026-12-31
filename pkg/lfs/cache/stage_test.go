@@ -46,3 +46,35 @@ func TestPrepareDownloadKeepsLegacyTerraPartial(t *testing.T) {
 		t.Fatalf("partial bytes are exposed as a completed cache object: %v", err)
 	}
 }
+
+func TestInspectAndRecoverRespectsActiveDownload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "object")
+	stage := StagePath(path)
+	payload := []byte("payload")
+	checksum := fmt.Sprintf("%x", sha256.Sum256(payload))
+	object := Object{OID: checksum, Size: int64(len(payload)), SHA256: checksum}
+	if err := os.WriteFile(stage, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := LockDownload(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = lock.Close()
+	})
+	state, err := object.InspectAndRecover(t.Context(), path)
+	if err != nil || state.Complete {
+		t.Fatalf("recover while stage is locked = %+v, %v", state, err)
+	}
+	if _, err := os.Stat(stage); err != nil {
+		t.Fatalf("active stage was moved: %v", err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	state, err = object.InspectAndRecover(t.Context(), path)
+	if err != nil || !state.Complete {
+		t.Fatalf("recover after lock release = %+v, %v", state, err)
+	}
+}

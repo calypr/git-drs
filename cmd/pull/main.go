@@ -415,7 +415,7 @@ func planPullSources(ctx context.Context, worktreeRoot, objectsRoot string, poin
 		if err != nil {
 			return plan, err
 		}
-		state, err := object.Inspect(ctx, cachePath)
+		state, err := object.InspectAndRecover(ctx, cachePath)
 		if err != nil {
 			return plan, fmt.Errorf("failed to inspect cached object for %s: %w", file.Oid, err)
 		}

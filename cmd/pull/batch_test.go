@@ -377,9 +377,13 @@ func TestPullHydratesVerifiedCacheWithoutConnecting(t *testing.T) {
 		route       string
 		mixed       bool
 		placeholder bool
+		staged      bool
+		checkpoint  bool
 		wantMode    os.FileMode
 	}{
 		{name: "no configured remote", wantMode: 0o644},
+		{name: "completed stage before publication", staged: true, checkpoint: true, wantMode: 0o644},
+		{name: "published payload with stale checkpoint", checkpoint: true, wantMode: 0o644},
 		{name: "cached placeholder on repeat pull", placeholder: true, wantMode: 0o644},
 		{name: "configured Terra remote", terra: true, wantMode: 0o444},
 		{name: "cached DRS reference on Terra", terra: true, drsURI: true, wantMode: 0o444},
@@ -447,8 +451,18 @@ func TestPullHydratesVerifiedCacheWithoutConnecting(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(cachePath, payload, 0o644); err != nil {
+			payloadPath := cachePath
+			if tc.staged {
+				payloadPath = cache.StagePath(cachePath)
+			}
+			if err := os.WriteFile(payloadPath, payload, 0o644); err != nil {
 				t.Fatal(err)
+			}
+			if tc.checkpoint {
+				checkpoint := fmt.Sprintf(`{"identity":"git-drs:sha256:%s","size":%d,"complete":%t}`, oid, len(payload), tc.staged)
+				if err := os.WriteFile(payloadPath+".syfon-download.json", []byte(checkpoint), 0o600); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
@@ -499,6 +513,14 @@ func TestPullHydratesVerifiedCacheWithoutConnecting(t *testing.T) {
 			}
 			if got := runGitOutputTest(t, repo, "status", "--porcelain"); got != "" {
 				t.Fatalf("Git reported changes after hydration: %s", got)
+			}
+			if tc.checkpoint {
+				if got, err := os.ReadFile(cachePath); err != nil || !bytes.Equal(got, payload) {
+					t.Fatalf("published cache = %q, %v; want %q", got, err, payload)
+				}
+				if _, err := os.Stat(payloadPath + ".syfon-download.json"); !os.IsNotExist(err) {
+					t.Fatalf("checkpoint should be gone after recovery: %v", err)
+				}
 			}
 			if tc.placeholder {
 				tracePath := filepath.Join(t.TempDir(), "git-trace")

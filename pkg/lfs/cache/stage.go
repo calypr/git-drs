@@ -68,6 +68,75 @@ func (o Object) PrepareDownload(path string) error {
 	return nil
 }
 
+// InspectAndRecover looks for a checksum-verified payload left by an
+// interrupted publication. Active downloads retain ownership of their files.
+func (o Object) InspectAndRecover(ctx context.Context, path string) (ObjectState, error) {
+	state, err := o.Inspect(ctx, path)
+	if err != nil || state.Complete || o.SHA256 == "" {
+		return state, err
+	}
+
+	stage := StagePath(path)
+	staged, err := os.Lstat(stage)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return state, err
+	}
+	canRecoverStage := staged != nil && staged.Mode().IsRegular() && (o.Size < 0 || staged.Size() == o.Size)
+	canRecoverCanonical := state.Info != nil && (o.Size < 0 || state.Info.Size() == o.Size) &&
+		IncompleteDownloadCheckpoint(path, -1)
+	if !canRecoverStage && !canRecoverCanonical {
+		return state, nil
+	}
+
+	lock, err := TryLockDownload(ctx, path)
+	if err != nil || lock == nil {
+		return state, err
+	}
+	defer lock.Close()
+	return o.recoverUnderLock(ctx, path)
+}
+
+func (o Object) recoverUnderLock(ctx context.Context, path string) (ObjectState, error) {
+	state, err := o.Inspect(ctx, path)
+	if err != nil || state.Complete {
+		return state, err
+	}
+
+	if state.Info != nil && IncompleteDownloadCheckpoint(path, -1) {
+		verified, err := o.inspect(ctx, path, nil, true)
+		if err != nil {
+			return state, err
+		}
+		if verified.Complete {
+			if err := ctx.Err(); err != nil {
+				return state, err
+			}
+			if err := removeDownloadCheckpoint(path); err != nil {
+				return state, err
+			}
+			o.RememberVerified(path, verified.Info)
+			return verified, nil
+		}
+	}
+
+	stage := StagePath(path)
+	info, err := os.Lstat(stage)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && !info.Mode().IsRegular()) {
+		return state, nil
+	}
+	if err != nil {
+		return state, err
+	}
+	staged, err := o.Inspect(ctx, stage)
+	if err != nil || !staged.Complete {
+		return state, err
+	}
+	if err := o.publishVerified(ctx, stage, path, staged); err != nil {
+		return state, err
+	}
+	return o.Inspect(ctx, path)
+}
+
 // Publish verifies the staged payload and atomically installs it at path.
 // The caller holds the canonical download lock. Failed transfers keep their
 // stage for resume, while a finished stage that fails verification is discarded.
@@ -85,6 +154,10 @@ func (o Object) Publish(ctx context.Context, path string, onProgress func(int64)
 		}
 		return fmt.Errorf("downloaded cache does not match oid or size, or is incomplete")
 	}
+	return o.publishVerified(ctx, stage, path, state)
+}
+
+func (o Object) publishVerified(ctx context.Context, stage, path string, state ObjectState) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -111,7 +184,11 @@ func InstallDownload(src, dst string) error {
 	if err := os.Rename(src, dst); err != nil {
 		return err
 	}
-	if err := os.Remove(dst + checkpointSuffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+	return removeDownloadCheckpoint(dst)
+}
+
+func removeDownloadCheckpoint(path string) error {
+	if err := os.Remove(path + checkpointSuffix); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove obsolete cache checkpoint: %w", err)
 	}
 	return nil

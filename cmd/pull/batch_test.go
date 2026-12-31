@@ -575,7 +575,12 @@ func TestPullWaitsForSmudgeAndReusesItsDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	batch := []pendingPullDownload{{file: pointerFile{Oid: oid, Size: size}, cachePath: path}}
+	file := pointerFile{Oid: oid, Size: size}
+	object, err := file.cacheObject()
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := []pendingPullDownload{{file: file, cachePath: path, object: object}}
 	started, release := make(chan struct{}), make(chan struct{})
 	var unlock sync.Once
 	defer unlock.Do(func() { close(release) })

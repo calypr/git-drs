@@ -11,7 +11,8 @@ import (
 func TestPublishRejectsWrongChecksumAndKeepsExistingPayload(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "object")
 	want := []byte("payload")
-	object := Object{OID: fmt.Sprintf("%x", sha256.Sum256(want)), Size: int64(len(want))}
+	checksum := fmt.Sprintf("%x", sha256.Sum256(want))
+	object := Object{OID: checksum, Size: int64(len(want)), SHA256: checksum}
 	if err := os.WriteFile(path, want, 0o600); err != nil {
 		t.Fatal(err)
 	}

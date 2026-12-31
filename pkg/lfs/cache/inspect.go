@@ -10,35 +10,24 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
 )
 
-// Object identifies the payload expected by a Git LFS or DRS pointer.
+// Object describes the expected payload at a cache path.
 type Object struct {
-	OID         string
-	Size        int64
-	SHA256      string
-	Placeholder bool
+	OID    string
+	Size   int64
+	SHA256 string
 }
 
-func (o Object) ExpectedSHA256() string {
-	if digest := normalizeSHA256(o.SHA256); digest != "" {
-		return digest
+// ObjectFromPointer resolves pointer metadata before using it to verify bytes.
+func ObjectFromPointer(p pointer.Pointer) (Object, error) {
+	checksum, err := p.ExpectedSHA256()
+	if err != nil {
+		return Object{}, err
 	}
-	return o.oidSHA256()
-}
-
-func (o Object) oidSHA256() string {
-	if o.Placeholder || pointer.IsDRSURI(o.OID) {
-		return ""
-	}
-	return normalizeSHA256(o.OID)
-}
-
-func normalizeSHA256(value string) string {
-	return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(value)), "sha256:")
+	return Object{OID: p.Oid, Size: p.Size, SHA256: checksum}, nil
 }
 
 type ObjectState struct {
@@ -84,10 +73,7 @@ func (o Object) InspectWithProgress(ctx context.Context, path string, onProgress
 	if (o.Size >= 0 && info.Size() != o.Size) || IncompleteDownloadCheckpoint(path, -1) {
 		return state, nil
 	}
-	want := o.ExpectedSHA256()
-	if oid := o.oidSHA256(); oid != "" && oid != want {
-		return state, nil
-	}
+	want := o.SHA256
 	if want == "" || o.hasVerification(path, info) {
 		state.Complete = true
 		return state, nil
@@ -160,7 +146,7 @@ func verificationPath(path string) string { return path + ".git-drs-verified.jso
 
 func (o Object) verification(info os.FileInfo) verification {
 	device, inode := cacheFileIdentity(info)
-	return verification{Version: 1, OID: o.OID, SHA256: o.ExpectedSHA256(), Size: o.Size,
+	return verification{Version: 1, OID: o.OID, SHA256: o.SHA256, Size: o.Size,
 		ModifiedNS: info.ModTime().UnixNano(), Device: device, Inode: inode}
 }
 
@@ -177,7 +163,7 @@ func (o Object) hasVerification(path string, info os.FileInfo) bool {
 // RememberVerified records an already checked object. The receipt is optional
 // and is reused only while it describes the same cache file.
 func (o Object) RememberVerified(path string, info os.FileInfo) {
-	if info == nil || o.ExpectedSHA256() == "" || IncompleteDownloadCheckpoint(path, -1) {
+	if info == nil || o.SHA256 == "" || IncompleteDownloadCheckpoint(path, -1) {
 		return
 	}
 	record := o.verification(info)

@@ -107,7 +107,11 @@ func checkoutWithIndexedPointers(ctx context.Context, files []pointerFile, progr
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve cached object for %s: %w", f.Oid, err)
 		}
-		state, err := f.cacheObject().Inspect(ctx, srcPath)
+		object, err := f.cacheObject()
+		if err != nil {
+			return nil, err
+		}
+		state, err := object.Inspect(ctx, srcPath)
 		if err != nil {
 			return nil, fmt.Errorf("refusing to checkout invalid cached object for %s: %w", f.Oid, err)
 		}
@@ -127,7 +131,7 @@ func checkoutWithIndexedPointers(ctx context.Context, files []pointerFile, progr
 				return nil, fmt.Errorf("refusing to checkout over non-regular file %s", f.Name)
 			}
 			if info.Size() == f.Size {
-				if expectedSHA := expectedPointerSHA256(f); expectedSHA != "" {
+				if expectedSHA := object.SHA256; expectedSHA != "" {
 					progress.OnExistingFileVerificationStart(toPullFile(f))
 					if verifyPointerAtPathWithProgress(dstPath, f, func(n int64) { progress.OnExistingFileProgress(f.Name, n) }) == nil {
 						if after, statErr := os.Lstat(dstPath); statErr == nil && filter.SameIndexRefreshFile(info, after) {
@@ -222,7 +226,7 @@ func verifiedHydratedWorktreeReceipts(ctx context.Context, worktreeRoot string, 
 			return nil, err
 		}
 		expected := expectedPointerSHA256(file)
-		if expected == "" || (!file.Placeholder && !gitpointer.IsDRSURI(file.Oid) && !strings.EqualFold(hash.NormalizeChecksum(file.Oid), expected)) {
+		if expected == "" {
 			continue
 		}
 		indexPointer, ok := indexed[file.Name]
@@ -332,11 +336,12 @@ func replaceCheckoutFile(ctx context.Context, dstPath string, src io.ReadCloser,
 		return filter.IndexRefreshReceipt{}, false, fmt.Errorf("checkout size mismatch: expected %d, got %d", pointer.Size, copied)
 	}
 	actual := hex.EncodeToString(hasher.Sum(nil))
-	if !pointer.Placeholder && strings.TrimSpace(pointer.Oid) != "" && !gitpointer.IsDRSURI(pointer.Oid) && !strings.EqualFold(hash.NormalizeChecksum(pointer.Oid), actual) {
-		return filter.IndexRefreshReceipt{}, false, fmt.Errorf("checkout sha256 mismatch: expected %s, got %s", pointer.Oid, actual)
+	expectedSHA, err := pointer.pointer().ExpectedSHA256()
+	if err != nil {
+		return filter.IndexRefreshReceipt{}, false, err
 	}
-	if pointer.SHA256 != "" && !strings.EqualFold(pointer.SHA256, actual) {
-		return filter.IndexRefreshReceipt{}, false, fmt.Errorf("checkout sha256 mismatch: expected %s, got %s", pointer.SHA256, actual)
+	if expectedSHA != "" && actual != expectedSHA {
+		return filter.IndexRefreshReceipt{}, false, fmt.Errorf("checkout sha256 mismatch: expected %s, got %s", expectedSHA, actual)
 	}
 	if err := os.Chmod(stagePath, mode); err != nil {
 		return filter.IndexRefreshReceipt{}, false, err

@@ -230,7 +230,7 @@ func ResolvedToPath(ctx context.Context, drsCtx *drs.Connection, options Options
 		if checksum, ok := strings.CutPrefix(identity, "sha256:"); ok {
 			// Switching the checkpoint identity disables Syfon's hash pass.
 			// Verify the provider checksum even when the pointer has none.
-			object := cache.Object{OID: oid, Size: obj.Size, SHA256: checksum, Placeholder: true}
+			object := cache.Object{OID: oid, Size: obj.Size, SHA256: strings.TrimPrefix(checksum, "sha256:")}
 			state, err := object.InspectWithProgress(ctx, dstPath, func(n int64) {
 				// The progress interceptor above forwards all events except data
 				// transfer progress, which is emitted by the streaming source.

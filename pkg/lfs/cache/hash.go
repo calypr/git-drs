@@ -20,7 +20,10 @@ func FileMatchesPointer(path string, pointerData []byte) (bool, error) {
 	if !ok {
 		return false, nil
 	}
-	object := Object{OID: pointer.Oid, Size: pointer.Size, SHA256: pointer.SHA256, Placeholder: pointer.Placeholder}
+	object, err := ObjectFromPointer(pointer)
+	if err != nil {
+		return false, err
+	}
 	state, err := object.Inspect(context.Background(), path)
 	if err == nil && state.Info == nil {
 		return false, os.ErrNotExist

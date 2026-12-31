@@ -5,7 +5,6 @@ import (
 	"github.com/calypr/git-drs/pkg/git/attributes"
 	"github.com/calypr/git-drs/pkg/lfs"
 	"github.com/calypr/git-drs/pkg/lfs/cache"
-	"github.com/calypr/git-drs/pkg/lfs/pointer"
 
 	"context"
 	"crypto/sha256"
@@ -409,7 +408,11 @@ func planPullSources(ctx context.Context, worktreeRoot, objectsRoot string, poin
 		if err != nil {
 			return plan, fmt.Errorf("failed to resolve LFS object path for %s: %w", file.Oid, err)
 		}
-		state, err := file.cacheObject().Inspect(ctx, cachePath)
+		object, err := file.cacheObject()
+		if err != nil {
+			return plan, err
+		}
+		state, err := object.Inspect(ctx, cachePath)
 		if err != nil {
 			return plan, fmt.Errorf("failed to inspect cached object for %s: %w", file.Oid, err)
 		}
@@ -417,7 +420,7 @@ func planPullSources(ctx context.Context, worktreeRoot, objectsRoot string, poin
 			plan.cachedFiles = append(plan.cachedFiles, file)
 			continue
 		}
-		uncached = append(uncached, pendingPullDownload{file: file, cachePath: cachePath})
+		uncached = append(uncached, pendingPullDownload{file: file, cachePath: cachePath, object: object})
 	}
 
 	uncachedFiles := make([]pointerFile, 0, len(uncached))
@@ -606,9 +609,9 @@ func exactIncludePath(patterns []string) (string, bool) {
 }
 
 func verifyPointerAtPathWithProgress(path string, file pointerFile, onProgress func(int64)) error {
-	expectedOID := file.Oid
-	if file.Placeholder {
-		expectedOID = ""
+	expectedSHA, err := file.pointer().ExpectedSHA256()
+	if err != nil {
+		return err
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -617,8 +620,7 @@ func verifyPointerAtPathWithProgress(path string, file pointerFile, onProgress f
 	if info.IsDir() || (file.Size >= 0 && info.Size() != file.Size) {
 		return fmt.Errorf("object at %s does not match expected oid/size", path)
 	}
-	checkOID := strings.TrimSpace(expectedOID) != "" && !pointer.IsDRSURI(expectedOID)
-	if !checkOID && file.SHA256 == "" {
+	if expectedSHA == "" {
 		return nil
 	}
 	if onProgress != nil {
@@ -628,11 +630,8 @@ func verifyPointerAtPathWithProgress(path string, file pointerFile, onProgress f
 	if err != nil {
 		return err
 	}
-	if checkOID && !strings.EqualFold(actual, strings.TrimPrefix(expectedOID, "sha256:")) {
-		return fmt.Errorf("object at %s does not match expected oid/size", path)
-	}
-	if file.SHA256 != "" && !strings.EqualFold(actual, file.SHA256) {
-		return fmt.Errorf("sha256 mismatch: expected %s, got %s", file.SHA256, actual)
+	if actual != expectedSHA {
+		return fmt.Errorf("sha256 mismatch: expected %s, got %s", expectedSHA, actual)
 	}
 	return nil
 }

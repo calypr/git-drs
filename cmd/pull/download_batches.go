@@ -60,6 +60,7 @@ func (f *pullFailures) Error() string {
 type pendingPullDownload struct {
 	file      pointerFile
 	cachePath string
+	object    cache.Object
 }
 
 type pullDownloadSession struct {
@@ -137,7 +138,7 @@ func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pending
 			if planErr != nil {
 				return nil, false, fmt.Errorf("%q: %w", f.Name, planErr)
 			}
-			if err := f.cacheObject().PrepareDownload(pending.cachePath); err != nil {
+			if err := pending.object.PrepareDownload(pending.cachePath); err != nil {
 				return nil, false, fmt.Errorf("prepare download for %s: %w", f.Name, err)
 			}
 			if external {
@@ -158,7 +159,7 @@ func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pending
 				completed.record = result.Object
 			}
 			if !reused[i] {
-				if err := f.cacheObject().Publish(ctx, pending.cachePath, func(n int64) {
+				if err := pending.object.Publish(ctx, pending.cachePath, func(n int64) {
 					s.progress.OnVerificationProgress(f.Name, n)
 				}); err != nil {
 					return fmt.Errorf("publish cached object for %s: %w", f.Name, err)
@@ -170,7 +171,7 @@ func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pending
 }
 
 func currentPullCacheState(ctx context.Context, pending pendingPullDownload) (cache.ObjectState, error) {
-	state, err := pending.file.cacheObject().Inspect(ctx, pending.cachePath)
+	state, err := pending.object.Inspect(ctx, pending.cachePath)
 	if err != nil {
 		return state, fmt.Errorf("check cached object for %s: %w", pending.file.Oid, err)
 	}

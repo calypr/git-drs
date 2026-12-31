@@ -98,7 +98,10 @@ func smudgeContentBytes(ctx context.Context, objectsRoot, pathname string, ptrBy
 	}
 
 	oid, size := parsed.Oid, parsed.Size
-	object := cache.Object{OID: oid, Size: size, SHA256: parsed.SHA256, Placeholder: parsed.Placeholder}
+	object, err := cache.ObjectFromPointer(parsed)
+	if err != nil {
+		return fmt.Errorf("smudge: validate pointer: %w", err)
+	}
 
 	if logger != nil {
 		logger.Debug("smudge", "pathname", pathname, "oid", oid, "size", size)

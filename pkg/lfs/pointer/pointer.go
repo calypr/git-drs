@@ -42,6 +42,22 @@ type Pointer struct {
 	Placeholder bool
 }
 
+// ExpectedSHA256 resolves the checksum represented by the pointer.
+func (p Pointer) ExpectedSHA256() (string, error) {
+	checksum := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(p.SHA256)), "sha256:")
+	if p.Placeholder || IsDRSURI(p.Oid) {
+		return checksum, nil
+	}
+	oid := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(p.Oid)), "sha256:")
+	if oid != "" && checksum != "" && checksum != oid {
+		return "", fmt.Errorf("pointer checksum %s conflicts with SHA-256 object ID %s", checksum, oid)
+	}
+	if oid != "" {
+		return oid, nil
+	}
+	return checksum, nil
+}
+
 func Parse(content string) (Pointer, bool) {
 	var p Pointer
 	var placeholderOID string

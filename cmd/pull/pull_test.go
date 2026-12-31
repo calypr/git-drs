@@ -198,13 +198,26 @@ func TestCollectPointerFilesFiltersAndSorts(t *testing.T) {
 	}
 }
 
+func TestPullPlanRejectsConflictingPointerChecksum(t *testing.T) {
+	dir := t.TempDir()
+	file := pointerFile{Name: "data.bin", Oid: strings.Repeat("a", 64), Size: 7, SHA256: strings.Repeat("b", 64)}
+	_, err := planPullSources(t.Context(), dir, dir, []pointerFile{file})
+	if err == nil || !strings.Contains(err.Error(), "conflicts with SHA-256 object ID") {
+		t.Fatalf("pull plan error = %v; want pointer validation error", err)
+	}
+}
+
 func TestPlaceholderPointerValidationUsesSize(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "object")
 	if err := os.WriteFile(path, []byte("payload"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	file := pointerFile{Name: "data/file.bin", Oid: strings.Repeat("a", 64), Size: int64(len("payload")), Placeholder: true}
-	state, err := file.cacheObject().Inspect(t.Context(), path)
+	object, err := file.cacheObject()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := object.Inspect(t.Context(), path)
 	if err != nil || !state.Complete {
 		t.Fatalf("state = %+v, err = %v", state, err)
 	}
@@ -285,7 +298,11 @@ func TestSavePlaceholderChecksumsPersistsLocally(t *testing.T) {
 	if err := os.WriteFile(cachePath, corrupt, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	state, err := learned[0].cacheObject().Inspect(t.Context(), cachePath)
+	object, err := learned[0].cacheObject()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := object.Inspect(t.Context(), cachePath)
 	if err != nil || state.Complete {
 		t.Fatalf("same-sized corrupt placeholder cache accepted: state=%+v err=%v", state, err)
 	}

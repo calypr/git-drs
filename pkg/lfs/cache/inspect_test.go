@@ -43,7 +43,7 @@ func TestCachedVerificationSkipsUnchangedFileAndRejectsModification(t *testing.T
 	path := filepath.Join(t.TempDir(), "object")
 	content := []byte("verified content")
 	digest := sha256.Sum256(content)
-	file := Object{OID: hex.EncodeToString(digest[:]), Size: int64(len(content))}
+	file := Object{OID: hex.EncodeToString(digest[:]), Size: int64(len(content)), SHA256: hex.EncodeToString(digest[:])}
 	if err := os.WriteFile(path, content, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestIncompletePreallocatedDownloadIsNotVerifiedAsCache(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "object")
 	content := []byte("verified content")
 	digest := sha256.Sum256(content)
-	file := Object{OID: hex.EncodeToString(digest[:]), Size: int64(len(content))}
+	file := Object{OID: hex.EncodeToString(digest[:]), Size: int64(len(content)), SHA256: hex.EncodeToString(digest[:])}
 	if err := os.WriteFile(path, content, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestInspectCachedObject(t *testing.T) {
 	if err := os.WriteFile(objectPath, fullContent, 0o644); err != nil {
 		t.Fatalf("write full object: %v", err)
 	}
-	state, err = (Object{OID: oid, Size: 10}).Inspect(t.Context(), objectPath)
+	state, err = (Object{OID: oid, Size: 10, SHA256: oid}).Inspect(t.Context(), objectPath)
 	if err != nil {
 		t.Fatalf("complete file returned error: %v", err)
 	}
@@ -134,7 +134,7 @@ func TestInspectCachedObject(t *testing.T) {
 	if err := os.WriteFile(objectPath, []byte("abcdefghij"), 0o644); err != nil {
 		t.Fatalf("write same-size corrupt object: %v", err)
 	}
-	state, err = (Object{OID: oid, Size: 10}).Inspect(t.Context(), objectPath)
+	state, err = (Object{OID: oid, Size: 10, SHA256: oid}).Inspect(t.Context(), objectPath)
 	if err != nil {
 		t.Fatalf("same-size corrupt file returned error: %v", err)
 	}

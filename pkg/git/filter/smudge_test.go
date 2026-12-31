@@ -140,6 +140,21 @@ func TestSmudgeContentDownloadsWhenCacheMiss(t *testing.T) {
 	}
 }
 
+func TestSmudgeRejectsConflictingPointerChecksumBeforeDownloading(t *testing.T) {
+	oid := strings.Repeat("a", 64)
+	ptr := pointerForOID(oid, 7) + "\nsha256 " + strings.Repeat("b", 64) + "\n"
+	root := t.TempDir()
+	var out bytes.Buffer
+	err := SmudgeContentWithObjectsRoot(t.Context(), root, "file.bin", strings.NewReader(ptr), &out, nil,
+		func(context.Context, string, string) error {
+			t.Fatal("attempted to download a pointer with conflicting checksums")
+			return nil
+		})
+	if err == nil || !strings.Contains(err.Error(), "conflicts with SHA-256 object ID") || out.Len() != 0 {
+		t.Fatalf("smudge output = %q, error = %v; want pointer validation error", out.String(), err)
+	}
+}
+
 func TestSmudgeLeavesPreallocatedUnfinishedObjectAsPointer(t *testing.T) {
 	const ptr = "version https://calypr.github.io/spec/v1\noid drs://example.invalid/file\nsize 7\n"
 	root := t.TempDir()

@@ -82,7 +82,7 @@ func TestResumableDownloadPreservesPartialAndUsesRangeOnRetry(t *testing.T) {
 	if err != nil || string(partial) != payload[:4] || !cache.IncompleteDownloadCheckpoint(path, int64(len(payload))) {
 		t.Fatalf("partial download was not preserved: data=%q, err=%v", partial, err)
 	}
-	expected := cache.Object{OID: oid, Size: int64(len(payload))}
+	expected := cache.Object{OID: oid, Size: int64(len(payload)), SHA256: oid}
 	if err := expected.PrepareDownload(path); err != nil {
 		t.Fatalf("migrate older pull: %v", err)
 	}

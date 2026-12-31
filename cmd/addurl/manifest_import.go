@@ -176,14 +176,35 @@ func runManifest(cmd *cobra.Command, args []string) (retErr error) {
 			return fmt.Errorf("--%s is no longer supported; use a TSV manifest", flag)
 		}
 	}
-	repo, _ := cmd.Flags().GetString("repo")
-	branch, _ := cmd.Flags().GetString("branch")
-	commit, _ := cmd.Flags().GetBool("commit")
-	gitOnly, _ := cmd.Flags().GetBool("git-only")
+	repo, err := cmd.Flags().GetString("repo")
+	if err != nil {
+		return err
+	}
+	branch, err := cmd.Flags().GetString("branch")
+	if err != nil {
+		return err
+	}
+	commit, err := cmd.Flags().GetBool("commit")
+	if err != nil {
+		return err
+	}
+	gitOnly, err := cmd.Flags().GetBool("git-only")
+	if err != nil {
+		return err
+	}
 	commit = commit || gitOnly
-	remote, _ := cmd.Flags().GetString("remote")
-	strip, _ := cmd.Flags().GetString("strip-prefix")
-	dry, _ := cmd.Flags().GetBool("dry-run")
+	remote, err := cmd.Flags().GetString("remote")
+	if err != nil {
+		return err
+	}
+	strip, err := cmd.Flags().GetString("strip-prefix")
+	if err != nil {
+		return err
+	}
+	dry, err := cmd.Flags().GetBool("dry-run")
+	if err != nil {
+		return err
+	}
 	if strings.TrimSpace(repo) == "" {
 		return fmt.Errorf("--repo cannot be empty")
 	}

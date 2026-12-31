@@ -179,6 +179,11 @@ GOCACHE=$(pwd)/.gocache go test ./... -run TestDoesNotExist -count=1 -vet=off
 GOCACHE=$(pwd)/.gocache make lint
 ```
 
+Use `make lint-errors` to run just the discarded-error check. It flags
+assignments such as `value, _ := read()` when the discarded result has type
+`error`. Handle the error before using the value. The rule also checks
+integration test code.
+
 ### Real-repo verification
 
 When debugging behavior, validate the actual workflow split:

@@ -121,8 +121,11 @@ func TestAnVILResolverRedactsErrorBodiesAndClassifiesAuthorization(t *testing.T)
 		http.Error(w, "Bearer secret signed=https://secret", http.StatusForbidden)
 	}))
 	defer server.Close()
-	r, _ := NewAnVILWithClient(server.URL, server.Client())
-	_, err := r.GetObject(context.Background(), "drs://example.org/object")
+	r, err := NewAnVILWithClient(server.URL, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.GetObject(context.Background(), "drs://example.org/object")
 	if !errors.Is(err, ErrUnauthorized) || strings.Contains(err.Error(), "secret") {
 		t.Fatalf("expected redacted authorization error, got %v", err)
 	}

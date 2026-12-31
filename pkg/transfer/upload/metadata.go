@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -463,7 +464,10 @@ func (s *batchSyncSession) localRecord(oid string) *drsapi.DrsObject {
 	if obj, ok := s.localRecords[oid]; ok {
 		return obj
 	}
-	obj, _ := drsrecord.ReadObject(s.rt.DRSObjectsRoot, oid)
+	obj, err := drsrecord.ReadObject(s.rt.DRSObjectsRoot, oid)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.debug("could not read local DRS record", "oid", oid, "error", err)
+	}
 	if s.localRecords == nil {
 		s.localRecords = make(map[string]*drsapi.DrsObject)
 	}

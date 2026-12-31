@@ -1,16 +1,12 @@
 package initialize
 
 import (
-	"os"
 	"testing"
 )
 
 func TestInitRun_Error(t *testing.T) {
 	// Not in a git repo
-	tmpDir := t.TempDir()
-	cwd, _ := os.Getwd()
-	os.Chdir(tmpDir)
-	defer os.Chdir(cwd)
+	t.Chdir(t.TempDir())
 
 	err := Cmd.RunE(Cmd, []string{})
 	if err == nil {

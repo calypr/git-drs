@@ -103,7 +103,9 @@ func (r *Renderer) writeFrame(lines []string) error {
 			fmt.Fprintf(&frame, "\r\x1b[%dA\x1b[J", r.renderedLines)
 		}
 		if f, ok := r.out.(interface{ Fd() uintptr }); ok {
-			width, _, _ = term.GetSize(int(f.Fd()))
+			if cols, _, err := term.GetSize(int(f.Fd())); err == nil {
+				width = cols
+			}
 		}
 		r.renderedLines = len(lines)
 	}

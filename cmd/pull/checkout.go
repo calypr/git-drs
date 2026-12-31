@@ -79,16 +79,16 @@ func (i *pullCheckoutIndex) pointers(ctx context.Context) (map[string]lfs.IndexP
 		}
 		i.path = strings.TrimSuffix(string(out), "\n")
 	}
-	before, _ := os.Stat(i.path)
-	if filter.SameIndexRefreshFile(i.stat, before) {
+	before, beforeErr := os.Stat(i.path)
+	if beforeErr == nil && filter.SameIndexRefreshFile(i.stat, before) {
 		return i.index, nil
 	}
 	indexed, err := lfs.ReadIndexPointers(ctx, i.root, i.paths)
 	if err != nil {
 		return nil, fmt.Errorf("inspect indexed checkout pointers: %w", err)
 	}
-	after, _ := os.Stat(i.path)
-	if filter.SameIndexRefreshFile(before, after) {
+	after, afterErr := os.Stat(i.path)
+	if beforeErr == nil && afterErr == nil && filter.SameIndexRefreshFile(before, after) {
 		i.index, i.stat = indexed, after
 	} else {
 		// Git replaced the index during the read, or file identities are

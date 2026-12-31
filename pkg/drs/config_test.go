@@ -514,7 +514,10 @@ func TestUpdateRemote_LocalTypePersistence(t *testing.T) {
 	// 2. Inspect git config file directly (optional but good for debugging)
 	cmd := exec.Command("git", "config", "--list")
 	cmd.Dir = tmpDir
-	out, _ := cmd.CombinedOutput()
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git config --list: %v\n%s", err, out)
+	}
 	t.Logf("Git Config:\n%s", string(out))
 
 	// 3. Load (Read) Config from disk

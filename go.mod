@@ -20,7 +20,10 @@ require (
 	gopkg.in/yaml.v3 v3.0.1
 )
 
-require go.opentelemetry.io/otel/log v1.47.0 // indirect
+require (
+	go.opentelemetry.io/otel/log v1.47.0 // indirect
+	golang.org/x/mod v0.41.0 // indirect
+)
 
 require (
 	cel.dev/expr v0.25.3 // indirect
@@ -147,6 +150,7 @@ require (
 	github.com/calypr/syfon/client v0.3.4-0.20260929222956-16a8b4363219
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/spf13/pflag v1.0.10 // indirect
+	golang.org/x/tools v0.50.0
 	gopkg.in/ini.v1 v1.67.3 // indirect
 )
 

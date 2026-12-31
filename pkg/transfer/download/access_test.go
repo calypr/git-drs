@@ -466,7 +466,11 @@ func TestBulkResolvedAccessSelectsPolicyOrderNotResponseOrder(t *testing.T) {
 		if r.URL.Path != "/ga4gh/drs/v1/objects/access" {
 			return nil, fmt.Errorf("unexpected request path %s", r.URL.Path)
 		}
-		bulkBody, _ = io.ReadAll(r.Body)
+		var err error
+		bulkBody, err = io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Body: io.NopCloser(strings.NewReader(`{"resolved_drs_object_access_urls":[` +

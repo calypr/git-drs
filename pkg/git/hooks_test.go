@@ -45,8 +45,14 @@ func TestHooksDir(t *testing.T) {
 	expectedHooksDir := filepath.Join(tmpDir, ".git", "hooks")
 
 	// Clean and resolve symlinks for macOS (/var -> /private/var)
-	hooksDir, _ = filepath.EvalSymlinks(hooksDir)
-	expectedHooksDir, _ = filepath.EvalSymlinks(expectedHooksDir)
+	hooksDir, err = filepath.EvalSymlinks(hooksDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedHooksDir, err = filepath.EvalSymlinks(expectedHooksDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if hooksDir != expectedHooksDir {
 		t.Errorf("expected hooks dir %s, got %s", expectedHooksDir, hooksDir)

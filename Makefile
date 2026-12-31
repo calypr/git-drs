@@ -5,7 +5,7 @@
 SHELL := /bin/bash
 
 TESTS=$(shell go list ./... | grep -v /vendor/)
-FORMAT_PATHS := cmd/ pkg/ tests/ $(wildcard *.go)
+FORMAT_PATHS := cmd/ internal/ pkg/ tests/ $(wildcard *.go)
 
 git_commit := $(shell git rev-parse --short HEAD)
 git_branch := $(shell git symbolic-ref -q --short HEAD)
@@ -44,7 +44,7 @@ lint-depends:
 	go install github.com/client9/misspell/cmd/misspell@latest
 
 # Run code style and other checks
-lint:
+lint: lint-errors
 	@echo "Running go vet..."
 	@go vet ./...
 	@echo "Running gofmt..."
@@ -62,8 +62,16 @@ lint:
 		exit 1; \
 	fi
 	@echo "Running misspell..."
-	@misspell -error cmd/ pkg/ tests/ docs/ *.go *.md Makefile
+	@misspell -error cmd/ internal/ pkg/ tests/ docs/ *.go *.md Makefile
 	@echo "✅ All lint checks passed!"
+
+.PHONY: lint-errors
+lint-errors:
+	@echo "Checking for discarded Go errors..."
+	@set -e; dir="$$(mktemp -d)"; trap 'rm -rf "$$dir"' EXIT; \
+		go build -o "$$dir/noignorederror" ./internal/lint/noignorederror; \
+		go vet -vettool="$$dir/noignorederror" ./...; \
+		go vet -tags=integration -vettool="$$dir/noignorederror" ./...
 
 # Auto-fix formatting issues
 fmt:

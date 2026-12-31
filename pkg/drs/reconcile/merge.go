@@ -241,7 +241,10 @@ func equalAccessMethodPointers(a, b *[]drsapi.AccessMethod) bool {
 }
 
 func equalJSON(a, b any) bool {
-	ab, _ := json.Marshal(a)
-	bb, _ := json.Marshal(b)
-	return string(ab) == string(bb)
+	ab, err := json.Marshal(a)
+	if err != nil {
+		return false
+	}
+	bb, err := json.Marshal(b)
+	return err == nil && string(ab) == string(bb)
 }

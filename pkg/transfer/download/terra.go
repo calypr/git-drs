@@ -22,6 +22,7 @@ import (
 	"github.com/calypr/git-drs/pkg/drs/terra"
 
 	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/calypr/syfon/client/apierror"
 	"github.com/go-git/go-billy/v5/osfs"
@@ -283,7 +284,7 @@ func downloadResolvedToCache(ctx context.Context, client *http.Client, obj *terr
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return os.Rename(partialPath, destination)
+	return cache.InstallDownload(partialPath, destination)
 }
 
 func skipUnsupportedTerraAccessMethod(oid, methodType, accessID, rawURL string) bool {

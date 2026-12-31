@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/calypr/git-drs/pkg/drs/terra"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 
 	"github.com/calypr/git-drs/pkg/logger"
 	"golang.org/x/oauth2"
@@ -62,9 +63,16 @@ func TestDownloadToCacheUsesAccessURLHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	destination := filepath.Join(t.TempDir(), "cache", "object-1")
+	destination := cache.StagePath(filepath.Join(t.TempDir(), "object-1"))
+	if err := os.WriteFile(destination+".syfon-download.json", []byte(`{"identity":"old HTTP transfer","size":4,"complete":false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := TerraToCache(context.Background(), r, "drs://example.org/object-1", destination); err != nil {
 		t.Fatalf("DownloadToCache returned error: %v", err)
+	}
+	spec := cache.Object{OID: "drs://example.org/object-1", Size: 4}
+	if state, err := spec.Inspect(t.Context(), destination); err != nil || !state.Complete {
+		t.Fatalf("Terra download remained incomplete after replacing another transport's stage: %v", err)
 	}
 }
 

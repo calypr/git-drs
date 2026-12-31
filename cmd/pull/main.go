@@ -36,7 +36,6 @@ import (
 	"github.com/calypr/git-drs/pkg/transfer/download"
 	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
 	sycommon "github.com/calypr/syfon/client/common"
-	"github.com/calypr/syfon/client/hash"
 	"github.com/spf13/cobra"
 )
 
@@ -328,7 +327,7 @@ var Cmd = &cobra.Command{
 				if err != nil {
 					return err
 				}
-				receipts, err := checkoutWithIndexedPointers(ctx, files, progress, readOnly, objectsRoot, results, worktreeRoot, indexed)
+				receipts, err := checkoutWithIndexedPointers(ctx, files, progress, readOnly, objectsRoot, worktreeRoot, indexed)
 				if err != nil {
 					return err
 				}
@@ -410,15 +409,15 @@ func planPullSources(ctx context.Context, worktreeRoot, objectsRoot string, poin
 		if err != nil {
 			return plan, fmt.Errorf("failed to resolve LFS object path for %s: %w", file.Oid, err)
 		}
-		state, err := inspectCachedPointer(cachePath, file)
+		state, err := file.cacheObject().Inspect(ctx, cachePath)
 		if err != nil {
 			return plan, fmt.Errorf("failed to inspect cached object for %s: %w", file.Oid, err)
 		}
-		if state.complete {
+		if state.Complete {
 			plan.cachedFiles = append(plan.cachedFiles, file)
 			continue
 		}
-		uncached = append(uncached, pendingPullDownload{file: file, cachePath: cachePath, initial: state})
+		uncached = append(uncached, pendingPullDownload{file: file, cachePath: cachePath})
 	}
 
 	uncachedFiles := make([]pointerFile, 0, len(uncached))
@@ -478,7 +477,7 @@ func finishCachedPullFiles(ctx context.Context, drsCtx *drs.Connection, files []
 	if err := savePlaceholderChecksums(ctx, drsCtx, files, nil, objectsRoot, drsObjectsRoot); err != nil {
 		return err
 	}
-	receipts, err := checkoutDownloadedFiles(ctx, files, progress, readOnly, objectsRoot, nil)
+	receipts, err := checkoutDownloadedFiles(ctx, files, progress, readOnly, objectsRoot)
 	if err != nil {
 		return err
 	}
@@ -606,39 +605,6 @@ func exactIncludePath(patterns []string) (string, bool) {
 	return path, true
 }
 
-func inspectCachedPointer(path string, file pointerFile) (cachedObjectState, error) {
-	if download.IncompleteDownloadCheckpoint(path, file.Size) {
-		info, err := os.Stat(path)
-		if os.IsNotExist(err) {
-			return cachedObjectState{}, nil
-		}
-		if err != nil {
-			return cachedObjectState{}, err
-		}
-		return cachedObjectState{exists: true, info: info}, nil
-	}
-	if info, ok := verifiedCacheInfo(path, file); ok {
-		return cachedObjectState{exists: true, complete: true, info: info}, nil
-	}
-	expectedOID := file.Oid
-	if file.Placeholder {
-		expectedOID = ""
-	}
-	state, err := inspectCachedObject(path, expectedOID, file.Size)
-	if err != nil || !state.complete {
-		return state, err
-	}
-	if file.SHA256 != "" && (file.Placeholder || !strings.EqualFold(hash.NormalizeChecksum(expectedOID), file.SHA256)) {
-		actual, err := calculateFileSHA256(path)
-		if err != nil {
-			return state, err
-		}
-		state.complete = strings.EqualFold(actual, file.SHA256)
-	}
-	rememberVerifiedCache(path, file, state)
-	return state, nil
-}
-
 func verifyPointerAtPathWithProgress(path string, file pointerFile, onProgress func(int64)) error {
 	expectedOID := file.Oid
 	if file.Placeholder {
@@ -677,6 +643,8 @@ func progressContextForPointer(ctx context.Context, progress *transferprogress.P
 	return sycommon.WithProgress(ctx, func(ev sycommon.ProgressEvent) error {
 		if ev.Event != "progress" {
 			switch ev.Event {
+			case "verification-progress":
+				progress.OnVerificationProgress(file.Name, ev.BytesSoFar)
 			case "access-resolved":
 				progress.OnConnectionStart(file.Name)
 			case "transfer-start":
@@ -701,56 +669,6 @@ func toPullFiles(files []pointerFile) []transferprogress.PullFile {
 
 func toPullFile(file pointerFile) transferprogress.PullFile {
 	return transferprogress.PullFile{Name: file.Name, Oid: file.Oid, Size: file.Size}
-}
-
-type cachedObjectState struct {
-	exists   bool
-	complete bool
-	info     os.FileInfo
-}
-
-func cachedObjectChanged(path string, state cachedObjectState) (bool, error) {
-	info, err := os.Stat(path)
-	if os.IsNotExist(err) {
-		return state.exists, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if state.info == nil {
-		return true, nil
-	}
-	return !os.SameFile(info, state.info) || info.Size() != state.info.Size() || !info.ModTime().Equal(state.info.ModTime()), nil
-}
-
-func inspectCachedObject(path, expectedOID string, expectedSize int64) (cachedObjectState, error) {
-	var state cachedObjectState
-	info, err := os.Stat(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return state, nil
-		}
-		return state, err
-	}
-	state.exists = true
-	state.info = info
-	if info.IsDir() {
-		return state, fmt.Errorf("cached object path is a directory: %s", path)
-	}
-	if expectedSize >= 0 && info.Size() != expectedSize {
-		return state, nil
-	}
-	if strings.TrimSpace(expectedOID) == "" || strings.HasPrefix(strings.TrimSpace(expectedOID), "//") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(expectedOID)), "drs://") {
-		state.complete = true
-		return state, nil
-	}
-
-	actualOID, err := calculateFileSHA256(path)
-	if err != nil {
-		return state, err
-	}
-	state.complete = strings.EqualFold(strings.TrimPrefix(expectedOID, "sha256:"), actualOID)
-	return state, nil
 }
 
 func calculateFileSHA256(path string) (string, error) {

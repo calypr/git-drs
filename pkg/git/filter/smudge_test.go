@@ -140,6 +140,31 @@ func TestSmudgeContentDownloadsWhenCacheMiss(t *testing.T) {
 	}
 }
 
+func TestSmudgeLeavesPreallocatedUnfinishedObjectAsPointer(t *testing.T) {
+	const ptr = "version https://calypr.github.io/spec/v1\noid drs://example.invalid/file\nsize 7\n"
+	root := t.TempDir()
+	path, err := cache.ObjectPath(root, "drs://example.invalid/file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, make([]byte, 7), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".syfon-download.json", []byte(`{"identity":"fixture","size":7,"complete":false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := SmudgeContentWithObjectsRoot(t.Context(), root, "file.bin", strings.NewReader(ptr), &out, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != ptr {
+		t.Fatalf("smudge accepted incomplete cached bytes: %q", got)
+	}
+}
+
 func TestSmudgeRetainsInterruptedDownloadOutsideCanonicalCache(t *testing.T) {
 	const payload = "interrupted payload"
 	oid := checksumForTestContent(payload)

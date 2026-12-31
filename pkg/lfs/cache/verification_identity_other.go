@@ -1,6 +1,6 @@
 //go:build !darwin && !linux
 
-package pull
+package cache
 
 import "os"
 

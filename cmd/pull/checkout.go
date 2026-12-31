@@ -20,12 +20,11 @@ import (
 
 	"github.com/calypr/git-drs/pkg/git/filter"
 
-	"github.com/calypr/git-drs/pkg/transfer/download"
 	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
 	"github.com/calypr/syfon/client/hash"
 )
 
-func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress *transferprogress.PullProgressRenderer, readOnly bool, objectsRoot string, downloads map[string]pullDownloadResult) ([]filter.IndexRefreshReceipt, error) {
+func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress *transferprogress.PullProgressRenderer, readOnly bool, objectsRoot string) ([]filter.IndexRefreshReceipt, error) {
 	worktreeRoot, err := git.WorktreeRoot(ctx)
 	hasGitRoot := err == nil
 	if err != nil {
@@ -50,7 +49,7 @@ func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress 
 			return nil, fmt.Errorf("failed to inspect indexed checkout pointers: %w", err)
 		}
 	}
-	return checkoutWithIndexedPointers(ctx, files, progress, readOnly, objectsRoot, downloads, worktreeRoot, indexedPointers)
+	return checkoutWithIndexedPointers(ctx, files, progress, readOnly, objectsRoot, worktreeRoot, indexedPointers)
 }
 
 type pullCheckoutIndex struct {
@@ -98,7 +97,7 @@ func (i *pullCheckoutIndex) pointers(ctx context.Context) (map[string]lfs.IndexP
 	return indexed, nil
 }
 
-func checkoutWithIndexedPointers(ctx context.Context, files []pointerFile, progress *transferprogress.PullProgressRenderer, readOnly bool, objectsRoot string, downloads map[string]pullDownloadResult, worktreeRoot string, indexedPointers map[string]lfs.IndexPointer) ([]filter.IndexRefreshReceipt, error) {
+func checkoutWithIndexedPointers(ctx context.Context, files []pointerFile, progress *transferprogress.PullProgressRenderer, readOnly bool, objectsRoot string, worktreeRoot string, indexedPointers map[string]lfs.IndexPointer) ([]filter.IndexRefreshReceipt, error) {
 	receipts := make([]filter.IndexRefreshReceipt, 0, len(files))
 	for _, f := range files {
 		if strings.TrimSpace(f.Name) == "" || strings.TrimSpace(f.Oid) == "" {
@@ -108,25 +107,12 @@ func checkoutWithIndexedPointers(ctx context.Context, files []pointerFile, progr
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve cached object for %s: %w", f.Oid, err)
 		}
-		freshDownload := downloads[f.Oid].verifyOnCheckout
-		var state cachedObjectState
-		if freshDownload {
-			info, err := os.Stat(srcPath)
-			if err != nil {
-				return nil, fmt.Errorf("stat downloaded cache object for %s: %w", f.Oid, err)
-			}
-			if !info.Mode().IsRegular() || info.Size() != f.Size || download.IncompleteDownloadCheckpoint(srcPath, f.Size) {
-				return nil, fmt.Errorf("downloaded cache object for %s is incomplete", f.Oid)
-			}
-			state = cachedObjectState{exists: true, info: info}
-		} else {
-			state, err = inspectCachedPointer(srcPath, f)
-			if err != nil {
-				return nil, fmt.Errorf("refusing to checkout invalid cached object for %s: %w", f.Oid, err)
-			}
-			if !state.complete {
-				return nil, fmt.Errorf("refusing to checkout invalid cached object for %s", f.Oid)
-			}
+		state, err := f.cacheObject().Inspect(ctx, srcPath)
+		if err != nil {
+			return nil, fmt.Errorf("refusing to checkout invalid cached object for %s: %w", f.Oid, err)
+		}
+		if !state.Complete {
+			return nil, fmt.Errorf("refusing to checkout invalid cached object for %s", f.Oid)
 		}
 		dstPath, err := git.SafeWorktreePath(worktreeRoot, f.Name)
 		if err != nil {
@@ -203,11 +189,6 @@ func checkoutWithIndexedPointers(ctx context.Context, files []pointerFile, progr
 		receipt, hasReceipt, err := replaceCheckoutFile(ctx, dstPath, src, f, mode, func(n int64) { progress.OnCheckoutProgress(f.Name, n) })
 		if err != nil {
 			return nil, fmt.Errorf("failed to checkout %s: %w", f.Name, err)
-		}
-		if freshDownload {
-			state.complete = true
-			rememberVerifiedCache(srcPath, f, state)
-			delete(downloads, f.Oid)
 		}
 		if hasReceipt {
 			receipts = append(receipts, receipt)

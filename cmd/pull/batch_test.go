@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/calypr/git-drs/pkg/git"
+	"github.com/calypr/git-drs/pkg/git/filter"
 	"github.com/calypr/git-drs/pkg/lfs/cache"
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
 	"github.com/calypr/git-drs/pkg/transfer/download"
@@ -564,16 +566,35 @@ func TestPullReusesVerifiedWorktreeAfterCachePrunedWithoutRemote(t *testing.T) {
 	}
 }
 
-func TestPullWaitsForCacheWriterAndReusesItsDownload(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "object")
+func TestPullWaitsForSmudgeAndReusesItsDownload(t *testing.T) {
+	root := t.TempDir()
 	payload := []byte("download from another process")
 	oid := fmt.Sprintf("%x", sha256.Sum256(payload))
-	batch := []pendingPullDownload{{file: pointerFile{Oid: oid, Size: int64(len(payload))}, cachePath: path}}
-	lock, err := cache.LockDownload(t.Context(), path)
+	size := int64(len(payload))
+	path, err := cache.ObjectPath(root, oid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer lock.Close()
+	batch := []pendingPullDownload{{file: pointerFile{Oid: oid, Size: size}, cachePath: path}}
+	started, release := make(chan struct{}), make(chan struct{})
+	var unlock sync.Once
+	defer unlock.Do(func() { close(release) })
+	owner := make(chan error, 1)
+	go func() {
+		owner <- filter.SmudgeContentWithObjectsRoot(t.Context(), root, "object", strings.NewReader(pointer.FormatLFS(oid, size)), io.Discard, nil,
+			func(_ context.Context, _ string, stage string) error {
+				close(started)
+				<-release
+				return os.WriteFile(stage, payload, 0o600)
+			})
+	}()
+	select {
+	case <-started:
+	case err := <-owner:
+		t.Fatalf("smudge never started the transfer: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for smudge")
+	}
 
 	session := pullDownloadSession{}
 	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
@@ -581,10 +602,8 @@ func TestPullWaitsForCacheWriterAndReusesItsDownload(t *testing.T) {
 	if err := session.downloadBatch(ctx, batch, true); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("pull while the cache is locked = %v, want context deadline exceeded", err)
 	}
-	if err := os.WriteFile(path, payload, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := lock.Close(); err != nil {
+	unlock.Do(func() { close(release) })
+	if err := <-owner; err != nil {
 		t.Fatal(err)
 	}
 	if err := session.downloadBatch(t.Context(), batch, true); err != nil {

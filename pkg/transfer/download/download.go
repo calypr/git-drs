@@ -153,11 +153,13 @@ func ResolvedToPath(ctx context.Context, drsCtx *drs.Connection, options Options
 		expectedSize: obj.Size,
 		identity:     resolvedDownloadIdentity(oid, obj),
 	}
-	if isResumableDownload(ctx) && sycommon.GetProgress(ctx) != nil {
-		if err := migratePullCheckpoint(dstPath, src.identity, obj.Size); err != nil {
+	staged := cache.IsStagePath(dstPath)
+	identity := src.identity
+	if isResumableDownload(ctx) && (staged || sycommon.GetProgress(ctx) != nil) {
+		if err := cache.MigrateCheckpointIdentity(dstPath, identity, "git-drs:"+identity, obj.Size); err != nil {
 			return err
 		}
-		// Pull checks the SHA-256 itself so it can report bytes read while verifying.
+		// The shared cache verifies the SHA-256 before publishing.
 		// Keep Syfon's resume identity stable without triggering its hidden hash pass.
 		src.identity = "git-drs:" + src.identity
 	}
@@ -223,6 +225,27 @@ func ResolvedToPath(ctx context.Context, drsCtx *drs.Connection, options Options
 		// caller; an existing partial destination remains available for retry.
 		_ = os.Remove(dstPath)
 		_ = os.Remove(dstPath + ".syfon-download.json")
+	}
+	if err == nil && staged && src.identity != identity {
+		if checksum, ok := strings.CutPrefix(identity, "sha256:"); ok {
+			// Switching the checkpoint identity disables Syfon's hash pass.
+			// Verify the provider checksum even when the pointer has none.
+			object := cache.Object{OID: oid, Size: obj.Size, SHA256: checksum, Placeholder: true}
+			state, err := object.InspectWithProgress(ctx, dstPath, func(n int64) {
+				// The progress interceptor above forwards all events except data
+				// transfer progress, which is emitted by the streaming source.
+				if callback := sycommon.GetProgress(ctx); callback != nil {
+					_ = callback(sycommon.ProgressEvent{Event: "verification-progress", Oid: sycommon.GetOid(ctx), BytesSoFar: n})
+				}
+			})
+			if err != nil {
+				return err
+			}
+			if !state.Complete {
+				_ = os.Remove(dstPath)
+				return fmt.Errorf("download checksum does not match %s", identity)
+			}
+		}
 	}
 	return err
 }

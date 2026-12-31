@@ -20,21 +20,12 @@ func FileMatchesPointer(path string, pointerData []byte) (bool, error) {
 	if !ok {
 		return false, nil
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return false, err
+	object := Object{OID: pointer.Oid, Size: pointer.Size, SHA256: pointer.SHA256, Placeholder: pointer.Placeholder}
+	state, err := object.Inspect(context.Background(), path)
+	if err == nil && state.Info == nil {
+		return false, os.ErrNotExist
 	}
-	if info.IsDir() || info.Size() != pointer.Size {
-		return false, nil
-	}
-	want := pointer.SHA256
-	if pointer.OidType == "sha256" && !pointer.Placeholder {
-		want = pointer.Oid
-	}
-	if want == "" {
-		return true, nil
-	}
-	return FileMatchesSHA256(path, want)
+	return state.Complete, err
 }
 
 // FileMatchesSHA256 reports whether path contains the requested SHA-256 bytes.

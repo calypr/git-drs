@@ -224,6 +224,7 @@ func DownloadGlobusBatch(ctx context.Context, options Options, downloads []Globu
 		// A completed cache object is authoritative only when its SHA-256 can be
 		// checked. Reuse it directly so a later task failure cannot displace it.
 		if globusHasUsableSHA256(download.OID, download.Object, download.Placeholder) &&
+			!cache.IncompleteDownloadCheckpoint(download.CachePath, -1) &&
 			verifyGlobusDownload(ctx, download.CachePath, download.OID, download.Object, download.Placeholder) == nil {
 			continue
 		}
@@ -297,7 +298,7 @@ func promoteSuccessfulGlobusDownloads(ctx context.Context, downloads []globusSta
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(failures, err)...)
 		}
-		if err := os.Rename(download.stage, download.CachePath); err != nil {
+		if err := cache.InstallDownload(download.stage, download.CachePath); err != nil {
 			failures = append(failures, fmt.Errorf("promote Globus download for %s: %w", download.OID, err))
 		}
 	}
@@ -364,7 +365,7 @@ func recoverGlobusDownload(ctx context.Context, download globusStagedDownload) e
 	if ctx.Err() != nil {
 		return nil
 	}
-	return os.Rename(snapshot.Name(), download.CachePath)
+	return cache.InstallDownload(snapshot.Name(), download.CachePath)
 }
 
 type globusRecoveryReader struct {

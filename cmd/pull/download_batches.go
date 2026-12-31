@@ -3,13 +3,11 @@ package pull
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/calypr/git-drs/pkg/drs"
 	"github.com/calypr/git-drs/pkg/drs/terra"
 	"github.com/calypr/git-drs/pkg/lfs/cache"
-	"github.com/calypr/git-drs/pkg/lfs/pointer"
 	"github.com/calypr/git-drs/pkg/logger"
 
 	"github.com/calypr/git-drs/pkg/transfer/download"
@@ -62,7 +60,6 @@ func (f *pullFailures) Error() string {
 type pendingPullDownload struct {
 	file      pointerFile
 	cachePath string
-	initial   cachedObjectState
 }
 
 type pullDownloadSession struct {
@@ -74,8 +71,7 @@ type pullDownloadSession struct {
 }
 
 type pullDownloadResult struct {
-	record           *drsapi.DrsObject
-	verifyOnCheckout bool
+	record *drsapi.DrsObject
 }
 
 func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pendingPullDownload, single bool) error {
@@ -90,11 +86,11 @@ func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pending
 		}
 		singleLock = lock
 		defer lock.Close()
-		state, err := currentPullCacheState(pending)
+		state, err := currentPullCacheState(ctx, pending)
 		if err != nil {
 			return err
 		}
-		if state.complete {
+		if state.Complete {
 			return s.finishObject(ctx, pending, pullDownloadResult{})
 		}
 	}
@@ -102,7 +98,7 @@ func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pending
 	requests := make([]download.Request, len(batch))
 	for i, pending := range batch {
 		f := pending.file
-		requests[i] = download.Request{OID: f.Oid, CachePath: pending.cachePath, Size: f.Size, Placeholder: f.Placeholder}
+		requests[i] = download.Request{OID: f.Oid, CachePath: cache.StagePath(pending.cachePath), Size: f.Size, Placeholder: f.Placeholder}
 	}
 	reused := make([]bool, len(batch))
 	return download.BatchEach(ctx, s.drs, s.options, s.anvil, requests, single, download.BatchCallbacks{
@@ -130,25 +126,22 @@ func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pending
 		Start: func(ctx context.Context, i int, external bool, planErr error) (context.Context, bool, error) {
 			pending := batch[i]
 			f := pending.file
-			state, err := currentPullCacheState(pending)
+			state, err := currentPullCacheState(ctx, pending)
 			if err != nil {
 				return nil, false, err
 			}
-			if state.complete {
+			if state.Complete {
 				reused[i] = true
 				return ctx, false, nil
 			}
 			if planErr != nil {
 				return nil, false, fmt.Errorf("%q: %w", f.Name, planErr)
 			}
+			if err := f.cacheObject().PrepareDownload(pending.cachePath); err != nil {
+				return nil, false, fmt.Errorf("prepare download for %s: %w", f.Name, err)
+			}
 			if external {
 				s.progress.OnExternalTransferStart(toPullFile(f))
-				return ctx, true, nil
-			}
-			if state.exists && !download.IncompleteDownloadCheckpoint(pending.cachePath, f.Size) {
-				if err := os.Remove(pending.cachePath); err != nil && !os.IsNotExist(err) {
-					return nil, false, fmt.Errorf("remove incomplete cached object %s: %w", pending.cachePath, err)
-				}
 			}
 			return ctx, true, nil
 		},
@@ -164,15 +157,11 @@ func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pending
 			if f.Placeholder {
 				completed.record = result.Object
 			}
-			if !reused[i] && !result.Globus {
-				if result.Object != nil && !f.Placeholder && !pointer.IsDRSURI(f.Oid) && expectedPointerSHA256(f) != "" {
-					completed.verifyOnCheckout = true
-				} else {
-					if err := verifyPointerAtPathWithProgress(pending.cachePath, f, func(n int64) { s.progress.OnVerificationProgress(f.Name, n) }); err != nil {
-						_ = os.Remove(pending.cachePath)
-						return fmt.Errorf("downloaded invalid cached object for oid %s: %w", f.Oid, err)
-					}
-					rememberVerifiedPath(pending.cachePath, f)
+			if !reused[i] {
+				if err := f.cacheObject().Publish(ctx, pending.cachePath, func(n int64) {
+					s.progress.OnVerificationProgress(f.Name, n)
+				}); err != nil {
+					return fmt.Errorf("publish cached object for %s: %w", f.Name, err)
 				}
 			}
 			return s.finishObject(ctx, pending, completed)
@@ -180,12 +169,8 @@ func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pending
 	})
 }
 
-func currentPullCacheState(pending pendingPullDownload) (cachedObjectState, error) {
-	state := pending.initial
-	changed, err := cachedObjectChanged(pending.cachePath, state)
-	if err == nil && changed {
-		state, err = inspectCachedPointer(pending.cachePath, pending.file)
-	}
+func currentPullCacheState(ctx context.Context, pending pendingPullDownload) (cache.ObjectState, error) {
+	state, err := pending.file.cacheObject().Inspect(ctx, pending.cachePath)
 	if err != nil {
 		return state, fmt.Errorf("check cached object for %s: %w", pending.file.Oid, err)
 	}

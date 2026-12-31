@@ -1,0 +1,47 @@
+package cache
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestPublishRejectsWrongChecksumAndKeepsExistingPayload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "object")
+	want := []byte("payload")
+	object := Object{OID: fmt.Sprintf("%x", sha256.Sum256(want)), Size: int64(len(want))}
+	if err := os.WriteFile(path, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(StagePath(path), []byte("corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := object.Publish(t.Context(), path, nil); err == nil {
+		t.Fatal("published corrupt staged payload")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != string(want) {
+		t.Fatalf("existing cached payload = %q, %v", got, err)
+	}
+	if _, err := os.Stat(StagePath(path)); !os.IsNotExist(err) {
+		t.Fatalf("corrupt stage remains after verification: %v", err)
+	}
+}
+
+func TestPrepareDownloadKeepsLegacyTerraPartial(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "object")
+	if err := os.WriteFile(path+terraPartialSuffix, []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	object := Object{OID: "drs://example.invalid/object", Size: 100}
+	if err := object.PrepareDownload(path); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(StagePath(path) + terraPartialSuffix); err != nil || string(got) != "partial" {
+		t.Fatalf("legacy partial = %q, %v", got, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("partial bytes are exposed as a completed cache object: %v", err)
+	}
+}

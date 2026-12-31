@@ -1,0 +1,144 @@
+package cache
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Keep the historical suffix so pull can also resume older smudge downloads.
+const stageSuffix = ".git-drs-smudge"
+const checkpointSuffix = ".syfon-download.json"
+const terraPartialSuffix = ".git-drs-partial"
+
+// StagePath is the shared resumable destination beside a canonical object.
+func StagePath(path string) string { return path + stageSuffix }
+
+// IsStagePath identifies a destination managed by the staged cache flow.
+func IsStagePath(path string) bool { return strings.HasSuffix(path, stageSuffix) }
+
+type downloadCheckpoint struct {
+	Identity string `json:"identity"`
+	Size     int64  `json:"size"`
+	Complete bool   `json:"complete"`
+}
+
+// IncompleteDownloadCheckpoint recognizes a preallocated Syfon transfer whose
+// size alone cannot establish that its contents are ready. A negative
+// expected size accepts a checkpoint for any size.
+func IncompleteDownloadCheckpoint(path string, expectedSize int64) bool {
+	data, err := os.ReadFile(path + checkpointSuffix)
+	if err != nil {
+		return false
+	}
+	var checkpoint downloadCheckpoint
+	return json.Unmarshal(data, &checkpoint) == nil && !checkpoint.Complete &&
+		strings.TrimSpace(checkpoint.Identity) != "" && (expectedSize < 0 || checkpoint.Size == expectedSize)
+}
+
+// PrepareDownload migrates unfinished transfers left by older pulls. The
+// caller holds the lock on the canonical path for the whole transfer.
+func (o Object) PrepareDownload(path string) error {
+	stage := StagePath(path)
+	// An existing shared stage takes precedence over an older partial.
+	for _, suffix := range []string{"", checkpointSuffix, terraPartialSuffix} {
+		if _, err := os.Lstat(stage + suffix); err == nil {
+			return nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if IncompleteDownloadCheckpoint(path, o.Size) {
+		if err := os.Rename(path, stage); err == nil {
+			if err := os.Rename(path+checkpointSuffix, stage+checkpointSuffix); err != nil {
+				return errors.Join(err, os.Rename(stage, path))
+			}
+			return nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if err := os.Rename(path+terraPartialSuffix, stage+terraPartialSuffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// Publish verifies the staged payload and atomically installs it at path.
+// The caller holds the canonical download lock. Failed transfers keep their
+// stage for resume, while a finished stage that fails verification is discarded.
+func (o Object) Publish(ctx context.Context, path string, onProgress func(int64)) error {
+	stage := StagePath(path)
+	state, err := o.InspectWithProgress(ctx, stage, onProgress)
+	if err != nil {
+		return err
+	}
+	if !state.Complete {
+		if !IncompleteDownloadCheckpoint(stage, o.Size) {
+			_ = os.Remove(stage)
+			_ = os.Remove(stage + checkpointSuffix)
+			_ = os.Remove(verificationPath(stage))
+		}
+		return fmt.Errorf("downloaded cache does not match oid or size, or is incomplete")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := InstallDownload(stage, path); err != nil {
+		return err
+	}
+	_ = os.Remove(stage + checkpointSuffix)
+	_ = os.Remove(verificationPath(stage))
+	o.RememberVerified(path, state.Info)
+	return nil
+}
+
+// InstallDownload installs a completed file and retires any checkpoint left
+// at the destination by an older attempt or a different transport.
+func InstallDownload(src, dst string) error {
+	if err := os.Rename(src, dst); err != nil {
+		return err
+	}
+	if err := os.Remove(dst + checkpointSuffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove obsolete cache checkpoint: %w", err)
+	}
+	return nil
+}
+
+// MigrateCheckpointIdentity updates an older in-progress checkpoint while
+// keeping its partial bytes available to the transport.
+func MigrateCheckpointIdentity(path, identity, replacement string, expectedSize int64) error {
+	checkpointPath := path + checkpointSuffix
+	data, err := os.ReadFile(checkpointPath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read download checkpoint: %w", err)
+	}
+	var checkpoint downloadCheckpoint
+	if json.Unmarshal(data, &checkpoint) != nil || checkpoint.Complete || checkpoint.Size != expectedSize || checkpoint.Identity != identity {
+		return nil
+	}
+	checkpoint.Identity = replacement
+	temporary, err := os.CreateTemp(filepath.Dir(checkpointPath), ".git-drs-checkpoint-*")
+	if err != nil {
+		return fmt.Errorf("create download checkpoint: %w", err)
+	}
+	defer os.Remove(temporary.Name())
+	if err := json.NewEncoder(temporary).Encode(checkpoint); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("write download checkpoint: %w", err)
+	}
+	if err := temporary.Close(); err != nil {
+		return fmt.Errorf("close download checkpoint: %w", err)
+	}
+	if err := os.Rename(temporary.Name(), checkpointPath); err != nil {
+		return fmt.Errorf("replace download checkpoint: %w", err)
+	}
+	return nil
+}

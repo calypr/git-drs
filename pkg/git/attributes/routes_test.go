@@ -18,7 +18,10 @@ func TestUpsertDRSRouteLinesAddNew(t *testing.T) {
 		t.Fatalf("expected changed=true")
 	}
 
-	b, _ := os.ReadFile(p)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
 	got := string(b)
 	want := "scratch/** drs=rw\n"
 	if got != want {
@@ -42,7 +45,10 @@ func TestUpsertDRSRouteLinesUpdateExisting(t *testing.T) {
 		t.Fatalf("expected changed=true")
 	}
 
-	b, _ := os.ReadFile(p)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
 	got := string(b)
 	want := "# hi\nscratch/** drs=rw\n"
 	if got != want {

@@ -45,7 +45,10 @@ func parseAndAddRemote(cfg *Config, subsectionName string, remoteType string, en
 }
 
 func addGenericRemote(cfg *Config, name Remote, opts map[string]string) {
-	version, _ := strconv.Atoi(opts["preset-version"])
+	version, err := strconv.Atoi(opts["preset-version"])
+	if err != nil {
+		version = 0
+	}
 	cfg.Remotes[name] = RemoteSelect{AccessMethod: opts["access-method"], Generic: &GenericRemote{
 		Endpoint: opts["endpoint"], HubEndpoint: opts["hub-endpoint"], Provider: opts["provider"], Auth: opts["auth"],
 		Credential: opts["credential"], Scope: opts["scope"], Storage: opts["storage"],

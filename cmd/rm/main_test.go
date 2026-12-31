@@ -28,11 +28,7 @@ func TestRunRemovesTrackedFile(t *testing.T) {
 	runGitCmd(t, repo, "add", ".")
 	runGitCmd(t, repo, "commit", "-m", "add pointer")
 
-	oldWD, _ := os.Getwd()
-	if err := os.Chdir(repo); err != nil {
-		t.Fatalf("chdir repo: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(oldWD) })
+	t.Chdir(repo)
 
 	if err := run(context.Background(), []string{"data.dat"}); err != nil {
 		t.Fatalf("run returned error: %v", err)

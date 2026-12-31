@@ -109,7 +109,10 @@ func upsertSyfonBucketScope(t *testing.T, serverURL string, minioEnv *minioConta
 		t.Fatalf("put bucket scope org=%s project=%s path=%s: %v", org, project, path, err)
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read response body: %v", err)
+	}
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
 		t.Fatalf("put bucket scope org=%s project=%s path=%s status=%d body=%s", org, project, path, resp.StatusCode, string(respBody))
 	}
@@ -206,7 +209,10 @@ func postJSONBasic(t *testing.T, target string, body []byte, wantStatus int) []b
 		t.Fatalf("POST %s: %v", target, err)
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read response body: %v", err)
+	}
 	if resp.StatusCode != wantStatus {
 		t.Fatalf("POST %s status=%d want=%d body=%s", target, resp.StatusCode, wantStatus, string(respBody))
 	}
@@ -225,7 +231,10 @@ func getBasic(t *testing.T, target string, wantStatus int) []byte {
 		t.Fatalf("GET %s: %v", target, err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read response body: %v", err)
+	}
 	if resp.StatusCode != wantStatus {
 		t.Fatalf("GET %s status=%d want=%d body=%s", target, resp.StatusCode, wantStatus, string(body))
 	}
@@ -271,7 +280,10 @@ func assertDRSRecordMissing(t *testing.T, serverURL, did string) {
 		t.Fatalf("GET %s: %v", target, err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read response body: %v", err)
+	}
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("expected DRS record %s to be deleted, got status=%d body=%s", did, resp.StatusCode, string(body))
 	}
@@ -290,7 +302,10 @@ func assertDRSRecordExists(t *testing.T, serverURL, did string) {
 		t.Fatalf("GET %s: %v", target, err)
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read response body: %v", err)
+	}
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected DRS record %s to remain, got status=%d body=%s", did, resp.StatusCode, string(body))
 	}

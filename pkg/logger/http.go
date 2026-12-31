@@ -1,6 +1,7 @@
 package logger
 
 import (
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -94,7 +95,8 @@ func (t *debugHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error
 			logResponse()
 		} else {
 			limit := debugHTTPBodyLimit
-			if mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mediaType == "application/octet-stream" {
+			mediaType, _, parseErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+			if (parseErr == nil || errors.Is(parseErr, mime.ErrInvalidMediaParameter)) && mediaType == "application/octet-stream" {
 				limit = 32
 			}
 			responseBody = &debugHTTPBody{ReadCloser: resp.Body, limit: limit, onDone: logResponse}

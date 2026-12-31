@@ -32,7 +32,10 @@ func executeCommand(root *cobra.Command) int {
 	logStarted := false
 	startLog := func(command *cobra.Command) {
 		// add-url can target a different repository than the current directory.
-		repository, _ := command.Flags().GetString("repo")
+		repository, flagErr := command.Flags().GetString("repo")
+		if flagErr != nil {
+			repository = ""
+		}
 		if err := logger.StartCommandLog(repository); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: could not open git-drs log: %s\n", logger.RedactText(err.Error()))
 		}

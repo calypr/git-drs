@@ -201,7 +201,10 @@ func createGogsAccessToken(ctx context.Context, apiBase, username, password, tok
 		return "", fmt.Errorf("post token request: %w", err)
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("read token response body: %w", err)
+	}
 	if resp.StatusCode >= 300 {
 		return "", fmt.Errorf("create access token status %d: %s", resp.StatusCode, string(respBody))
 	}
@@ -266,7 +269,10 @@ func decodeGogsRepoResponse(req *http.Request) (*gogsRepository, error) {
 		return nil, fmt.Errorf("post repo request: %w", err)
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read repo response body: %w", err)
+	}
 	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("create repo status %d: %s", resp.StatusCode, string(respBody))
 	}

@@ -2,7 +2,9 @@ package pull
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -10,6 +12,7 @@ import (
 	"github.com/calypr/git-drs/pkg/drs/lookup"
 	drsrecord "github.com/calypr/git-drs/pkg/drs/record"
 	"github.com/calypr/git-drs/pkg/lfs/cache"
+	"github.com/calypr/git-drs/pkg/logger"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	"github.com/calypr/syfon/client/hash"
 )
@@ -58,7 +61,10 @@ func savePlaceholderChecksums(ctx context.Context, drsCtx *drs.Connection, files
 			if _, exists := metadata[file.Oid]; exists {
 				continue
 			}
-			local, _ := drsrecord.ReadObject(drsObjectsRoot, file.Oid)
+			local, err := drsrecord.ReadObject(drsObjectsRoot, file.Oid)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				logger.GetLogger().DebugContext(ctx, "could not read local placeholder record", "oid", file.Oid, "error", err)
+			}
 			remote := downloads[file.Oid].record
 			metadata[file.Oid] = placeholderMetadata{local: local, remote: remote}
 			if remote == nil && objectSHA256(local) == "" {

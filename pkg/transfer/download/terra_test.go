@@ -379,7 +379,11 @@ func (t stdoutDRSTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	_, noRedact := os.LookupEnv("GIT_DRS_DEBUG_NO_REDACT")
 	var requestBody []byte
 	if req.Body != nil {
-		requestBody, _ = io.ReadAll(req.Body)
+		var err error
+		requestBody, err = io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
 		req.Body = io.NopCloser(bytes.NewReader(requestBody))
 	}
 	requestURL, requestHeaders := req.URL.String(), req.Header
@@ -407,7 +411,8 @@ func (t stdoutDRSTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	}
 	fmt.Fprintf(os.Stdout, "HTTP response: %s status=%s headers=%v", requestURL, resp.Status, responseHeaders)
 	if isDRSAPIURL(req.URL) {
-		if mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mediaType == "application/json" {
+		mediaType, _, parseErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		if (parseErr == nil || errors.Is(parseErr, mime.ErrInvalidMediaParameter)) && mediaType == "application/json" {
 			data, readErr := io.ReadAll(resp.Body)
 			if readErr == nil {
 				if noRedact {

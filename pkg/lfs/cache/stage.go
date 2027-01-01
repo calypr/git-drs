@@ -212,9 +212,9 @@ func removeDownloadCheckpoint(path string) error {
 	return nil
 }
 
-// MigrateCheckpointIdentity updates an older in-progress checkpoint while
-// keeping its partial bytes available to the transport.
-func MigrateCheckpointIdentity(path, identity, replacement string, expectedSize int64) error {
+// MigrateCheckpointIdentity updates an older checkpoint for the same object.
+// A completed checkpoint also requires verification against the expected SHA-256.
+func (o Object) MigrateCheckpointIdentity(ctx context.Context, path, identity, replacement string) error {
 	checkpointPath := path + checkpointSuffix
 	data, err := os.ReadFile(checkpointPath)
 	if os.IsNotExist(err) {
@@ -224,8 +224,17 @@ func MigrateCheckpointIdentity(path, identity, replacement string, expectedSize 
 		return fmt.Errorf("read download checkpoint: %w", err)
 	}
 	var checkpoint downloadCheckpoint
-	if json.Unmarshal(data, &checkpoint) != nil || checkpoint.Complete || checkpoint.Size != expectedSize || checkpoint.Identity != identity {
+	if json.Unmarshal(data, &checkpoint) != nil || checkpoint.Size != o.Size || checkpoint.Identity != identity {
 		return nil
+	}
+	if checkpoint.Complete {
+		if o.SHA256 == "" {
+			return nil
+		}
+		state, err := o.Inspect(ctx, path)
+		if err != nil || !state.Complete {
+			return err
+		}
 	}
 	checkpoint.Identity = replacement
 	temporary, err := os.CreateTemp(filepath.Dir(checkpointPath), ".git-drs-checkpoint-*")

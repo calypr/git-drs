@@ -116,6 +116,54 @@ func TestResumableDownloadPreservesPartialAndUsesRangeOnRetry(t *testing.T) {
 	}
 }
 
+func TestStagedDownloadReusesCompletedLegacyCheckpoint(t *testing.T) {
+	const oid = "drs://example.test/object"
+	const payload = "right"
+	checksum := fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
+	object := &drsapi.DrsObject{Id: "object", Size: int64(len(payload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: checksum}}}
+	for _, tc := range []struct {
+		name     string
+		staged   string
+		requests int
+	}{
+		{name: "verified", staged: payload},
+		{name: "corrupt", staged: "wrong", requests: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := 0
+			client, err := syclient.New("http://example.test", syclient.WithHTTPClient(&http.Client{Transport: downloadRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				requests++
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(payload)), Request: r}, nil
+			})}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "object")
+			stage := cache.StagePath(path)
+			if err := os.WriteFile(stage, []byte(tc.staged), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			checkpoint := fmt.Sprintf(`{"identity":"sha256:%s","size":%d,"complete":true}`, checksum, len(payload))
+			if err := os.WriteFile(stage+".syfon-download.json", []byte(checkpoint), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx := WithResumableDownload(t.Context())
+			err = ResolvedToPath(ctx, &drs.Connection{Client: client}, Options{}, oid, stage, object,
+				ResolvedAccess{AccessURL: drsapi.AccessURL{Url: "https://signed.example/object"}}, sydownload.DownloadOptions{RetryStrategy: immediateDownloadRetry{}})
+			if err != nil || requests != tc.requests {
+				t.Fatalf("requests = %d, error = %v; want %d requests and success", requests, err, tc.requests)
+			}
+			// The pointer carries a size but no checksum of its own.
+			if err := (cache.Object{OID: oid, Size: object.Size}).Publish(ctx, path, nil); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != payload {
+				t.Fatalf("published data = %q, %v; want %q", got, err, payload)
+			}
+		})
+	}
+}
+
 func TestStagedDownloadChecksProviderSHAWithoutPointerChecksum(t *testing.T) {
 	const oid = "drs://example.test/object"
 	sum := sha256.Sum256([]byte("right"))

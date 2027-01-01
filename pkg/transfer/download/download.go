@@ -155,8 +155,14 @@ func ResolvedToPath(ctx context.Context, drsCtx *drs.Connection, options Options
 	}
 	staged := cache.IsStagePath(dstPath)
 	identity := src.identity
+	expected := cache.Object{OID: oid, Size: obj.Size}
+	if staged {
+		if checksum, ok := strings.CutPrefix(identity, "sha256:"); ok {
+			expected.SHA256 = strings.TrimPrefix(checksum, "sha256:")
+		}
+	}
 	if isResumableDownload(ctx) && (staged || sycommon.GetProgress(ctx) != nil) {
-		if err := cache.MigrateCheckpointIdentity(dstPath, identity, "git-drs:"+identity, obj.Size); err != nil {
+		if err := expected.MigrateCheckpointIdentity(ctx, dstPath, identity, "git-drs:"+identity); err != nil {
 			return err
 		}
 		// The shared cache verifies the SHA-256 before publishing.
@@ -226,25 +232,22 @@ func ResolvedToPath(ctx context.Context, drsCtx *drs.Connection, options Options
 		_ = os.Remove(dstPath)
 		_ = os.Remove(dstPath + ".syfon-download.json")
 	}
-	if err == nil && staged && src.identity != identity {
-		if checksum, ok := strings.CutPrefix(identity, "sha256:"); ok {
-			// Switching the checkpoint identity disables Syfon's hash pass.
-			// Verify the provider checksum even when the pointer has none.
-			object := cache.Object{OID: oid, Size: obj.Size, SHA256: strings.TrimPrefix(checksum, "sha256:")}
-			state, err := object.InspectWithProgress(ctx, dstPath, func(n int64) {
-				// The progress interceptor above forwards all events except data
-				// transfer progress, which is emitted by the streaming source.
-				if callback := sycommon.GetProgress(ctx); callback != nil {
-					_ = callback(sycommon.ProgressEvent{Event: "verification-progress", Oid: sycommon.GetOid(ctx), BytesSoFar: n})
-				}
-			})
-			if err != nil {
-				return err
+	if err == nil && expected.SHA256 != "" && src.identity != identity {
+		// Switching the checkpoint identity disables Syfon's hash pass.
+		// Verify the provider checksum even when the pointer has none.
+		state, err := expected.InspectWithProgress(ctx, dstPath, func(n int64) {
+			// The progress interceptor above forwards all events except data
+			// transfer progress, which is emitted by the streaming source.
+			if callback := sycommon.GetProgress(ctx); callback != nil {
+				_ = callback(sycommon.ProgressEvent{Event: "verification-progress", Oid: sycommon.GetOid(ctx), BytesSoFar: n})
 			}
-			if !state.Complete {
-				_ = os.Remove(dstPath)
-				return fmt.Errorf("download checksum does not match %s", identity)
-			}
+		})
+		if err != nil {
+			return err
+		}
+		if !state.Complete {
+			_ = os.Remove(dstPath)
+			return fmt.Errorf("download checksum does not match %s", identity)
 		}
 	}
 	return err

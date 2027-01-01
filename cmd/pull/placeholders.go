@@ -43,8 +43,8 @@ func splitCachedPullFiles(files []pointerFile, recordsRoot string) (local, needs
 	}
 	for _, file := range files {
 		if file.Placeholder {
-			record, _ := drsrecord.ReadObject(recordsRoot, file.Oid)
-			if objectSHA256(record) == "" {
+			record, err := drsrecord.ReadObject(recordsRoot, file.Oid)
+			if err != nil || objectSHA256(record) == "" {
 				needsMetadata = append(needsMetadata, file)
 				continue
 			}

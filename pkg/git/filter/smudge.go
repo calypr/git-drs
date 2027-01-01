@@ -146,7 +146,7 @@ func smudgeContentBytes(ctx context.Context, objectsRoot, pathname string, ptrBy
 		return fmt.Errorf("smudge: acquire cache lock: %w", err)
 	}
 	defer lock.Close()
-	if state, err := object.Inspect(ctx, cachePath); err == nil && state.Complete {
+	if state, err := object.InspectAndRecoverLocked(ctx, cachePath, state); err == nil && state.Complete {
 		return copyObjectToWriter(cachePath, dst)
 	} else if err != nil {
 		return fmt.Errorf("smudge: validate cache: %w", err)

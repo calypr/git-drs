@@ -61,6 +61,7 @@ type pendingPullDownload struct {
 	file      pointerFile
 	cachePath string
 	object    cache.Object
+	initial   cache.ObjectState
 }
 
 type pullDownloadSession struct {
@@ -79,6 +80,7 @@ func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pending
 	// A single object can be supplied by another process while we wait. In
 	// that case it needs no metadata lookup or signed URL.
 	var singleLock *flock.Flock
+	var singleState cache.ObjectState
 	if len(batch) == 1 {
 		pending := batch[0]
 		lock, err := cache.LockDownload(ctx, pending.cachePath)
@@ -94,6 +96,7 @@ func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pending
 		if state.Complete {
 			return s.finishObject(ctx, pending, pullDownloadResult{})
 		}
+		singleState = state
 	}
 
 	requests := make([]download.Request, len(batch))
@@ -127,6 +130,9 @@ func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pending
 		Start: func(ctx context.Context, i int, external bool, planErr error) (context.Context, bool, error) {
 			pending := batch[i]
 			f := pending.file
+			if singleLock != nil {
+				pending.initial = singleState
+			}
 			state, err := currentPullCacheState(ctx, pending)
 			if err != nil {
 				return nil, false, err
@@ -171,7 +177,7 @@ func (s *pullDownloadSession) downloadBatch(ctx context.Context, batch []pending
 }
 
 func currentPullCacheState(ctx context.Context, pending pendingPullDownload) (cache.ObjectState, error) {
-	state, err := pending.object.Inspect(ctx, pending.cachePath)
+	state, err := pending.object.InspectAndRecoverLocked(ctx, pending.cachePath, pending.initial)
 	if err != nil {
 		return state, fmt.Errorf("check cached object for %s: %w", pending.file.Oid, err)
 	}

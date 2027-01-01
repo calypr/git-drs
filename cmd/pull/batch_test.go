@@ -27,6 +27,7 @@ import (
 	"github.com/calypr/git-drs/pkg/lfs/cache"
 	"github.com/calypr/git-drs/pkg/lfs/pointer"
 	"github.com/calypr/git-drs/pkg/transfer/download"
+	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
 
 	"github.com/calypr/git-drs/pkg/drs"
 
@@ -379,10 +380,12 @@ func TestPullHydratesVerifiedCacheWithoutConnecting(t *testing.T) {
 		placeholder bool
 		staged      bool
 		checkpoint  bool
+		unfinished  bool
 		wantMode    os.FileMode
 	}{
 		{name: "no configured remote", wantMode: 0o644},
 		{name: "completed stage before publication", staged: true, checkpoint: true, wantMode: 0o644},
+		{name: "completed stage before checkpoint update", staged: true, checkpoint: true, unfinished: true, wantMode: 0o644},
 		{name: "published payload with stale checkpoint", checkpoint: true, wantMode: 0o644},
 		{name: "cached placeholder on repeat pull", placeholder: true, wantMode: 0o644},
 		{name: "configured Terra remote", terra: true, wantMode: 0o444},
@@ -459,7 +462,7 @@ func TestPullHydratesVerifiedCacheWithoutConnecting(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.checkpoint {
-				checkpoint := fmt.Sprintf(`{"identity":"git-drs:sha256:%s","size":%d,"complete":%t}`, oid, len(payload), tc.staged)
+				checkpoint := fmt.Sprintf(`{"identity":"git-drs:sha256:%s","size":%d,"complete":%t}`, oid, len(payload), tc.staged && !tc.unfinished)
 				if err := os.WriteFile(payloadPath+".syfon-download.json", []byte(checkpoint), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -663,6 +666,46 @@ func TestPullWaitsForSmudgeAndReusesItsDownload(t *testing.T) {
 	}
 	if err := session.downloadBatch(t.Context(), batch, true); err != nil {
 		t.Fatalf("pull should reuse the newly cached object without a DRS client: %v", err)
+	}
+}
+
+func TestPullRecoversStageBeforeResolvingAccess(t *testing.T) {
+	for _, count := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d objects", count), func(t *testing.T) {
+			root := t.TempDir()
+			batch := make([]pendingPullDownload, count)
+			payloads := make([][]byte, count)
+			for i := range batch {
+				path := filepath.Join(root, fmt.Sprintf("object-%d", i))
+				payload := fmt.Appendf(nil, "payload %d completed by previous writer", i)
+				checksum := fmt.Sprintf("%x", sha256.Sum256(payload))
+				file := pointerFile{Name: filepath.Base(path), Oid: checksum, Size: int64(len(payload))}
+				object, err := file.cacheObject()
+				if err != nil {
+					t.Fatal(err)
+				}
+				initial, err := object.Inspect(t.Context(), path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// The stage appears after the pull has planned a download.
+				if err := os.WriteFile(cache.StagePath(path), payload, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				batch[i] = pendingPullDownload{file: file, cachePath: path, object: object, initial: initial}
+				payloads[i] = payload
+			}
+			session := pullDownloadSession{progress: transferprogress.NewPull(io.Discard)}
+			if err := session.downloadBatch(t.Context(), batch, count == 1); err != nil {
+				t.Fatalf("recover without a remote: %v", err)
+			}
+			for i, pending := range batch {
+				got, err := os.ReadFile(pending.cachePath)
+				if err != nil || !bytes.Equal(got, payloads[i]) {
+					t.Fatalf("published cache = %q, %v; want %q", got, err, payloads[i])
+				}
+			}
+		})
 	}
 }
 

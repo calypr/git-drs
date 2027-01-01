@@ -423,7 +423,7 @@ func planPullSources(ctx context.Context, worktreeRoot, objectsRoot string, poin
 			plan.cachedFiles = append(plan.cachedFiles, file)
 			continue
 		}
-		uncached = append(uncached, pendingPullDownload{file: file, cachePath: cachePath, object: object})
+		uncached = append(uncached, pendingPullDownload{file: file, cachePath: cachePath, object: object, initial: state})
 	}
 
 	uncachedFiles := make([]pointerFile, 0, len(uncached))

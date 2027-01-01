@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestPublishRejectsWrongChecksumAndKeepsExistingPayload(t *testing.T) {
@@ -76,5 +77,40 @@ func TestInspectAndRecoverRespectsActiveDownload(t *testing.T) {
 	state, err = object.InspectAndRecover(t.Context(), path)
 	if err != nil || !state.Complete {
 		t.Fatalf("recover after lock release = %+v, %v", state, err)
+	}
+}
+
+func TestInspectAndRecoverLockedRechecksModifiedCache(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "object")
+	payload := []byte("correct")
+	checksum := fmt.Sprintf("%x", sha256.Sum256(payload))
+	object := Object{OID: checksum, Size: int64(len(payload)), SHA256: checksum}
+	if err := os.WriteFile(path, []byte("corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mtime := time.Unix(1700000000, 0)
+	if err := os.Chtimes(path, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+	previous, err := object.Inspect(t.Context(), path)
+	if err != nil || previous.Complete {
+		t.Fatalf("inspect corrupt cache = %+v, %v", previous, err)
+	}
+	lock, err := LockDownload(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if state, err := object.InspectAndRecoverLocked(t.Context(), path, previous); err != nil || state.Complete {
+		t.Fatalf("unchanged corrupt cache = %+v, %v", state, err)
+	}
+	if err := os.WriteFile(path, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := object.InspectAndRecoverLocked(t.Context(), path, previous); err != nil || !state.Complete {
+		t.Fatalf("rewritten cache = %+v, %v", state, err)
 	}
 }

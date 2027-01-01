@@ -93,16 +93,21 @@ func (o Object) InspectAndRecover(ctx context.Context, path string) (ObjectState
 		return state, err
 	}
 	defer lock.Close()
-	return o.recoverUnderLock(ctx, path)
+	return o.InspectAndRecoverLocked(ctx, path, state)
 }
 
-func (o Object) recoverUnderLock(ctx context.Context, path string) (ObjectState, error) {
-	state, err := o.Inspect(ctx, path)
-	if err != nil || state.Complete {
+// InspectAndRecoverLocked rechecks the cache after acquiring the download
+// lock. Pass the previous inspection to reuse an unchanged checksum mismatch.
+func (o Object) InspectAndRecoverLocked(ctx context.Context, path string, previous ObjectState) (ObjectState, error) {
+	if err := ctx.Err(); err != nil {
+		return ObjectState{}, err
+	}
+	state, err := o.reinspect(ctx, path, previous)
+	if err != nil || state.Complete || o.SHA256 == "" {
 		return state, err
 	}
 
-	if state.Info != nil && IncompleteDownloadCheckpoint(path, -1) {
+	if state.mismatchSHA256 == "" && state.Info != nil && IncompleteDownloadCheckpoint(path, -1) {
 		verified, err := o.inspect(ctx, path, nil, true)
 		if err != nil {
 			return state, err
@@ -117,6 +122,7 @@ func (o Object) recoverUnderLock(ctx context.Context, path string) (ObjectState,
 			o.RememberVerified(path, verified.Info)
 			return verified, nil
 		}
+		state = verified
 	}
 
 	stage := StagePath(path)
@@ -127,12 +133,24 @@ func (o Object) recoverUnderLock(ctx context.Context, path string) (ObjectState,
 	if err != nil {
 		return state, err
 	}
-	staged, err := o.Inspect(ctx, stage)
+	// The transport may have written all the bytes before updating its
+	// checkpoint. An exact checksum lets us recover while holding the lock.
+	staged, err := o.inspect(ctx, stage, nil, IncompleteDownloadCheckpoint(stage, -1))
 	if err != nil || !staged.Complete {
 		return state, err
 	}
 	if err := o.publishVerified(ctx, stage, path, staged); err != nil {
 		return state, err
+	}
+	return o.Inspect(ctx, path)
+}
+
+func (o Object) reinspect(ctx context.Context, path string, previous ObjectState) (ObjectState, error) {
+	if o.SHA256 != "" && previous.mismatchSHA256 == o.SHA256 {
+		changed, err := previous.Changed(path)
+		if err != nil || !changed {
+			return previous, err
+		}
 	}
 	return o.Inspect(ctx, path)
 }

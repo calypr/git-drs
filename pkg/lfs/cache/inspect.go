@@ -34,6 +34,7 @@ type ObjectState struct {
 	Info           os.FileInfo
 	Complete       bool
 	verifiedSHA256 string
+	mismatchSHA256 string
 }
 
 func (s ObjectState) Changed(path string) (bool, error) {
@@ -142,6 +143,12 @@ func (o Object) inspect(ctx context.Context, path string, onProgress func(int64)
 	if state.Complete {
 		state.verifiedSHA256 = want
 		o.RememberVerified(path, info)
+	} else if n == info.Size() {
+		// Reuse a negative result only on platforms that can detect a rewrite
+		// which preserves the file's size and modification time.
+		if _, inode, _ := cacheFileIdentity(info); inode != 0 {
+			state.mismatchSHA256 = want
+		}
 	}
 	return state, nil
 }

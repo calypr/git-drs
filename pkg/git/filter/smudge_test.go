@@ -180,6 +180,40 @@ func TestSmudgeLeavesPreallocatedUnfinishedObjectAsPointer(t *testing.T) {
 	}
 }
 
+func TestSmudgeRecoversStageAfterWriterReleasesLock(t *testing.T) {
+	t.Setenv("GIT_DRS_SKIP_SMUDGE", "false")
+	t.Setenv("GIT_LFS_SKIP_SMUDGE", "")
+	const payload = "verified payload"
+	root := t.TempDir()
+	oid := checksumForTestContent(payload)
+	path, err := cache.ObjectPath(root, oid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := cache.LockDownload(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := os.WriteFile(cache.StagePath(path), []byte(payload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	ptr := gitpointer.FormatLFS(oid, int64(len(payload)))
+	err = SmudgeCheckout(t.Context(), root, "file.bin", strings.NewReader(ptr), &out, nil,
+		func(context.Context) (SmudgeDownloadFunc, error) {
+			if err := lock.Close(); err != nil {
+				return nil, err
+			}
+			return func(context.Context, string, string) error {
+				return errors.New("smudge attempted to download a complete stage")
+			}, nil
+		})
+	if err != nil || out.String() != payload {
+		t.Fatalf("smudge = %q, %v; want %q", &out, err, payload)
+	}
+}
+
 func TestSmudgeRecoversVerifiedCacheWithoutDownloader(t *testing.T) {
 	const payload = "payload"
 	for _, tc := range []struct {

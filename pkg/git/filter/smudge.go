@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"os"
 
@@ -89,13 +88,19 @@ func writeSmudgePassthrough(prefix []byte, remainder io.Reader, dst io.Writer) e
 }
 
 func smudgeContentBytes(ctx context.Context, objectsRoot, pathname string, ptrBytes []byte, dst io.Writer, logger *slog.Logger, load SmudgeDownloadLoader) error {
-	oid, size, ok := pointer.Identity(ptrBytes)
+	parsed, ok := pointer.Parse(string(ptrBytes))
 	if !ok {
 		_, err := dst.Write(ptrBytes)
 		if err != nil {
 			return fmt.Errorf("smudge: passthrough write: %w", err)
 		}
 		return nil
+	}
+
+	oid, size := parsed.Oid, parsed.Size
+	object, err := cache.ObjectFromPointer(parsed)
+	if err != nil {
+		return fmt.Errorf("smudge: validate pointer: %w", err)
 	}
 
 	if logger != nil {
@@ -107,11 +112,11 @@ func smudgeContentBytes(ctx context.Context, objectsRoot, pathname string, ptrBy
 		return fmt.Errorf("smudge: resolve cache path: %w", err)
 	}
 
-	valid, validateErr := cache.FileMatchesPointer(cachePath, ptrBytes)
-	if validateErr == nil && valid {
+	state, validateErr := object.InspectAndRecover(ctx, cachePath)
+	if validateErr == nil && state.Complete {
 		return copyObjectToWriter(cachePath, dst)
 	}
-	if validateErr != nil && !errors.Is(validateErr, fs.ErrNotExist) {
+	if validateErr != nil {
 		return fmt.Errorf("smudge: validate cache: %w", validateErr)
 	}
 
@@ -136,40 +141,30 @@ func smudgeContentBytes(ctx context.Context, objectsRoot, pathname string, ptrBy
 		return writePointer()
 	}
 
-	stagePath := cachePath + ".git-drs-smudge"
 	lock, err := cache.LockDownload(ctx, cachePath)
 	if err != nil {
 		return fmt.Errorf("smudge: acquire cache lock: %w", err)
 	}
 	defer lock.Close()
-	if valid, err := cache.FileMatchesPointer(cachePath, ptrBytes); err == nil && valid {
+	if state, err := object.InspectAndRecoverLocked(ctx, cachePath, state); err == nil && state.Complete {
 		return copyObjectToWriter(cachePath, dst)
-	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	} else if err != nil {
 		return fmt.Errorf("smudge: validate cache: %w", err)
 	}
 
-	if err := download(ctx, oid, stagePath); err != nil {
+	if err := object.PrepareDownload(cachePath); err != nil {
+		return fmt.Errorf("smudge: prepare download: %w", err)
+	}
+
+	if err := download(ctx, oid, cache.StagePath(cachePath)); err != nil {
 		if errors.Is(err, ErrSmudgeDownloadUnavailable) {
 			return writePointer()
 		}
 		return fmt.Errorf("smudge: download oid %s: %w", oid, err)
 	}
-	valid, err = cache.FileMatchesPointer(stagePath, ptrBytes)
-	if err != nil {
-		return fmt.Errorf("smudge: validate downloaded cache: %w", err)
-	}
-	if !valid {
-		_ = os.Remove(stagePath)
-		_ = os.Remove(stagePath + ".syfon-download.json")
-		return fmt.Errorf("smudge: downloaded cache does not match oid or size")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := os.Rename(stagePath, cachePath); err != nil {
+	if err := object.Publish(ctx, cachePath, nil); err != nil {
 		return fmt.Errorf("smudge: publish downloaded cache: %w", err)
 	}
-	_ = os.Remove(stagePath + ".syfon-download.json")
 
 	if err := copyObjectToWriter(cachePath, dst); err != nil {
 		return fmt.Errorf("smudge: open downloaded file: %w", err)

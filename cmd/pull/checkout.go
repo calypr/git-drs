@@ -20,12 +20,11 @@ import (
 
 	"github.com/calypr/git-drs/pkg/git/filter"
 
-	"github.com/calypr/git-drs/pkg/transfer/download"
 	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
 	"github.com/calypr/syfon/client/hash"
 )
 
-func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress *transferprogress.PullProgressRenderer, readOnly bool, objectsRoot string, downloads map[string]pullDownloadResult) ([]filter.IndexRefreshReceipt, error) {
+func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress *transferprogress.PullProgressRenderer, readOnly bool, objectsRoot string) ([]filter.IndexRefreshReceipt, error) {
 	worktreeRoot, err := git.WorktreeRoot(ctx)
 	hasGitRoot := err == nil
 	if err != nil {
@@ -50,7 +49,7 @@ func checkoutDownloadedFiles(ctx context.Context, files []pointerFile, progress 
 			return nil, fmt.Errorf("failed to inspect indexed checkout pointers: %w", err)
 		}
 	}
-	return checkoutWithIndexedPointers(ctx, files, progress, readOnly, objectsRoot, downloads, worktreeRoot, indexedPointers)
+	return checkoutWithIndexedPointers(ctx, files, progress, readOnly, objectsRoot, worktreeRoot, indexedPointers)
 }
 
 type pullCheckoutIndex struct {
@@ -98,7 +97,7 @@ func (i *pullCheckoutIndex) pointers(ctx context.Context) (map[string]lfs.IndexP
 	return indexed, nil
 }
 
-func checkoutWithIndexedPointers(ctx context.Context, files []pointerFile, progress *transferprogress.PullProgressRenderer, readOnly bool, objectsRoot string, downloads map[string]pullDownloadResult, worktreeRoot string, indexedPointers map[string]lfs.IndexPointer) ([]filter.IndexRefreshReceipt, error) {
+func checkoutWithIndexedPointers(ctx context.Context, files []pointerFile, progress *transferprogress.PullProgressRenderer, readOnly bool, objectsRoot string, worktreeRoot string, indexedPointers map[string]lfs.IndexPointer) ([]filter.IndexRefreshReceipt, error) {
 	receipts := make([]filter.IndexRefreshReceipt, 0, len(files))
 	for _, f := range files {
 		if strings.TrimSpace(f.Name) == "" || strings.TrimSpace(f.Oid) == "" {
@@ -108,25 +107,16 @@ func checkoutWithIndexedPointers(ctx context.Context, files []pointerFile, progr
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve cached object for %s: %w", f.Oid, err)
 		}
-		freshDownload := downloads[f.Oid].verifyOnCheckout
-		var state cachedObjectState
-		if freshDownload {
-			info, err := os.Stat(srcPath)
-			if err != nil {
-				return nil, fmt.Errorf("stat downloaded cache object for %s: %w", f.Oid, err)
-			}
-			if !info.Mode().IsRegular() || info.Size() != f.Size || download.IncompleteDownloadCheckpoint(srcPath, f.Size) {
-				return nil, fmt.Errorf("downloaded cache object for %s is incomplete", f.Oid)
-			}
-			state = cachedObjectState{exists: true, info: info}
-		} else {
-			state, err = inspectCachedPointer(srcPath, f)
-			if err != nil {
-				return nil, fmt.Errorf("refusing to checkout invalid cached object for %s: %w", f.Oid, err)
-			}
-			if !state.complete {
-				return nil, fmt.Errorf("refusing to checkout invalid cached object for %s", f.Oid)
-			}
+		object, err := f.cacheObject()
+		if err != nil {
+			return nil, err
+		}
+		state, err := object.Inspect(ctx, srcPath)
+		if err != nil {
+			return nil, fmt.Errorf("refusing to checkout invalid cached object for %s: %w", f.Oid, err)
+		}
+		if !state.Complete {
+			return nil, fmt.Errorf("refusing to checkout invalid cached object for %s", f.Oid)
 		}
 		dstPath, err := git.SafeWorktreePath(worktreeRoot, f.Name)
 		if err != nil {
@@ -141,7 +131,7 @@ func checkoutWithIndexedPointers(ctx context.Context, files []pointerFile, progr
 				return nil, fmt.Errorf("refusing to checkout over non-regular file %s", f.Name)
 			}
 			if info.Size() == f.Size {
-				if expectedSHA := expectedPointerSHA256(f); expectedSHA != "" {
+				if expectedSHA := object.SHA256; expectedSHA != "" {
 					progress.OnExistingFileVerificationStart(toPullFile(f))
 					if verifyPointerAtPathWithProgress(dstPath, f, func(n int64) { progress.OnExistingFileProgress(f.Name, n) }) == nil {
 						if after, statErr := os.Lstat(dstPath); statErr == nil && filter.SameIndexRefreshFile(info, after) {
@@ -200,14 +190,9 @@ func checkoutWithIndexedPointers(ctx context.Context, files []pointerFile, progr
 		if err != nil {
 			return nil, fmt.Errorf("failed to read cached object %s: %w", srcPath, err)
 		}
-		receipt, hasReceipt, err := replaceCheckoutFile(ctx, dstPath, src, f, mode, func(n int64) { progress.OnCheckoutProgress(f.Name, n) })
+		receipt, hasReceipt, err := replaceCheckoutFile(ctx, dstPath, src, f, state, mode, func(n int64) { progress.OnCheckoutProgress(f.Name, n) })
 		if err != nil {
 			return nil, fmt.Errorf("failed to checkout %s: %w", f.Name, err)
-		}
-		if freshDownload {
-			state.complete = true
-			rememberVerifiedCache(srcPath, f, state)
-			delete(downloads, f.Oid)
 		}
 		if hasReceipt {
 			receipts = append(receipts, receipt)
@@ -223,9 +208,18 @@ func checkoutWithIndexedPointers(ctx context.Context, files []pointerFile, progr
 // indexed pointer still matches before allowing an index refresh.
 func verifiedHydratedWorktreeReceipts(ctx context.Context, worktreeRoot string, files []pointerFile) (map[string]filter.IndexRefreshReceipt, error) {
 	paths := make([]string, 0, len(files))
+	checksums := make(map[string]string, len(files))
 	for _, file := range files {
-		if file.Name != "" && expectedPointerSHA256(file) != "" {
+		if file.Name == "" {
+			continue
+		}
+		checksum, err := file.pointer().ExpectedSHA256()
+		if err != nil {
+			return nil, fmt.Errorf("invalid pointer for %s: %w", file.Name, err)
+		}
+		if checksum != "" {
 			paths = append(paths, file.Name)
+			checksums[file.Name] = checksum
 		}
 	}
 	receipts := make(map[string]filter.IndexRefreshReceipt, len(paths))
@@ -240,8 +234,8 @@ func verifiedHydratedWorktreeReceipts(ctx context.Context, worktreeRoot string, 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		expected := expectedPointerSHA256(file)
-		if expected == "" || (!file.Placeholder && !gitpointer.IsDRSURI(file.Oid) && !strings.EqualFold(hash.NormalizeChecksum(file.Oid), expected)) {
+		expected := checksums[file.Name]
+		if expected == "" {
 			continue
 		}
 		indexPointer, ok := indexed[file.Name]
@@ -296,7 +290,7 @@ func (w *checkoutProgressWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func replaceCheckoutFile(ctx context.Context, dstPath string, src io.ReadCloser, pointer pointerFile, mode os.FileMode, onProgress func(int64)) (filter.IndexRefreshReceipt, bool, error) {
+func replaceCheckoutFile(ctx context.Context, dstPath string, src io.ReadCloser, pointer pointerFile, verified cache.ObjectState, mode os.FileMode, onProgress func(int64)) (filter.IndexRefreshReceipt, bool, error) {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 	defer func() {
@@ -307,13 +301,23 @@ func replaceCheckoutFile(ctx context.Context, dstPath string, src io.ReadCloser,
 	if err := ctx.Err(); err != nil {
 		return filter.IndexRefreshReceipt{}, false, err
 	}
+	expectedSHA, err := pointer.pointer().ExpectedSHA256()
+	if err != nil {
+		return filter.IndexRefreshReceipt{}, false, err
+	}
 	dir := filepath.Dir(dstPath)
 	hasher := sha256.New()
 	var stage *os.File
 	var cleanup func()
+	useVerifiedClone := false
 	if file, ok := src.(*os.File); ok {
 		if offset, err := file.Seek(0, io.SeekCurrent); err == nil && offset == 0 {
 			stage, cleanup = cache.TryCloneTemp(file, dir)
+			if stage != nil && expectedSHA != "" {
+				if after, err := file.Stat(); err == nil {
+					useVerifiedClone = verified.MatchesVerifiedFile(after, expectedSHA)
+				}
+			}
 		}
 	}
 	var read io.Reader = src
@@ -331,8 +335,19 @@ func replaceCheckoutFile(ctx context.Context, dstPath string, src io.ReadCloser,
 		write = io.MultiWriter(stage, hasher)
 	}
 	stagePath := stage.Name()
-	writer := &checkoutProgressWriter{ctx: ctx, dst: write, onProgress: onProgress}
-	copied, err := io.Copy(writer, read)
+	var copied int64
+	actual := expectedSHA
+	if useVerifiedClone {
+		var info os.FileInfo
+		info, err = stage.Stat()
+		if err == nil {
+			copied = info.Size()
+		}
+	} else {
+		writer := &checkoutProgressWriter{ctx: ctx, dst: write, onProgress: onProgress}
+		copied, err = io.Copy(writer, read)
+		actual = hex.EncodeToString(hasher.Sum(nil))
+	}
 	if err != nil {
 		stage.Close()
 		return filter.IndexRefreshReceipt{}, false, err
@@ -350,12 +365,8 @@ func replaceCheckoutFile(ctx context.Context, dstPath string, src io.ReadCloser,
 	if pointer.Size >= 0 && copied != pointer.Size {
 		return filter.IndexRefreshReceipt{}, false, fmt.Errorf("checkout size mismatch: expected %d, got %d", pointer.Size, copied)
 	}
-	actual := hex.EncodeToString(hasher.Sum(nil))
-	if !pointer.Placeholder && strings.TrimSpace(pointer.Oid) != "" && !gitpointer.IsDRSURI(pointer.Oid) && !strings.EqualFold(hash.NormalizeChecksum(pointer.Oid), actual) {
-		return filter.IndexRefreshReceipt{}, false, fmt.Errorf("checkout sha256 mismatch: expected %s, got %s", pointer.Oid, actual)
-	}
-	if pointer.SHA256 != "" && !strings.EqualFold(pointer.SHA256, actual) {
-		return filter.IndexRefreshReceipt{}, false, fmt.Errorf("checkout sha256 mismatch: expected %s, got %s", pointer.SHA256, actual)
+	if expectedSHA != "" && actual != expectedSHA {
+		return filter.IndexRefreshReceipt{}, false, fmt.Errorf("checkout sha256 mismatch: expected %s, got %s", expectedSHA, actual)
 	}
 	if err := os.Chmod(stagePath, mode); err != nil {
 		return filter.IndexRefreshReceipt{}, false, err
@@ -448,7 +459,11 @@ func checkoutPointerBytesMatch(content []byte, file pointerFile) bool {
 	} else if !strings.EqualFold(hash.NormalizeChecksum(oid), hash.NormalizeChecksum(wantOID)) {
 		return false
 	}
-	if wantSHA := expectedPointerSHA256(file); wantSHA != "" {
+	wantSHA, err := file.pointer().ExpectedSHA256()
+	if err != nil {
+		return false
+	}
+	if wantSHA != "" {
 		for _, line := range strings.Split(string(content), "\n") {
 			fields := strings.Fields(line)
 			if len(fields) == 2 && strings.EqualFold(fields[0], "sha256") && !strings.EqualFold(hash.NormalizeChecksum(fields[1]), hash.NormalizeChecksum(wantSHA)) {

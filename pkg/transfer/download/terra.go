@@ -22,6 +22,7 @@ import (
 	"github.com/calypr/git-drs/pkg/drs/terra"
 
 	"github.com/calypr/git-drs/pkg/drs"
+	"github.com/calypr/git-drs/pkg/lfs/cache"
 	"github.com/calypr/git-drs/pkg/logger"
 	"github.com/calypr/syfon/client/apierror"
 	"github.com/go-git/go-billy/v5/osfs"
@@ -59,6 +60,11 @@ func TerraToCache(ctx context.Context, r terra.Resolver, drsURI, destination str
 	obj, err := r.GetObject(ctx, drsURI)
 	if err != nil {
 		return err
+	}
+	if cache.IsStagePath(destination) {
+		if reused, err := reuseTerraStage(ctx, drsURI, destination, obj); err != nil || reused {
+			return err
+		}
 	}
 	var access *terra.ResolvedAccess
 	var accessID string
@@ -126,7 +132,7 @@ func TerraToCache(ctx context.Context, r terra.Resolver, drsURI, destination str
 	client := *http.DefaultClient
 	client.Transport = logger.ObserveHTTPTransport(client.Transport)
 	_, err = drs.RetryRead(ctx, func() (struct{}, error) {
-		err := downloadResolvedToCache(ctx, &client, obj, access, destination)
+		err := downloadResolvedToCache(ctx, &client, obj, access, drsURI, destination)
 		var response *apierror.APIError
 		if accessID == "" || !errors.As(err, &response) ||
 			(response.Status != http.StatusUnauthorized && response.Status != http.StatusForbidden) {
@@ -140,12 +146,12 @@ func TerraToCache(ctx context.Context, r terra.Resolver, drsURI, destination str
 			return struct{}{}, fmt.Errorf("AnVIL access refresh returned no usable HTTP(S) URL")
 		}
 		access = fresh
-		return struct{}{}, downloadResolvedToCache(ctx, &client, obj, access, destination)
+		return struct{}{}, downloadResolvedToCache(ctx, &client, obj, access, drsURI, destination)
 	})
 	return err
 }
 
-func downloadResolvedToCache(ctx context.Context, client *http.Client, obj *terra.ResolvedObject, access *terra.ResolvedAccess, destination string) error {
+func downloadResolvedToCache(ctx context.Context, client *http.Client, obj *terra.ResolvedObject, access *terra.ResolvedAccess, oid, destination string) error {
 	partialPath := destination + ".git-drs-partial"
 	tmp, err := os.OpenFile(partialPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -165,10 +171,8 @@ func downloadResolvedToCache(ctx context.Context, client *http.Client, obj *terr
 			return err
 		}
 	}
-	shaHasher := sha256.New()
-	md5Hasher := md5.New()
-	crcHasher := crc32.New(crc32.MakeTable(crc32.Castagnoli))
-	hashers := io.MultiWriter(shaHasher, md5Hasher, crcHasher)
+	checksums := newTerraHashes()
+	hashers := checksums.writer()
 	if offset > 0 {
 		if _, err := io.Copy(hashers, io.NewSectionReader(tmp, 0, offset)); err != nil {
 			return err
@@ -208,9 +212,8 @@ func downloadResolvedToCache(ctx context.Context, client *http.Client, obj *terr
 		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
-		shaHasher.Reset()
-		md5Hasher.Reset()
-		crcHasher.Reset()
+		checksums = newTerraHashes()
+		hashers = checksums.writer()
 		offset = 0
 	}
 	if offset > 0 && resp.StatusCode == http.StatusPartialContent {
@@ -234,11 +237,11 @@ func downloadResolvedToCache(ctx context.Context, client *http.Client, obj *terr
 	if err := tmp.Sync(); err != nil {
 		return err
 	}
+	info, err = tmp.Stat()
+	if err != nil {
+		return err
+	}
 	if obj.Size >= 0 {
-		info, statErr := tmp.Stat()
-		if statErr != nil {
-			return statErr
-		}
 		if info.Size() < obj.Size {
 			return fmt.Errorf("AnVIL data download incomplete at %d of %d bytes: %w", info.Size(), obj.Size, io.ErrUnexpectedEOF)
 		}
@@ -246,16 +249,104 @@ func downloadResolvedToCache(ctx context.Context, client *http.Client, obj *terr
 			return fmt.Errorf("AnVIL data size mismatch: expected %d, got %d", obj.Size, info.Size())
 		}
 	}
-	for _, checksum := range obj.Checksums {
+	checked, err := checksums.verify(obj.Checksums)
+	if err != nil {
+		if errors.Is(err, errTerraChecksumMismatch) {
+			_ = os.Remove(partialPath)
+		}
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := cache.InstallDownload(partialPath, destination); err != nil {
+		return err
+	}
+	if checked && cache.IsStagePath(destination) {
+		// Rename changes ctime. Record the receipt against the installed inode.
+		if installed, err := os.Stat(destination); err == nil && os.SameFile(info, installed) &&
+			info.Size() == installed.Size() && info.ModTime().Equal(installed.ModTime()) {
+			checksums.remember(oid, destination, installed)
+		}
+	}
+	return nil
+}
+
+func reuseTerraStage(ctx context.Context, oid, path string, obj *terra.ResolvedObject) (bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && (!info.Mode().IsRegular() || info.Size() != obj.Size)) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if len(obj.Checksums) == 0 || cache.IncompleteDownloadCheckpoint(path, -1) {
+		return false, nil
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	checksums := newTerraHashes()
+	n, err := io.Copy(checksums.writer(), cancellableDownloadReader{ctx: ctx, Reader: file})
+	if err != nil {
+		return false, err
+	}
+	if n != info.Size() {
+		return false, nil
+	}
+	checked, err := checksums.verify(obj.Checksums)
+	if errors.Is(err, errTerraChecksumMismatch) {
+		return false, nil
+	}
+	if err != nil || !checked {
+		return false, err
+	}
+	changed, err := (cache.ObjectState{Info: info}).Changed(path)
+	if err != nil || changed {
+		return false, err
+	}
+	checksums.remember(oid, path, info)
+	return true, nil
+}
+
+type terraHashes struct {
+	sha256 hash.Hash
+	md5    hash.Hash
+	crc32c hash.Hash
+}
+
+func newTerraHashes() terraHashes {
+	return terraHashes{sha256.New(), md5.New(), crc32.New(crc32.MakeTable(crc32.Castagnoli))}
+}
+
+func (h terraHashes) writer() io.Writer {
+	return io.MultiWriter(h.sha256, h.md5, h.crc32c)
+}
+
+func (h terraHashes) remember(oid, path string, info os.FileInfo) {
+	object := cache.Object{OID: oid, Size: info.Size(), SHA256: hex.EncodeToString(h.sha256.Sum(nil))}
+	object.RememberVerified(path, info)
+}
+
+var errTerraChecksumMismatch = errors.New("AnVIL data checksum mismatch")
+
+func (h terraHashes) verify(checksums []terra.Checksum) (bool, error) {
+	checked := false
+	for _, checksum := range checksums {
 		checksumType := strings.ToLower(strings.TrimSpace(checksum.Type))
 		var hasher hash.Hash
 		switch checksumType {
 		case "sha256", "sha-256":
-			hasher = shaHasher
+			hasher = h.sha256
 		case "md5":
-			hasher = md5Hasher
+			hasher = h.md5
 		case "crc32c":
-			hasher = crcHasher
+			hasher = h.crc32c
 		default:
 			continue
 		}
@@ -269,21 +360,15 @@ func downloadResolvedToCache(ctx context.Context, client *http.Client, obj *terr
 		}
 		expectedBytes, decodeErr := hex.DecodeString(expected)
 		if decodeErr != nil || len(expectedBytes) != hasher.Size() {
-			return fmt.Errorf("AnVIL DRS object has an invalid %s checksum", checksumType)
+			return false, fmt.Errorf("AnVIL DRS object has an invalid %s checksum", checksumType)
 		}
 		actual := hasher.Sum(nil)
 		if subtle.ConstantTimeCompare(actual, expectedBytes) != 1 {
-			_ = os.Remove(partialPath)
-			return fmt.Errorf("AnVIL data checksum mismatch for %s", checksumType)
+			return false, fmt.Errorf("%w for %s", errTerraChecksumMismatch, checksumType)
 		}
+		checked = true
 	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return os.Rename(partialPath, destination)
+	return checked, nil
 }
 
 func skipUnsupportedTerraAccessMethod(oid, methodType, accessID, rawURL string) bool {

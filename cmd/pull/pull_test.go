@@ -36,6 +36,7 @@ import (
 	"github.com/calypr/git-drs/pkg/git"
 	"github.com/calypr/git-drs/pkg/lfs"
 	"github.com/calypr/git-drs/pkg/lfs/cache"
+	gitpointer "github.com/calypr/git-drs/pkg/lfs/pointer"
 
 	"github.com/calypr/git-drs/pkg/git/filter"
 
@@ -63,7 +64,7 @@ func TestReplaceCheckoutFilePreservesPreviousFileOnCopyFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := io.NopCloser(io.MultiReader(bytes.NewReader([]byte("partial new payload")), checkoutFailingReader{}))
-	_, _, err := replaceCheckoutFile(context.Background(), dst, src, pointerFile{Name: "data.bin", Oid: strings.Repeat("a", 64), Size: 50}, 0o444, nil)
+	_, _, err := replaceCheckoutFile(context.Background(), dst, src, pointerFile{Name: "data.bin", Oid: strings.Repeat("a", 64), Size: 50}, cache.ObjectState{}, 0o444, nil)
 	if err == nil || !strings.Contains(err.Error(), "injected copy failure") {
 		t.Fatalf("replaceCheckoutFile error = %v, want copy failure", err)
 	}
@@ -98,7 +99,7 @@ func TestReplaceCheckoutFileReportsCopyAndCleansCanceledStage(t *testing.T) {
 	pointer := pointerFile{Oid: hex.EncodeToString(sum[:]), Size: int64(len(payload))}
 	writePointerFile(t, dst, pointer.Oid, strconv.FormatInt(pointer.Size, 10))
 	var progress []int64
-	if _, _, err := replaceCheckoutFile(context.Background(), dst, io.NopCloser(bytes.NewReader(payload)), pointer, 0o644, func(n int64) { progress = append(progress, n) }); err != nil {
+	if _, _, err := replaceCheckoutFile(context.Background(), dst, io.NopCloser(bytes.NewReader(payload)), pointer, cache.ObjectState{}, 0o644, func(n int64) { progress = append(progress, n) }); err != nil {
 		t.Fatal(err)
 	}
 	if len(progress) == 0 || progress[len(progress)-1] != int64(len(payload)) {
@@ -106,12 +107,96 @@ func TestReplaceCheckoutFileReportsCopyAndCleansCanceledStage(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, _, err := replaceCheckoutFile(ctx, dst, io.NopCloser(bytes.NewReader(payload)), pointer, 0o644, nil); !errors.Is(err, context.Canceled) {
+	if _, _, err := replaceCheckoutFile(ctx, dst, io.NopCloser(bytes.NewReader(payload)), pointer, cache.ObjectState{}, 0o644, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled checkout = %v, want context.Canceled", err)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("canceled checkout left a temporary file: %v, %v", entries, err)
+	}
+}
+
+func TestReplaceCheckoutFileReusesVerificationOnClone(t *testing.T) {
+	dir := t.TempDir()
+	srcPath := filepath.Join(dir, "cached")
+	dst := filepath.Join(dir, "checkout")
+	const size = 64<<20 + 1
+	src, err := os.Create(cache.StagePath(srcPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	if err := src.Truncate(size); err != nil {
+		t.Fatal(err)
+	}
+	probe, cleanup := cache.TryCloneTemp(src, dir)
+	if probe == nil {
+		t.Skip("filesystem does not support copy-on-write clones")
+	}
+	if err := probe.Close(); err != nil {
+		cleanup()
+		t.Fatal(err)
+	}
+	cleanup()
+
+	if err := src.Close(); err != nil {
+		t.Fatal(err)
+	}
+	checksum, err := calculateFileSHA256(cache.StagePath(srcPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := pointerFile{Name: "checkout", Oid: checksum, Size: size}
+	object, err := file.cacheObject()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := object.Publish(t.Context(), srcPath, nil); err != nil {
+		t.Fatal(err)
+	}
+	state, err := object.InspectWithProgress(t.Context(), srcPath, func(int64) {
+		t.Error("published cache was hashed again")
+	})
+	if err != nil || !state.Complete {
+		t.Fatalf("inspect source = %+v, %v", state, err)
+	}
+
+	src, err = os.Open(srcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	var progress []int64
+	_, hasReceipt, err := replaceCheckoutFile(t.Context(), dst, src, file, state, 0o644, func(n int64) {
+		progress = append(progress, n)
+	})
+	if err != nil || !hasReceipt {
+		t.Fatalf("checkout receipt = %v, error = %v", hasReceipt, err)
+	}
+	if !reflect.DeepEqual(progress, []int64{size}) {
+		t.Fatalf("checkout streamed the clone: progress = %v", progress)
+	}
+	if got, err := calculateFileSHA256(dst); err != nil || got != checksum {
+		t.Fatalf("checkout checksum = %s, %v, want %s", got, err, checksum)
+	}
+
+	// A changed source must take the checking path even if it still clones.
+	if err := os.Remove(dst); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := os.OpenFile(srcPath, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer changed.Close()
+	if _, err := changed.WriteAt([]byte{1}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := replaceCheckoutFile(t.Context(), dst, changed, file, state, 0o644, nil); err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {
+		t.Fatalf("checkout of changed cache returned %v, want sha256 mismatch", err)
+	}
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Fatalf("changed cache was installed: %v", err)
 	}
 }
 
@@ -198,14 +283,38 @@ func TestCollectPointerFilesFiltersAndSorts(t *testing.T) {
 	}
 }
 
+func TestPullPlanRejectsConflictingPointerChecksum(t *testing.T) {
+	dir := t.TempDir()
+	file := pointerFile{Name: "data.bin", Oid: strings.Repeat("a", 64), Size: 7, SHA256: strings.Repeat("b", 64)}
+	_, err := planPullSources(t.Context(), dir, dir, []pointerFile{file})
+	if err == nil || !strings.Contains(err.Error(), "conflicts with SHA-256 object ID") {
+		t.Fatalf("pull plan error = %v; want pointer validation error", err)
+	}
+}
+
+func TestPullWorktreeReuseRejectsConflictingPointerChecksum(t *testing.T) {
+	file := pointerFile{Name: "data.bin", Oid: strings.Repeat("a", 64), Size: 7, SHA256: strings.Repeat("b", 64)}
+	_, err := verifiedHydratedWorktreeReceipts(t.Context(), t.TempDir(), []pointerFile{file})
+	if err == nil || !strings.Contains(err.Error(), "conflicts with SHA-256 object ID") {
+		t.Fatalf("worktree reuse error = %v; want pointer validation error", err)
+	}
+	if checkoutPointerBytesMatch([]byte(gitpointer.FormatLFS(file.Oid, file.Size)), file) {
+		t.Fatal("a pointer with conflicting checksums matched the checkout")
+	}
+}
+
 func TestPlaceholderPointerValidationUsesSize(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "object")
 	if err := os.WriteFile(path, []byte("payload"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	file := pointerFile{Name: "data/file.bin", Oid: strings.Repeat("a", 64), Size: int64(len("payload")), Placeholder: true}
-	state, err := inspectCachedPointer(path, file)
-	if err != nil || !state.complete {
+	object, err := file.cacheObject()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := object.Inspect(t.Context(), path)
+	if err != nil || !state.Complete {
 		t.Fatalf("state = %+v, err = %v", state, err)
 	}
 	if err := verifyPointerAtPathWithProgress(path, file, nil); err != nil {
@@ -234,87 +343,6 @@ func TestVerifyPointerReportsHashedBytes(t *testing.T) {
 	}
 }
 
-func TestCachedObjectChangedDetectsReplacement(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "object")
-	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	state, err := inspectCachedObject(path, "", 3)
-	if err != nil {
-		t.Fatal(err)
-	}
-	changed, err := cachedObjectChanged(path, state)
-	if err != nil || changed {
-		t.Fatalf("unchanged cache reported changed=%t, err=%v", changed, err)
-	}
-	replacement := filepath.Join(filepath.Dir(path), "replacement")
-	if err := os.WriteFile(replacement, []byte("new"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(replacement, path); err != nil {
-		t.Fatal(err)
-	}
-	changed, err = cachedObjectChanged(path, state)
-	if err != nil || !changed {
-		t.Fatalf("replaced cache reported changed=%t, err=%v", changed, err)
-	}
-}
-
-func TestCachedVerificationSkipsUnchangedFileAndRejectsModification(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "object")
-	content := []byte("verified content")
-	digest := sha256.Sum256(content)
-	file := pointerFile{Oid: hex.EncodeToString(digest[:]), Size: int64(len(content))}
-	if err := os.WriteFile(path, content, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	state, err := inspectCachedPointer(path, file)
-	if err != nil || !state.complete {
-		t.Fatalf("first verification = %+v, %v", state, err)
-	}
-	if _, ok := verifiedCacheInfo(path, file); !ok {
-		t.Fatal("verified cache marker was not recorded")
-	}
-	if err := os.WriteFile(path, []byte("corrupt content!"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	modified := state.info.ModTime().Add(2 * time.Second)
-	if err := os.Chtimes(path, modified, modified); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := verifiedCacheInfo(path, file); ok {
-		t.Fatal("modified cache retained its verification")
-	}
-	state, err = inspectCachedPointer(path, file)
-	if err != nil || state.complete {
-		t.Fatalf("modified cache accepted: state=%+v err=%v", state, err)
-	}
-}
-
-func TestIncompletePreallocatedDownloadIsNotVerifiedAsCache(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "object")
-	content := []byte("verified content")
-	digest := sha256.Sum256(content)
-	file := pointerFile{Oid: hex.EncodeToString(digest[:]), Size: int64(len(content))}
-	if err := os.WriteFile(path, content, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if state, err := inspectCachedPointer(path, file); err != nil || !state.complete {
-		t.Fatalf("initial cache verification = %+v, %v", state, err)
-	}
-	checkpoint := `{"identity":"sha256:` + file.Oid + `","size":` + strconv.FormatInt(file.Size, 10) + `,"complete":false}`
-	if err := os.WriteFile(path+".syfon-download.json", []byte(checkpoint), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	state, err := inspectCachedPointer(path, file)
-	if err != nil || !state.exists || state.complete {
-		t.Fatalf("incomplete transfer was accepted as cached: %+v, %v", state, err)
-	}
-}
-
 func TestReplaceCheckoutFileRejectsWrongHashBeforePromotion(t *testing.T) {
 	dst := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(dst, []byte("previous"), 0o644); err != nil {
@@ -322,7 +350,7 @@ func TestReplaceCheckoutFileRejectsWrongHashBeforePromotion(t *testing.T) {
 	}
 	want := sha256.Sum256([]byte("expected"))
 	pointer := pointerFile{Oid: hex.EncodeToString(want[:]), Size: int64(len("bad data"))}
-	if _, _, err := replaceCheckoutFile(context.Background(), dst, io.NopCloser(strings.NewReader("bad data")), pointer, 0o644, nil); err == nil {
+	if _, _, err := replaceCheckoutFile(context.Background(), dst, io.NopCloser(strings.NewReader("bad data")), pointer, cache.ObjectState{}, 0o644, nil); err == nil {
 		t.Fatal("incorrect checkout content was accepted")
 	}
 	got, err := os.ReadFile(dst)
@@ -366,8 +394,12 @@ func TestSavePlaceholderChecksumsPersistsLocally(t *testing.T) {
 	if err := os.WriteFile(cachePath, corrupt, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	state, err := inspectCachedPointer(cachePath, learned[0])
-	if err != nil || state.complete {
+	object, err := learned[0].cacheObject()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := object.Inspect(t.Context(), cachePath)
+	if err != nil || state.Complete {
 		t.Fatalf("same-sized corrupt placeholder cache accepted: state=%+v err=%v", state, err)
 	}
 }
@@ -1065,69 +1097,6 @@ func TestPullUsesTrackedInventoryForHydratedFiles(t *testing.T) {
 	}
 }
 
-func TestInspectCachedObject(t *testing.T) {
-	tmpDir := t.TempDir()
-	objectPath := filepath.Join(tmpDir, "obj")
-
-	state, err := inspectCachedObject(objectPath, "abc", 10)
-	if err != nil {
-		t.Fatalf("missing file returned error: %v", err)
-	}
-	if state.exists || state.complete {
-		t.Fatal("missing file should not be complete")
-	}
-
-	if err := os.WriteFile(objectPath, []byte("12345"), 0o644); err != nil {
-		t.Fatalf("write partial object: %v", err)
-	}
-	state, err = inspectCachedObject(objectPath, "abc", 10)
-	if err != nil {
-		t.Fatalf("partial file returned error: %v", err)
-	}
-	if !state.exists {
-		t.Fatal("partial file should exist")
-	}
-	if state.complete {
-		t.Fatal("partial file should not be complete")
-	}
-
-	fullContent := []byte("1234567890")
-	sum := sha256.Sum256(fullContent)
-	oid := hex.EncodeToString(sum[:])
-	if err := os.WriteFile(objectPath, fullContent, 0o644); err != nil {
-		t.Fatalf("write full object: %v", err)
-	}
-	state, err = inspectCachedObject(objectPath, oid, 10)
-	if err != nil {
-		t.Fatalf("complete file returned error: %v", err)
-	}
-	if !state.complete {
-		t.Fatal("full file should be complete")
-	}
-
-	if err := os.WriteFile(objectPath, []byte("abcdefghij"), 0o644); err != nil {
-		t.Fatalf("write same-size corrupt object: %v", err)
-	}
-	state, err = inspectCachedObject(objectPath, oid, 10)
-	if err != nil {
-		t.Fatalf("same-size corrupt file returned error: %v", err)
-	}
-	if state.complete {
-		t.Fatal("same-size corrupt file should not be complete")
-	}
-}
-
-func TestInspectCachedObjectAcceptsZeroByteObject(t *testing.T) {
-	objectPath := filepath.Join(t.TempDir(), "empty")
-	if err := os.WriteFile(objectPath, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	state, err := inspectCachedObject(objectPath, "", 0)
-	if err != nil || !state.complete {
-		t.Fatalf("zero-byte object state = %+v, err = %v", state, err)
-	}
-}
-
 func TestStrictAccessMethod(t *testing.T) {
 	t.Setenv("GIT_DRS_ACCESS_METHOD", "")
 	t.Setenv("GIT_DRS_TRANSFER_PROVIDER", "")
@@ -1182,7 +1151,7 @@ func TestCheckoutDownloadedFilesRejectsInvalidCachedObject(t *testing.T) {
 	files := []pointerFile{{Name: "data/file.bin", Oid: oid, Size: 100}}
 	progress.OnPlan(toPullFiles(files))
 
-	_, err = checkoutDownloadedFiles(context.Background(), files, progress, false, git.LFSObjectsPath, nil)
+	_, err = checkoutDownloadedFiles(context.Background(), files, progress, false, git.LFSObjectsPath)
 	if err == nil {
 		t.Fatal("expected checkoutDownloadedFiles to reject invalid cached object")
 	}
@@ -1221,7 +1190,7 @@ func TestCheckoutDownloadedFilesReusesVerifiedWorktreeFile(t *testing.T) {
 	}
 	progress := transferprogress.NewPull(io.Discard)
 	progress.OnPlan(toPullFiles([]pointerFile{file}))
-	if _, err := checkoutDownloadedFiles(context.Background(), []pointerFile{file}, progress, false, cacheRoot, nil); err != nil {
+	if _, err := checkoutDownloadedFiles(context.Background(), []pointerFile{file}, progress, false, cacheRoot); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.Stat(dst)
@@ -1232,62 +1201,12 @@ func TestCheckoutDownloadedFilesReusesVerifiedWorktreeFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	changed := bytes.Repeat([]byte("x"), len(payload))
-	if _, err := checkoutDownloadedFiles(context.Background(), []pointerFile{file}, progress, false, cacheRoot, nil); err == nil {
+	if _, err := checkoutDownloadedFiles(context.Background(), []pointerFile{file}, progress, false, cacheRoot); err == nil {
 		t.Fatal("modified regular worktree file was overwritten")
 	}
 	got, err := os.ReadFile(dst)
 	if err != nil || !bytes.Equal(got, changed) {
 		t.Fatalf("modified worktree file changed: %q, %v", got, err)
-	}
-}
-
-func TestFreshDownloadIsVerifiedDuringAtomicCheckout(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		content []byte
-		valid   bool
-	}{
-		{name: "valid", content: []byte("downloaded payload"), valid: true},
-		{name: "corrupt", content: []byte("corrupted  payload"), valid: false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			repo := t.TempDir()
-			t.Chdir(repo)
-			payload := []byte("downloaded payload")
-			sum := sha256.Sum256(payload)
-			file := pointerFile{Name: "data.bin", Oid: hex.EncodeToString(sum[:]), Size: int64(len(payload))}
-			cacheRoot := filepath.Join(repo, ".git", "lfs", "objects")
-			cachePath, err := cache.ObjectPath(cacheRoot, file.Oid)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(cachePath, tc.content, 0o644); err != nil {
-				t.Fatal(err)
-			}
-			pointer := []byte(fmt.Sprintf("version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %d\n", file.Oid, file.Size))
-			if err := os.WriteFile(file.Name, pointer, 0o644); err != nil {
-				t.Fatal(err)
-			}
-			progress := transferprogress.NewPull(io.Discard)
-			progress.OnPlan(toPullFiles([]pointerFile{file}))
-			unverified := map[string]pullDownloadResult{file.Oid: {verifyOnCheckout: true}}
-			_, err = checkoutDownloadedFiles(t.Context(), []pointerFile{file}, progress, false, cacheRoot, unverified)
-			got, readErr := os.ReadFile(file.Name)
-			if readErr != nil {
-				t.Fatal(readErr)
-			}
-			_, markerErr := os.Stat(cacheVerificationPath(cachePath))
-			if tc.valid {
-				if err != nil || !bytes.Equal(got, payload) || unverified[file.Oid].verifyOnCheckout || markerErr != nil {
-					t.Fatalf("valid checkout: err=%v content=%q pending=%v marker=%v", err, got, unverified[file.Oid].verifyOnCheckout, markerErr)
-				}
-			} else if err == nil || !bytes.Equal(got, pointer) || !unverified[file.Oid].verifyOnCheckout || !os.IsNotExist(markerErr) {
-				t.Fatalf("corrupt checkout: err=%v content=%q pending=%v marker=%v", err, got, unverified[file.Oid].verifyOnCheckout, markerErr)
-			}
-		})
 	}
 }
 
@@ -1319,7 +1238,7 @@ func TestCheckoutDownloadedFilesRejectsNonmatchingPointer(t *testing.T) {
 	}
 	progress := transferprogress.NewPull(io.Discard)
 	progress.OnPlan(toPullFiles([]pointerFile{file}))
-	if _, err := checkoutDownloadedFiles(context.Background(), []pointerFile{file}, progress, false, cacheRoot, nil); err == nil {
+	if _, err := checkoutDownloadedFiles(context.Background(), []pointerFile{file}, progress, false, cacheRoot); err == nil {
 		t.Fatal("nonmatching pointer was overwritten")
 	}
 	got, err := os.ReadFile(file.Name)
@@ -1367,7 +1286,7 @@ func TestCheckoutDownloadedFilesRejectsPointerChangedFromIndex(t *testing.T) {
 	file := pointerFile{Name: "data/file.bin", Oid: worktreeOID, Size: int64(len(worktreePayload))}
 	progress := transferprogress.NewPull(io.Discard)
 	progress.OnPlan(toPullFiles([]pointerFile{file}))
-	if _, err := checkoutDownloadedFiles(context.Background(), []pointerFile{file}, progress, false, cacheRoot, nil); err == nil || !strings.Contains(err.Error(), "indexed pointer differs") {
+	if _, err := checkoutDownloadedFiles(context.Background(), []pointerFile{file}, progress, false, cacheRoot); err == nil || !strings.Contains(err.Error(), "indexed pointer differs") {
 		t.Fatalf("edited indexed pointer checkout error = %v", err)
 	}
 	got, err := os.ReadFile(path)
@@ -1409,7 +1328,7 @@ func TestCheckoutDownloadedFilesRejectsEscapingAndSymlinkPaths(t *testing.T) {
 		}
 		files := []pointerFile{{Name: name, Oid: oid, Size: int64(len(payload))}}
 		progress.OnPlan(toPullFiles(files))
-		if _, err := checkoutDownloadedFiles(context.Background(), files, progress, false, git.LFSObjectsPath, nil); err == nil {
+		if _, err := checkoutDownloadedFiles(context.Background(), files, progress, false, git.LFSObjectsPath); err == nil {
 			t.Fatalf("checkoutDownloadedFiles accepted unsafe path %q", name)
 		}
 	}
@@ -1459,7 +1378,7 @@ func TestCheckedOutContentCleansBackToPointer(t *testing.T) {
 	progress := transferprogress.NewPull(io.Discard)
 	files := []pointerFile{{Name: "data/file.bin", Oid: oid, Size: int64(len(payload))}}
 	progress.OnPlan(toPullFiles(files))
-	if _, err := checkoutDownloadedFiles(context.Background(), files, progress, false, git.LFSObjectsPath, nil); err != nil {
+	if _, err := checkoutDownloadedFiles(context.Background(), files, progress, false, git.LFSObjectsPath); err != nil {
 		t.Fatalf("checkoutDownloadedFiles: %v", err)
 	}
 
@@ -1514,7 +1433,7 @@ func TestCheckoutDownloadedFilesFromReadOnlyRemoteSetsReadOnlyPermission(t *test
 	files := []pointerFile{{Name: "data/file.bin", Oid: oid, Size: int64(len(payload))}}
 	progress := transferprogress.NewPull(io.Discard)
 	progress.OnPlan(toPullFiles(files))
-	if _, err := checkoutDownloadedFiles(context.Background(), files, progress, true, git.LFSObjectsPath, nil); err != nil {
+	if _, err := checkoutDownloadedFiles(context.Background(), files, progress, true, git.LFSObjectsPath); err != nil {
 		t.Fatalf("checkoutDownloadedFiles: %v", err)
 	}
 
@@ -1588,7 +1507,7 @@ func TestRefreshGitIndexForHydratedFilesClearsDirtyStatus(t *testing.T) {
 	files := []pointerFile{{Name: "sample.bin", Oid: oid, Size: int64(len(payload))}}
 	progress := transferprogress.NewPull(io.Discard)
 	progress.OnPlan(toPullFiles(files))
-	receipts, err := checkoutDownloadedFiles(context.Background(), files, progress, false, repoLFSRoot, nil)
+	receipts, err := checkoutDownloadedFiles(context.Background(), files, progress, false, repoLFSRoot)
 	if err != nil {
 		t.Fatalf("checkoutDownloadedFiles: %v", err)
 	}

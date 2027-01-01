@@ -5,7 +5,6 @@ import (
 	"github.com/calypr/git-drs/pkg/git/attributes"
 	"github.com/calypr/git-drs/pkg/lfs"
 	"github.com/calypr/git-drs/pkg/lfs/cache"
-	"github.com/calypr/git-drs/pkg/lfs/pointer"
 
 	"context"
 	"crypto/sha256"
@@ -36,7 +35,6 @@ import (
 	"github.com/calypr/git-drs/pkg/transfer/download"
 	transferprogress "github.com/calypr/git-drs/pkg/transfer/progress"
 	sycommon "github.com/calypr/syfon/client/common"
-	"github.com/calypr/syfon/client/hash"
 	"github.com/spf13/cobra"
 )
 
@@ -185,7 +183,8 @@ var Cmd = &cobra.Command{
 			return err
 		}
 		cachedPlaceholders := hasPlaceholderPointer(plan.cachedFiles)
-		if !cachedPlaceholders && len(plan.pendingDownloads) == 0 && alreadyHydratedInGit(ctx, pointers, worktreeRoot) {
+		alreadyHydrated := len(plan.pendingDownloads) == 0 && alreadyHydratedInGit(ctx, pointers, worktreeRoot)
+		if alreadyHydrated && !cachedPlaceholders {
 			for _, file := range pointers {
 				progress.OnCompleted(toPullFile(file))
 			}
@@ -248,13 +247,15 @@ var Cmd = &cobra.Command{
 
 		if len(localCached) > 0 {
 			progress.OnStage("Restoring files from the local cache")
-			if err := finishCachedPullFiles(ctx, nil, localCached, progress, objectsRoot, gitPaths.DRSObjectsDir(), worktreeRoot, readOnly); err != nil {
+			if err := finishCachedPullFiles(ctx, nil, localCached, progress, objectsRoot, gitPaths.DRSObjectsDir(), worktreeRoot, readOnly, alreadyHydrated); err != nil {
 				return err
 			}
 		}
 		if len(plan.worktreeFiles) > 0 {
-			if err := refreshPullFiles(ctx, progress, worktreeRoot, plan.worktreeFiles, plan.worktreeReceipts); err != nil {
-				return err
+			if !alreadyHydrated {
+				if err := refreshPullFiles(ctx, progress, worktreeRoot, plan.worktreeFiles, plan.worktreeReceipts); err != nil {
+					return err
+				}
 			}
 			for _, file := range plan.worktreeFiles {
 				progress.OnCompleted(toPullFile(file))
@@ -263,22 +264,30 @@ var Cmd = &cobra.Command{
 		if !needsRemote {
 			return nil
 		}
+		finishWithoutRemote := func(remoteErr error) error {
+			recoveredAll, err := restorePendingPullFiles(ctx, plan, pointers, progress, objectsRoot, gitPaths.DRSObjectsDir(), worktreeRoot, readOnly)
+			if recoveredAll && len(cachedNeedingMetadata) == 0 {
+				return err
+			}
+			return errors.Join(remoteErr, err)
+		}
 		if missingRemote != nil {
-			return fmt.Errorf("resolve pull remote: %w", missingRemote)
+			return finishWithoutRemote(fmt.Errorf("resolve pull remote: %w", missingRemote))
 		}
 		drsCtx, err := newRemoteClient(cfg, remote, logg)
 		if err != nil {
-			return fmt.Errorf("create DRS client for remote %q: %w", remote, err)
+			return finishWithoutRemote(fmt.Errorf("create DRS client for remote %q: %w", remote, err))
 		}
 		if !drsCtx.CanDownload() || !drsCtx.CanResolve() {
-			return fmt.Errorf("remote %q does not support resolving and downloading DRS objects", remote)
+			return finishWithoutRemote(fmt.Errorf("remote %q does not support resolving and downloading DRS objects", remote))
 		}
 		readOnly = drsCtx.IsReadOnly()
 		if len(cachedNeedingMetadata) > 0 {
 			progress.OnStage("Restoring files from the local cache")
-			if err := finishCachedPullFiles(ctx, drsCtx, cachedNeedingMetadata, progress, objectsRoot, gitPaths.DRSObjectsDir(), worktreeRoot, readOnly); err != nil {
+			if err := finishCachedPullFiles(ctx, drsCtx, cachedNeedingMetadata, progress, objectsRoot, gitPaths.DRSObjectsDir(), worktreeRoot, readOnly, alreadyHydrated); err != nil {
 				return err
 			}
+			cachedNeedingMetadata = nil
 		}
 		if !needsDownload {
 			return nil
@@ -293,7 +302,7 @@ var Cmd = &cobra.Command{
 			}
 			anvil, err = newTerraResolver(ctx, drsCtx.Endpoint, drsCtx.HubEndpoint)
 			if err != nil {
-				return err
+				return finishWithoutRemote(err)
 			}
 		}
 		session := pullDownloadSession{
@@ -328,7 +337,7 @@ var Cmd = &cobra.Command{
 				if err != nil {
 					return err
 				}
-				receipts, err := checkoutWithIndexedPointers(ctx, files, progress, readOnly, objectsRoot, results, worktreeRoot, indexed)
+				receipts, err := checkoutWithIndexedPointers(ctx, files, progress, readOnly, objectsRoot, worktreeRoot, indexed)
 				if err != nil {
 					return err
 				}
@@ -410,15 +419,19 @@ func planPullSources(ctx context.Context, worktreeRoot, objectsRoot string, poin
 		if err != nil {
 			return plan, fmt.Errorf("failed to resolve LFS object path for %s: %w", file.Oid, err)
 		}
-		state, err := inspectCachedPointer(cachePath, file)
+		object, err := file.cacheObject()
+		if err != nil {
+			return plan, err
+		}
+		state, err := object.InspectAndRecover(ctx, cachePath)
 		if err != nil {
 			return plan, fmt.Errorf("failed to inspect cached object for %s: %w", file.Oid, err)
 		}
-		if state.complete {
+		if state.Complete {
 			plan.cachedFiles = append(plan.cachedFiles, file)
 			continue
 		}
-		uncached = append(uncached, pendingPullDownload{file: file, cachePath: cachePath, initial: state})
+		uncached = append(uncached, pendingPullDownload{file: file, cachePath: cachePath, object: object, initial: state})
 	}
 
 	uncachedFiles := make([]pointerFile, 0, len(uncached))
@@ -474,16 +487,58 @@ func filesForPendingPulls(byOID map[string][]pointerFile, pending []pendingPullD
 	return selected
 }
 
-func finishCachedPullFiles(ctx context.Context, drsCtx *drs.Connection, files []pointerFile, progress *transferprogress.PullProgressRenderer, objectsRoot, drsObjectsRoot, worktreeRoot string, readOnly bool) error {
+func restorePendingPullFiles(ctx context.Context, plan pullSourcePlan, pointers []pointerFile, progress *transferprogress.PullProgressRenderer, objectsRoot, recordsRoot, worktreeRoot string, readOnly bool) (bool, error) {
+	byOID := groupPullPointersByOID(pointers)
+	previouslyAvailable := make(map[string]struct{}, len(plan.cachedFiles)+len(plan.worktreeFiles))
+	for _, files := range [][]pointerFile{plan.cachedFiles, plan.worktreeFiles} {
+		for _, file := range files {
+			previouslyAvailable[file.Name] = struct{}{}
+		}
+	}
+	recoveredAll := true
+	var failures error
+	for _, pending := range plan.pendingDownloads {
+		if err := ctx.Err(); err != nil {
+			return false, errors.Join(failures, err)
+		}
+		state, err := pending.object.WaitForRecovery(ctx, pending.cachePath, pending.initial)
+		if err != nil {
+			failures = errors.Join(failures, fmt.Errorf("recover cached object for %s: %w", pending.file.Name, err))
+			recoveredAll = false
+			continue
+		}
+		if !state.Complete {
+			recoveredAll = false
+			continue
+		}
+		files := filesForPendingPulls(byOID, []pendingPullDownload{pending}, previouslyAvailable)
+		local, needsMetadata := splitCachedPullFiles(files, recordsRoot)
+		if len(needsMetadata) != 0 {
+			recoveredAll = false
+		}
+		if len(local) == 0 {
+			continue
+		}
+		if err := finishCachedPullFiles(ctx, nil, local, progress, objectsRoot, recordsRoot, worktreeRoot, readOnly, false); err != nil {
+			failures = errors.Join(failures, err)
+			recoveredAll = false
+		}
+	}
+	return recoveredAll, failures
+}
+
+func finishCachedPullFiles(ctx context.Context, drsCtx *drs.Connection, files []pointerFile, progress *transferprogress.PullProgressRenderer, objectsRoot, drsObjectsRoot, worktreeRoot string, readOnly, alreadyHydrated bool) error {
 	if err := savePlaceholderChecksums(ctx, drsCtx, files, nil, objectsRoot, drsObjectsRoot); err != nil {
 		return err
 	}
-	receipts, err := checkoutDownloadedFiles(ctx, files, progress, readOnly, objectsRoot, nil)
-	if err != nil {
-		return err
-	}
-	if err := refreshPullFiles(ctx, progress, worktreeRoot, files, receipts); err != nil {
-		return err
+	if !alreadyHydrated {
+		receipts, err := checkoutDownloadedFiles(ctx, files, progress, readOnly, objectsRoot)
+		if err != nil {
+			return err
+		}
+		if err := refreshPullFiles(ctx, progress, worktreeRoot, files, receipts); err != nil {
+			return err
+		}
 	}
 	for _, file := range files {
 		progress.OnCompleted(toPullFile(file))
@@ -606,43 +661,10 @@ func exactIncludePath(patterns []string) (string, bool) {
 	return path, true
 }
 
-func inspectCachedPointer(path string, file pointerFile) (cachedObjectState, error) {
-	if download.IncompleteDownloadCheckpoint(path, file.Size) {
-		info, err := os.Stat(path)
-		if os.IsNotExist(err) {
-			return cachedObjectState{}, nil
-		}
-		if err != nil {
-			return cachedObjectState{}, err
-		}
-		return cachedObjectState{exists: true, info: info}, nil
-	}
-	if info, ok := verifiedCacheInfo(path, file); ok {
-		return cachedObjectState{exists: true, complete: true, info: info}, nil
-	}
-	expectedOID := file.Oid
-	if file.Placeholder {
-		expectedOID = ""
-	}
-	state, err := inspectCachedObject(path, expectedOID, file.Size)
-	if err != nil || !state.complete {
-		return state, err
-	}
-	if file.SHA256 != "" && (file.Placeholder || !strings.EqualFold(hash.NormalizeChecksum(expectedOID), file.SHA256)) {
-		actual, err := calculateFileSHA256(path)
-		if err != nil {
-			return state, err
-		}
-		state.complete = strings.EqualFold(actual, file.SHA256)
-	}
-	rememberVerifiedCache(path, file, state)
-	return state, nil
-}
-
 func verifyPointerAtPathWithProgress(path string, file pointerFile, onProgress func(int64)) error {
-	expectedOID := file.Oid
-	if file.Placeholder {
-		expectedOID = ""
+	expectedSHA, err := file.pointer().ExpectedSHA256()
+	if err != nil {
+		return err
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -651,8 +673,7 @@ func verifyPointerAtPathWithProgress(path string, file pointerFile, onProgress f
 	if info.IsDir() || (file.Size >= 0 && info.Size() != file.Size) {
 		return fmt.Errorf("object at %s does not match expected oid/size", path)
 	}
-	checkOID := strings.TrimSpace(expectedOID) != "" && !pointer.IsDRSURI(expectedOID)
-	if !checkOID && file.SHA256 == "" {
+	if expectedSHA == "" {
 		return nil
 	}
 	if onProgress != nil {
@@ -662,11 +683,8 @@ func verifyPointerAtPathWithProgress(path string, file pointerFile, onProgress f
 	if err != nil {
 		return err
 	}
-	if checkOID && !strings.EqualFold(actual, strings.TrimPrefix(expectedOID, "sha256:")) {
-		return fmt.Errorf("object at %s does not match expected oid/size", path)
-	}
-	if file.SHA256 != "" && !strings.EqualFold(actual, file.SHA256) {
-		return fmt.Errorf("sha256 mismatch: expected %s, got %s", file.SHA256, actual)
+	if actual != expectedSHA {
+		return fmt.Errorf("sha256 mismatch: expected %s, got %s", expectedSHA, actual)
 	}
 	return nil
 }
@@ -677,6 +695,8 @@ func progressContextForPointer(ctx context.Context, progress *transferprogress.P
 	return sycommon.WithProgress(ctx, func(ev sycommon.ProgressEvent) error {
 		if ev.Event != "progress" {
 			switch ev.Event {
+			case "verification-progress":
+				progress.OnVerificationProgress(file.Name, ev.BytesSoFar)
 			case "access-resolved":
 				progress.OnConnectionStart(file.Name)
 			case "transfer-start":
@@ -701,56 +721,6 @@ func toPullFiles(files []pointerFile) []transferprogress.PullFile {
 
 func toPullFile(file pointerFile) transferprogress.PullFile {
 	return transferprogress.PullFile{Name: file.Name, Oid: file.Oid, Size: file.Size}
-}
-
-type cachedObjectState struct {
-	exists   bool
-	complete bool
-	info     os.FileInfo
-}
-
-func cachedObjectChanged(path string, state cachedObjectState) (bool, error) {
-	info, err := os.Stat(path)
-	if os.IsNotExist(err) {
-		return state.exists, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if state.info == nil {
-		return true, nil
-	}
-	return !os.SameFile(info, state.info) || info.Size() != state.info.Size() || !info.ModTime().Equal(state.info.ModTime()), nil
-}
-
-func inspectCachedObject(path, expectedOID string, expectedSize int64) (cachedObjectState, error) {
-	var state cachedObjectState
-	info, err := os.Stat(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return state, nil
-		}
-		return state, err
-	}
-	state.exists = true
-	state.info = info
-	if info.IsDir() {
-		return state, fmt.Errorf("cached object path is a directory: %s", path)
-	}
-	if expectedSize >= 0 && info.Size() != expectedSize {
-		return state, nil
-	}
-	if strings.TrimSpace(expectedOID) == "" || strings.HasPrefix(strings.TrimSpace(expectedOID), "//") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(expectedOID)), "drs://") {
-		state.complete = true
-		return state, nil
-	}
-
-	actualOID, err := calculateFileSHA256(path)
-	if err != nil {
-		return state, err
-	}
-	state.complete = strings.EqualFold(strings.TrimPrefix(expectedOID, "sha256:"), actualOID)
-	return state, nil
 }
 
 func calculateFileSHA256(path string) (string, error) {

@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/calypr/git-drs/pkg/lfs/cache"
+
 	"github.com/calypr/git-drs/pkg/drs"
 	drsapi "github.com/calypr/syfon/apigen/drs"
 	internalapi "github.com/calypr/syfon/apigen/internalapi"
@@ -77,9 +79,14 @@ func TestResumableDownloadPreservesPartialAndUsesRangeOnRetry(t *testing.T) {
 		t.Fatalf("interrupted download error = %v, want context.Canceled", err)
 	}
 	partial, err := os.ReadFile(path)
-	if err != nil || string(partial) != payload[:4] || !IncompleteDownloadCheckpoint(path, int64(len(payload))) {
+	if err != nil || string(partial) != payload[:4] || !cache.IncompleteDownloadCheckpoint(path, int64(len(payload))) {
 		t.Fatalf("partial download was not preserved: data=%q, err=%v", partial, err)
 	}
+	expected := cache.Object{OID: oid, Size: int64(len(payload)), SHA256: oid}
+	if err := expected.PrepareDownload(path); err != nil {
+		t.Fatalf("migrate older pull: %v", err)
+	}
+	stage := cache.StagePath(path)
 	var progress []int64
 	ctx = sycommon.WithProgress(ctx, func(event sycommon.ProgressEvent) error {
 		if event.Event == "progress" {
@@ -87,12 +94,18 @@ func TestResumableDownloadPreservesPartialAndUsesRangeOnRetry(t *testing.T) {
 		}
 		return nil
 	})
-	if err := ResolvedToPath(ctx, &drs.Connection{Client: client}, Options{}, oid, path, object, access, opts); err != nil {
+	if err := ResolvedToPath(ctx, &drs.Connection{Client: client}, Options{}, oid, stage, object, access, opts); err != nil {
 		t.Fatalf("resumed download: %v", err)
 	}
-	checkpointData, err := os.ReadFile(path + ".syfon-download.json")
+	checkpointData, err := os.ReadFile(stage + ".syfon-download.json")
 	if err != nil || !strings.Contains(string(checkpointData), `"identity":"git-drs:sha256:`+oid+`"`) {
 		t.Fatalf("pull checkpoint was not migrated to progress-aware verification: %s, %v", checkpointData, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("transfer exposed unverified canonical payload: %v", err)
+	}
+	if err := expected.Publish(ctx, path, nil); err != nil {
+		t.Fatalf("publish resumed object: %v", err)
 	}
 	got, err := os.ReadFile(path)
 	if err != nil || string(got) != payload || fullRequests != 1 || rangeRequests != 1 {
@@ -100,6 +113,75 @@ func TestResumableDownloadPreservesPartialAndUsesRangeOnRetry(t *testing.T) {
 	}
 	if len(progress) == 0 || progress[0] != 4 || progress[len(progress)-1] != int64(len(payload)) {
 		t.Fatalf("resume progress = %v, want initial 4 and final %d", progress, len(payload))
+	}
+}
+
+func TestStagedDownloadReusesCompletedLegacyCheckpoint(t *testing.T) {
+	const oid = "drs://example.test/object"
+	const payload = "right"
+	checksum := fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
+	object := &drsapi.DrsObject{Id: "object", Size: int64(len(payload)), Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: checksum}}}
+	for _, tc := range []struct {
+		name     string
+		staged   string
+		requests int
+	}{
+		{name: "verified", staged: payload},
+		{name: "corrupt", staged: "wrong", requests: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := 0
+			client, err := syclient.New("http://example.test", syclient.WithHTTPClient(&http.Client{Transport: downloadRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				requests++
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(payload)), Request: r}, nil
+			})}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "object")
+			stage := cache.StagePath(path)
+			if err := os.WriteFile(stage, []byte(tc.staged), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			checkpoint := fmt.Sprintf(`{"identity":"sha256:%s","size":%d,"complete":true}`, checksum, len(payload))
+			if err := os.WriteFile(stage+".syfon-download.json", []byte(checkpoint), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx := WithResumableDownload(t.Context())
+			err = ResolvedToPath(ctx, &drs.Connection{Client: client}, Options{}, oid, stage, object,
+				ResolvedAccess{AccessURL: drsapi.AccessURL{Url: "https://signed.example/object"}}, sydownload.DownloadOptions{RetryStrategy: immediateDownloadRetry{}})
+			if err != nil || requests != tc.requests {
+				t.Fatalf("requests = %d, error = %v; want %d requests and success", requests, err, tc.requests)
+			}
+			// The pointer carries a size but no checksum of its own.
+			if err := (cache.Object{OID: oid, Size: object.Size}).Publish(ctx, path, nil); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != payload {
+				t.Fatalf("published data = %q, %v; want %q", got, err, payload)
+			}
+		})
+	}
+}
+
+func TestStagedDownloadChecksProviderSHAWithoutPointerChecksum(t *testing.T) {
+	const oid = "drs://example.test/object"
+	sum := sha256.Sum256([]byte("right"))
+	object := &drsapi.DrsObject{Id: "object", Size: 5, Checksums: []drsapi.Checksum{{Type: "sha256", Checksum: fmt.Sprintf("%x", sum)}}}
+	client, err := syclient.New("http://example.test", syclient.WithHTTPClient(&http.Client{Transport: downloadRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("wrong")), Request: r}, nil
+	})}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage := cache.StagePath(filepath.Join(t.TempDir(), "object"))
+	err = ResolvedToPath(WithResumableDownload(t.Context()), &drs.Connection{Client: client}, Options{}, oid, stage, object,
+		ResolvedAccess{AccessURL: drsapi.AccessURL{Url: "https://signed.example/object"}}, sydownload.DownloadOptions{RetryStrategy: immediateDownloadRetry{}})
+	if err == nil || !strings.Contains(err.Error(), "download checksum does not match") {
+		t.Fatalf("staged download accepted corrupt bytes: %v", err)
+	}
+	if _, err := os.Stat(stage); !os.IsNotExist(err) {
+		t.Fatalf("corrupt staged bytes remained after rejection: %v", err)
 	}
 }
 

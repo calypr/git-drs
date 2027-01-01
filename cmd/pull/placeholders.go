@@ -131,7 +131,12 @@ func savePlaceholderChecksum(file pointerFile, metadata placeholderMetadata, obj
 		return "", err
 	}
 	actual := file.SHA256
+	var hashedInfo os.FileInfo
 	if actual == "" {
+		hashedInfo, err = os.Stat(cachePath)
+		if err != nil {
+			return "", fmt.Errorf("stat cache for placeholder oid %s: %w", file.Oid, err)
+		}
 		actual, err = calculateFileSHA256(cachePath)
 		if err != nil {
 			return "", fmt.Errorf("calculate sha256 for placeholder oid %s: %w", file.Oid, err)
@@ -154,7 +159,9 @@ func savePlaceholderChecksum(file pointerFile, metadata placeholderMetadata, obj
 	if err := drsrecord.WriteObject(drsObjectsRoot, &updated, file.Oid); err != nil {
 		return "", fmt.Errorf("save sha256 for placeholder oid %s: %w", file.Oid, err)
 	}
-	file.SHA256 = actual
-	rememberVerifiedPath(cachePath, file)
+	if hashedInfo != nil {
+		object := cache.Object{OID: file.Oid, Size: file.Size, SHA256: actual}
+		object.RememberVerified(cachePath, hashedInfo)
+	}
 	return actual, nil
 }

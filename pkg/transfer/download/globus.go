@@ -344,7 +344,7 @@ func recoverGlobusDownload(ctx context.Context, download globusStagedDownload) e
 	}
 	defer os.Remove(snapshot.Name())
 	digest := sha256.New()
-	copied, copyErr := io.CopyN(io.MultiWriter(snapshot, digest), globusRecoveryReader{ctx: ctx, Reader: source}, download.Object.Size)
+	copied, copyErr := io.CopyN(io.MultiWriter(snapshot, digest), cancellableDownloadReader{ctx: ctx, Reader: source}, download.Object.Size)
 	closeErr := snapshot.Close()
 	if ctx.Err() != nil {
 		return nil
@@ -368,12 +368,12 @@ func recoverGlobusDownload(ctx context.Context, download globusStagedDownload) e
 	return cache.InstallDownload(snapshot.Name(), download.CachePath)
 }
 
-type globusRecoveryReader struct {
+type cancellableDownloadReader struct {
 	ctx context.Context
 	io.Reader
 }
 
-func (r globusRecoveryReader) Read(p []byte) (int, error) {
+func (r cancellableDownloadReader) Read(p []byte) (int, error) {
 	if err := r.ctx.Err(); err != nil {
 		return 0, err
 	}

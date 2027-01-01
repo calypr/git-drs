@@ -381,10 +381,13 @@ func TestPullHydratesVerifiedCacheWithoutConnecting(t *testing.T) {
 		staged      bool
 		checkpoint  bool
 		unfinished  bool
+		contended   bool
 		wantMode    os.FileMode
 	}{
 		{name: "no configured remote", wantMode: 0o644},
 		{name: "completed stage before publication", staged: true, checkpoint: true, wantMode: 0o644},
+		{name: "offline stage owned by another writer", staged: true, contended: true, wantMode: 0o644},
+		{name: "offline stage and missing object", staged: true, contended: true, mixed: true, wantMode: 0o644},
 		{name: "completed stage before checkpoint update", staged: true, checkpoint: true, unfinished: true, wantMode: 0o644},
 		{name: "published payload with stale checkpoint", checkpoint: true, wantMode: 0o644},
 		{name: "cached placeholder on repeat pull", placeholder: true, wantMode: 0o644},
@@ -475,6 +478,23 @@ func TestPullHydratesVerifiedCacheWithoutConnecting(t *testing.T) {
 				t.Fatalf("Git checkout = %q, %v; want the original pointer", got, err)
 			}
 
+			if tc.contended {
+				lock, err := cache.LockDownload(t.Context(), cachePath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var release sync.Once
+				unlock := func() { release.Do(func() { _ = lock.Close() }) }
+				t.Cleanup(unlock)
+				oldResolve := resolveRemote
+				t.Cleanup(func() { resolveRemote = oldResolve })
+				resolveRemote = func(cfg *drs.Config, name string) (drs.Remote, error) {
+					// Pull has already seen the busy stage when it asks for a remote.
+					timer := time.AfterFunc(30*time.Millisecond, unlock)
+					t.Cleanup(func() { timer.Stop() })
+					return oldResolve(cfg, name)
+				}
+			}
 			oldClient := newRemoteClient
 			t.Cleanup(func() { newRemoteClient = oldClient })
 			unavailable := errors.New("fixture remote is unavailable")

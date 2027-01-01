@@ -44,6 +44,9 @@ func IncompleteDownloadCheckpoint(path string, expectedSize int64) bool {
 // caller holds the lock on the canonical path for the whole transfer.
 func (o Object) PrepareDownload(path string) error {
 	stage := StagePath(path)
+	if repaired, err := o.repairSplitCheckpoint(path, stage); err != nil || repaired {
+		return err
+	}
 	// An existing shared stage takes precedence over an older partial.
 	for _, suffix := range []string{"", checkpointSuffix, terraPartialSuffix} {
 		if _, err := os.Lstat(stage + suffix); err == nil {
@@ -68,11 +71,36 @@ func (o Object) PrepareDownload(path string) error {
 	return nil
 }
 
+// A stopped migration may have moved the partial bytes before their checkpoint.
+func (o Object) repairSplitCheckpoint(path, stage string) (bool, error) {
+	if !IncompleteDownloadCheckpoint(path, o.Size) {
+		return false, nil
+	}
+	staged, err := os.Lstat(stage)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !staged.Mode().IsRegular() || staged.Size() == 0 || staged.Size() >= o.Size {
+		return false, nil
+	}
+	for _, existing := range []string{path, stage + checkpointSuffix} {
+		if _, err := os.Lstat(existing); err == nil {
+			return false, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+	}
+	return true, os.Rename(path+checkpointSuffix, stage+checkpointSuffix)
+}
+
 // InspectAndRecover looks for a checksum-verified payload left by an
 // interrupted publication. Active downloads retain ownership of their files.
 func (o Object) InspectAndRecover(ctx context.Context, path string) (ObjectState, error) {
 	state, err := o.Inspect(ctx, path)
-	if err != nil || state.Complete || o.SHA256 == "" {
+	if err != nil || state.Complete {
 		return state, err
 	}
 
@@ -82,7 +110,7 @@ func (o Object) InspectAndRecover(ctx context.Context, path string) (ObjectState
 		return state, err
 	}
 	canRecoverStage := staged != nil && staged.Mode().IsRegular() && (o.Size < 0 || staged.Size() == o.Size)
-	canRecoverCanonical := state.Info != nil && (o.Size < 0 || state.Info.Size() == o.Size) &&
+	canRecoverCanonical := o.SHA256 != "" && state.Info != nil && (o.Size < 0 || state.Info.Size() == o.Size) &&
 		IncompleteDownloadCheckpoint(path, -1)
 	if !canRecoverStage && !canRecoverCanonical {
 		return state, nil
@@ -103,11 +131,11 @@ func (o Object) InspectAndRecoverLocked(ctx context.Context, path string, previo
 		return ObjectState{}, err
 	}
 	state, err := o.reinspect(ctx, path, previous)
-	if err != nil || state.Complete || o.SHA256 == "" {
+	if err != nil || state.Complete {
 		return state, err
 	}
 
-	if state.mismatchSHA256 == "" && state.Info != nil && IncompleteDownloadCheckpoint(path, -1) {
+	if o.SHA256 != "" && state.mismatchSHA256 == "" && state.Info != nil && IncompleteDownloadCheckpoint(path, -1) {
 		verified, err := o.inspect(ctx, path, nil, true)
 		if err != nil {
 			return state, err
@@ -132,6 +160,15 @@ func (o Object) InspectAndRecoverLocked(ctx context.Context, path string, previo
 	}
 	if err != nil {
 		return state, err
+	}
+	if o.SHA256 == "" {
+		// DRS URI pointers may carry only a size. In that case require a
+		// transport's receipt for this exact staged inode and object.
+		var ok bool
+		o, ok = o.verifiedStage(stage, info)
+		if !ok {
+			return state, nil
+		}
 	}
 	// The transport may have written all the bytes before updating its
 	// checkpoint. An exact checksum lets us recover while holding the lock.

@@ -264,15 +264,22 @@ var Cmd = &cobra.Command{
 		if !needsRemote {
 			return nil
 		}
+		finishWithoutRemote := func(remoteErr error) error {
+			recoveredAll, err := restorePendingPullFiles(ctx, plan, pointers, progress, objectsRoot, gitPaths.DRSObjectsDir(), worktreeRoot, readOnly)
+			if recoveredAll && len(cachedNeedingMetadata) == 0 {
+				return err
+			}
+			return errors.Join(remoteErr, err)
+		}
 		if missingRemote != nil {
-			return fmt.Errorf("resolve pull remote: %w", missingRemote)
+			return finishWithoutRemote(fmt.Errorf("resolve pull remote: %w", missingRemote))
 		}
 		drsCtx, err := newRemoteClient(cfg, remote, logg)
 		if err != nil {
-			return fmt.Errorf("create DRS client for remote %q: %w", remote, err)
+			return finishWithoutRemote(fmt.Errorf("create DRS client for remote %q: %w", remote, err))
 		}
 		if !drsCtx.CanDownload() || !drsCtx.CanResolve() {
-			return fmt.Errorf("remote %q does not support resolving and downloading DRS objects", remote)
+			return finishWithoutRemote(fmt.Errorf("remote %q does not support resolving and downloading DRS objects", remote))
 		}
 		readOnly = drsCtx.IsReadOnly()
 		if len(cachedNeedingMetadata) > 0 {
@@ -280,6 +287,7 @@ var Cmd = &cobra.Command{
 			if err := finishCachedPullFiles(ctx, drsCtx, cachedNeedingMetadata, progress, objectsRoot, gitPaths.DRSObjectsDir(), worktreeRoot, readOnly, alreadyHydrated); err != nil {
 				return err
 			}
+			cachedNeedingMetadata = nil
 		}
 		if !needsDownload {
 			return nil
@@ -294,7 +302,7 @@ var Cmd = &cobra.Command{
 			}
 			anvil, err = newTerraResolver(ctx, drsCtx.Endpoint, drsCtx.HubEndpoint)
 			if err != nil {
-				return err
+				return finishWithoutRemote(err)
 			}
 		}
 		session := pullDownloadSession{
@@ -477,6 +485,46 @@ func filesForPendingPulls(byOID map[string][]pointerFile, pending []pendingPullD
 		}
 	}
 	return selected
+}
+
+func restorePendingPullFiles(ctx context.Context, plan pullSourcePlan, pointers []pointerFile, progress *transferprogress.PullProgressRenderer, objectsRoot, recordsRoot, worktreeRoot string, readOnly bool) (bool, error) {
+	byOID := groupPullPointersByOID(pointers)
+	previouslyAvailable := make(map[string]struct{}, len(plan.cachedFiles)+len(plan.worktreeFiles))
+	for _, files := range [][]pointerFile{plan.cachedFiles, plan.worktreeFiles} {
+		for _, file := range files {
+			previouslyAvailable[file.Name] = struct{}{}
+		}
+	}
+	recoveredAll := true
+	var failures error
+	for _, pending := range plan.pendingDownloads {
+		if err := ctx.Err(); err != nil {
+			return false, errors.Join(failures, err)
+		}
+		state, err := pending.object.WaitForRecovery(ctx, pending.cachePath, pending.initial)
+		if err != nil {
+			failures = errors.Join(failures, fmt.Errorf("recover cached object for %s: %w", pending.file.Name, err))
+			recoveredAll = false
+			continue
+		}
+		if !state.Complete {
+			recoveredAll = false
+			continue
+		}
+		files := filesForPendingPulls(byOID, []pendingPullDownload{pending}, previouslyAvailable)
+		local, needsMetadata := splitCachedPullFiles(files, recordsRoot)
+		if len(needsMetadata) != 0 {
+			recoveredAll = false
+		}
+		if len(local) == 0 {
+			continue
+		}
+		if err := finishCachedPullFiles(ctx, nil, local, progress, objectsRoot, recordsRoot, worktreeRoot, readOnly, false); err != nil {
+			failures = errors.Join(failures, err)
+			recoveredAll = false
+		}
+	}
+	return recoveredAll, failures
 }
 
 func finishCachedPullFiles(ctx context.Context, drsCtx *drs.Connection, files []pointerFile, progress *transferprogress.PullProgressRenderer, objectsRoot, drsObjectsRoot, worktreeRoot string, readOnly, alreadyHydrated bool) error {

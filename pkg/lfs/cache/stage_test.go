@@ -1,7 +1,9 @@
 package cache
 
 import (
+	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -71,6 +73,14 @@ func TestInspectAndRecoverRespectsActiveDownload(t *testing.T) {
 	if _, err := os.Stat(stage); err != nil {
 		t.Fatalf("active stage was moved: %v", err)
 	}
+	wait, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := object.WaitForRecovery(wait, path, state); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("offline recovery wait = %v; want deadline exceeded", err)
+	}
+	if _, err := os.Stat(stage); err != nil {
+		t.Fatalf("canceled waiter changed the active stage: %v", err)
+	}
 	if err := lock.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -112,5 +122,60 @@ func TestInspectAndRecoverLockedRechecksModifiedCache(t *testing.T) {
 	}
 	if state, err := object.InspectAndRecoverLocked(t.Context(), path, previous); err != nil || !state.Complete {
 		t.Fatalf("rewritten cache = %+v, %v", state, err)
+	}
+}
+
+func TestPrepareDownloadRepairsSplitLegacyPartial(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "object")
+	stage := StagePath(path)
+	payload := []byte("part")
+	if err := os.WriteFile(stage, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkpoint := []byte(`{"identity":"sha256:fixture","size":12,"complete":false}`)
+	if err := os.WriteFile(path+checkpointSuffix, checkpoint, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	object := Object{Size: 12}
+	for range 2 {
+		if err := object.PrepareDownload(path); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(stage + checkpointSuffix); err != nil || string(got) != string(checkpoint) {
+			t.Fatalf("staged checkpoint = %q, %v; want the original checkpoint", got, err)
+		}
+		if got, err := os.ReadFile(stage); err != nil || string(got) != string(payload) {
+			t.Fatalf("stage = %q, %v; want the original partial", got, err)
+		}
+	}
+}
+
+func TestInspectAndRecoverRejectsChangedStageReceipt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "object")
+	stage := StagePath(path)
+	payload := []byte("correct")
+	if err := os.WriteFile(stage, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mtime := time.Unix(1700000000, 0)
+	if err := os.Chtimes(stage, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+	verified := Object{OID: "drs://example.org/object", Size: int64(len(payload)), SHA256: fmt.Sprintf("%x", sha256.Sum256(payload))}
+	if state, err := verified.Inspect(t.Context(), stage); err != nil || !state.Complete {
+		t.Fatalf("verify stage = %+v, %v", state, err)
+	}
+	if err := os.WriteFile(stage, []byte("corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(stage, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+	pointer := Object{OID: "//example.org/object", Size: int64(len(payload))}
+	if state, err := pointer.InspectAndRecover(t.Context(), path); err != nil || state.Complete {
+		t.Fatalf("offline recovery accepted changed stage: %+v, %v", state, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("changed stage was published: %v", err)
 	}
 }

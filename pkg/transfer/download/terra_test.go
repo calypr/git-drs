@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,6 +74,61 @@ func TestDownloadToCacheUsesAccessURLHeaders(t *testing.T) {
 	spec := cache.Object{OID: "drs://example.org/object-1", Size: 4}
 	if state, err := spec.Inspect(t.Context(), destination); err != nil || !state.Complete {
 		t.Fatalf("Terra download remained incomplete after replacing another transport's stage: %v", err)
+	}
+}
+
+func TestTerraRecoversCompletedStage(t *testing.T) {
+	const payload = "verified"
+	const uri = "drs://example.org/object-1"
+	checksum := fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
+	var requests atomic.Int32
+	data := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		_, _ = io.WriteString(w, payload)
+	}))
+	defer data.Close()
+	resolver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"id":"object-1","size":%d,"checksums":[{"type":"sha256","checksum":%q}],"access_methods":[{"type":"https","access_url":{"url":%q}}]}`, len(payload), checksum, data.URL)
+	}))
+	defer resolver.Close()
+	r, err := terra.NewAnVILWithClient(resolver.URL, resolver.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name         string
+		stage        string
+		wantRequests int32
+	}{
+		{name: "transport receipt", wantRequests: 1},
+		{name: "complete with no receipt", stage: payload},
+		{name: "same-size corruption", stage: "corrupt!", wantRequests: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "cache")
+			stage := cache.StagePath(path)
+			if tc.stage != "" {
+				if err := os.WriteFile(stage, []byte(tc.stage), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := requests.Load()
+			if err := TerraToCache(t.Context(), r, uri, stage); err != nil {
+				t.Fatal(err)
+			}
+			if got := requests.Load() - before; got != tc.wantRequests {
+				t.Errorf("data requests = %d; want %d", got, tc.wantRequests)
+			}
+			// A Git DRS URI pointer can carry a size but no SHA-256.
+			obj := cache.Object{OID: "//example.org/object-1", Size: int64(len(payload))}
+			state, err := obj.InspectAndRecover(t.Context(), path)
+			if err != nil || !state.Complete {
+				t.Fatalf("offline recovery = %+v, %v", state, err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != payload {
+				t.Fatalf("published bytes = %q, %v; want %q", got, err, payload)
+			}
+		})
 	}
 }
 
@@ -355,7 +411,7 @@ func TestTerraDRSResolvesSignedURLAndDownloadsBytes(t *testing.T) {
 		}
 		return resp, err
 	})}
-	if err := downloadResolvedToCache(ctx, storageClient, obj, signedAccess, destination); err != nil {
+	if err := downloadResolvedToCache(ctx, storageClient, obj, signedAccess, obj.DRSURI, destination); err != nil {
 		t.Fatalf("download through Terra signed URL: %v", err)
 	}
 	got, err := os.ReadFile(destination)

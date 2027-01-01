@@ -198,6 +198,20 @@ func (o Object) hasVerification(path string, info os.FileInfo) bool {
 	return err == nil && json.Unmarshal(data, &saved) == nil && saved == expected
 }
 
+func (o Object) verifiedStage(path string, info os.FileInfo) (Object, bool) {
+	if !info.Mode().IsRegular() || (o.Size >= 0 && info.Size() != o.Size) || IncompleteDownloadCheckpoint(path, -1) {
+		return o, false
+	}
+	data, err := os.ReadFile(verificationPath(path))
+	var receipt verification
+	if err != nil || json.Unmarshal(data, &receipt) != nil || receipt.Inode == 0 ||
+		!pointer.IsSHA256(receipt.SHA256) || pointer.NormalizeDRSURI(receipt.OID) != pointer.NormalizeDRSURI(o.OID) {
+		return o, false
+	}
+	o.OID, o.Size, o.SHA256 = receipt.OID, info.Size(), receipt.SHA256
+	return o, receipt == o.verification(info)
+}
+
 // RememberVerified records an already checked object. The receipt is optional
 // and is reused only while it describes the same cache file.
 func (o Object) RememberVerified(path string, info os.FileInfo) {

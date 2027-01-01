@@ -39,6 +39,23 @@ type placeholderMetadata struct {
 	remote *drsapi.DrsObject
 }
 
+func splitCachedPullFiles(files []pointerFile, recordsRoot string) (local, needsMetadata []pointerFile) {
+	if !hasPlaceholderPointer(files) {
+		return files, nil
+	}
+	for _, file := range files {
+		if file.Placeholder {
+			record, err := drsrecord.ReadObject(recordsRoot, file.Oid)
+			if err != nil || objectSHA256(record) == "" {
+				needsMetadata = append(needsMetadata, file)
+				continue
+			}
+		}
+		local = append(local, file)
+	}
+	return local, needsMetadata
+}
+
 func savePlaceholderChecksums(ctx context.Context, drsCtx *drs.Connection, files []pointerFile, downloads map[string]pullDownloadResult, objectsRoot, drsObjectsRoot string) error {
 	const lookupBatchSize = 128
 	var placeholders []*pointerFile

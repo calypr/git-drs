@@ -185,6 +185,7 @@ func TestSmudgeInitializesRemoteOnlyOnCacheMiss(t *testing.T) {
 	if err := os.WriteFile(path, []byte(payloads[cached]), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	cachedPointer := pointer.FormatLFS(cached, int64(len(payloads[cached])))
 
 	loads, downloads := 0, 0
 	handler := makeSmudgeHandlerWithRoot(root, slog.New(slog.NewTextHandler(io.Discard, nil)), func(context.Context) (filter.SmudgeDownloadFunc, error) {
@@ -205,8 +206,9 @@ func TestSmudgeInitializesRemoteOnlyOnCacheMiss(t *testing.T) {
 		}
 	}
 	smudge("regular Git blob", "regular Git blob")
-	smudge(pointer.FormatLFS(cached, int64(len(payloads[cached]))), payloads[cached])
+	smudge(cachedPointer, payloads[cached])
 	t.Setenv("GIT_DRS_SKIP_SMUDGE", "true")
+	smudge(cachedPointer, cachedPointer)
 	skippedPointer := pointer.FormatLFS(skipped, int64(len(payloads[skipped])))
 	smudge(skippedPointer, skippedPointer)
 	if loads != 0 || downloads != 0 {

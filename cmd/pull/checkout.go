@@ -193,6 +193,8 @@ func checkoutWithIndexedPointers(ctx context.Context, files []pointerFile, progr
 		}
 		if readOnly {
 			mode = 0o444
+		} else if f.ReadOnly {
+			mode &^= 0o222
 		}
 		src, err := os.Open(srcPath)
 		if err != nil {

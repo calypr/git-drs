@@ -51,6 +51,18 @@ func (c Config) GetRemote(remote Remote) DRSRemote {
 	return nil
 }
 
+// RemoteIsReadOnly reports the checkout mode without resolving credentials.
+func (c Config) RemoteIsReadOnly(remote Remote) bool {
+	switch cfg := c.GetRemote(remote).(type) {
+	case *TerraRemote:
+		return true
+	case *GenericRemote:
+		return cfg.Provider == "terra"
+	default:
+		return false
+	}
+}
+
 // GetDefaultRemote returns the configured default remote with validation
 func (c Config) GetDefaultRemote() (Remote, error) {
 	if c.DefaultRemote == "" {

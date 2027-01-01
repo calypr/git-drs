@@ -363,6 +363,131 @@ func TestPullHydratesCompletedBatchBeforeLaterFailure(t *testing.T) {
 	}
 }
 
+func TestPullHydratesVerifiedCacheWithoutConnecting(t *testing.T) {
+	gitDRS := buildGitDRSBinaryForTest(t)
+	for _, tc := range []struct {
+		name     string
+		terra    bool
+		drsURI   bool
+		route    string
+		mixed    bool
+		wantMode os.FileMode
+	}{
+		{name: "no configured remote", wantMode: 0o644},
+		{name: "configured Terra remote", terra: true, wantMode: 0o444},
+		{name: "cached DRS reference on Terra", terra: true, drsURI: true, wantMode: 0o444},
+		{name: "read-only reference with no configured remote", drsURI: true, route: "drs=ro", wantMode: 0o444},
+		{name: "mixed cache with no configured remote", mixed: true, wantMode: 0o644},
+		{name: "mixed cache with unavailable Terra remote", terra: true, mixed: true, wantMode: 0o444},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+			t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+			t.Setenv("GIT_LFS_SKIP_SMUDGE", "")
+			t.Setenv("GIT_DRS_SKIP_SMUDGE", "")
+			repo := testutils.SetupTestGitRepo(t)
+			runGitCmdTest(t, repo, "config", "filter.drs.process", gitDRS+" filter")
+			runGitCmdTest(t, repo, "config", "filter.drs.required", "true")
+			if tc.terra {
+				testutils.CreateTestConfig(t, repo, &drs.Config{
+					DefaultRemote: "fixture",
+					Remotes: map[drs.Remote]drs.RemoteSelect{
+						"fixture": {Terra: &drs.TerraRemote{Endpoint: "https://example.invalid"}},
+					},
+				})
+			}
+
+			attrs := "*.bin filter=drs -text\n"
+			if tc.route != "" {
+				attrs += "sample.bin " + tc.route + "\n"
+			}
+			if err := os.WriteFile(".gitattributes", []byte(attrs), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			const path = "sample.bin"
+			payload := []byte("verified cached bytes")
+			oid := fmt.Sprintf("%x", sha256.Sum256(payload))
+			ptr := pointer.FormatLFS(oid, int64(len(payload)))
+			if tc.drsURI {
+				const uri = "drs://example.invalid/object"
+				ptr = fmt.Sprintf("version https://calypr.github.io/spec/v1\noid %s\nsize %d\nsha256 %s\n", uri, len(payload), oid)
+				oid = uri
+			}
+			if err := os.WriteFile(path, []byte(ptr), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			missingPtr := pointer.FormatLFS(strings.Repeat("f", 64), 12)
+			if tc.mixed {
+				if err := os.WriteFile("missing.bin", []byte(missingPtr), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runGitCmdTest(t, repo, "add", ".")
+			runGitCmdTest(t, repo, "commit", "-m", "Add pointer")
+			cachePath, err := cache.ObjectPath(git.LFSObjectsPath, oid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(cachePath, payload, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			runGitCmdTest(t, repo, "checkout-index", "--", path)
+			if got, err := os.ReadFile(path); err != nil || string(got) != ptr {
+				t.Fatalf("Git checkout = %q, %v; want the original pointer", got, err)
+			}
+
+			oldClient := newRemoteClient
+			t.Cleanup(func() { newRemoteClient = oldClient })
+			unavailable := errors.New("fixture remote is unavailable")
+			connections := 0
+			newRemoteClient = func(*drs.Config, drs.Remote, *slog.Logger) (*drs.Connection, error) {
+				connections++
+				return nil, unavailable
+			}
+			resetPullFlagsForTest()
+			t.Cleanup(resetPullFlagsForTest)
+			pullErr := Cmd.RunE(Cmd, nil)
+			switch {
+			case tc.mixed && tc.terra:
+				if !errors.Is(pullErr, unavailable) || connections != 1 {
+					t.Fatalf("pull error = %v, remote connections = %d; want unavailable", pullErr, connections)
+				}
+			case tc.mixed:
+				if !errors.Is(pullErr, drs.ErrNoDefaultRemote) || connections != 0 {
+					t.Fatalf("pull error = %v, remote connections = %d; want missing default", pullErr, connections)
+				}
+			default:
+				if pullErr != nil || connections != 0 {
+					t.Fatalf("pull error = %v, remote connections = %d; want success offline", pullErr, connections)
+				}
+			}
+			if tc.mixed {
+				if got, err := os.ReadFile("missing.bin"); err != nil || string(got) != missingPtr {
+					t.Fatalf("uncached file = %q, %v; want the original pointer", got, err)
+				}
+			}
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, payload) {
+				t.Fatalf("hydrated file = %q, %v; want %q", got, err, payload)
+			}
+			if info, err := os.Stat(path); err != nil || info.Mode().Perm() != tc.wantMode {
+				t.Fatalf("hydrated file mode = %v, %v; want %o", info, err, tc.wantMode)
+			}
+			if got := runGitOutputTest(t, repo, "show", ":"+path); got != ptr {
+				t.Fatalf("indexed pointer = %q, want %q", got, ptr)
+			}
+			if got := runGitOutputTest(t, repo, "status", "--porcelain"); got != "" {
+				t.Fatalf("Git reported changes after hydration: %s", got)
+			}
+		})
+	}
+}
+
 func TestPullReusesVerifiedWorktreeAfterCachePrunedWithoutRemote(t *testing.T) {
 	resetPullFlagsForTest()
 	t.Cleanup(resetPullFlagsForTest)

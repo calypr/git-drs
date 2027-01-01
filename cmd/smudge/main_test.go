@@ -2,32 +2,45 @@ package smudge
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/calypr/git-drs/pkg/lfs/cache"
+	"github.com/calypr/git-drs/pkg/lfs/pointer"
+	"github.com/calypr/git-drs/tests/testutils"
+	"github.com/stretchr/testify/require"
 )
 
-func TestRunSmudgePassesThroughWithoutRemote(t *testing.T) {
-	repoDir := t.TempDir()
-	cmd := exec.Command("git", "init", repoDir)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git init failed: %v: %s", err, string(out))
-	}
+func TestRunSmudgeWithoutRemote(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_LFS_SKIP_SMUDGE", "")
+	t.Setenv("GIT_DRS_SKIP_SMUDGE", "false")
+	testutils.SetupTestGitRepo(t)
 
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	if err := os.Chdir(repoDir); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = os.Chdir(cwd)
-	})
+	payload := []byte("cached bytes")
+	oid := fmt.Sprintf("%x", sha256.Sum256(payload))
+	ptr := []byte(pointer.FormatLFS(oid, int64(len(payload))))
+	objectsRoot, err := cache.ResolveObjectsRoot(t.Context())
+	require.NoError(t, err)
+	cachePath, err := cache.ObjectPath(objectsRoot, oid)
+	require.NoError(t, err)
+	checkSmudge(t, ptr, ptr)
+	_, err = os.Stat(filepath.Dir(cachePath))
+	require.ErrorIs(t, err, os.ErrNotExist, "a cache miss without a remote should leave the cache untouched")
+	require.NoError(t, os.MkdirAll(filepath.Dir(cachePath), 0o755))
+	require.NoError(t, os.WriteFile(cachePath, payload, 0o600))
+	checkSmudge(t, ptr, payload)
 
-	pointer := []byte("version https://git-lfs.github.com/spec/v1\noid sha256:6ed660119e8462d7591bdd78a15a4fa63aa23cad046256695e360a5de8c5c1fa\nsize 32\n")
+	t.Setenv("GIT_DRS_SKIP_SMUDGE", "true")
+	checkSmudge(t, ptr, ptr)
+}
+
+func checkSmudge(t *testing.T, pointer, want []byte) {
+	t.Helper()
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		t.Fatalf("pipe stdin: %v", err)
@@ -40,16 +53,14 @@ func TestRunSmudgePassesThroughWithoutRemote(t *testing.T) {
 	origStdout := os.Stdout
 	os.Stdin = inR
 	os.Stdout = outW
-	t.Cleanup(func() {
+	defer func() {
 		os.Stdin = origStdin
 		os.Stdout = origStdout
-	})
-	t.Cleanup(func() {
 		_ = inR.Close()
 		_ = outR.Close()
 		_ = inW.Close()
 		_ = outW.Close()
-	})
+	}()
 
 	if _, err := inW.Write(pointer); err != nil {
 		t.Fatalf("write stdin pointer: %v", err)
@@ -65,7 +76,7 @@ func TestRunSmudgePassesThroughWithoutRemote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read smudge output: %v", err)
 	}
-	if !bytes.Equal(got, pointer) {
-		t.Fatalf("smudge output mismatch:\n got: %q\nwant: %q", got, pointer)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("smudge output mismatch:\n got: %q\nwant: %q", got, want)
 	}
 }
